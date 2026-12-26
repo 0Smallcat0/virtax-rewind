@@ -520,3 +520,134 @@ async fn a_node_whose_build_cannot_follow_is_refused_with_what_it_applies() {
         "the node's build cannot apply the rules the cluster has agreed to (applies 1-3, agreed 4)"
     );
 }
+
+/// The drain is told of before the read after it shows it, as a control node that does not lead tells of a change a
+/// moment before the one the reads go to has applied it; the worker is then drained with no event more. The wait reads
+/// it again beside the events and ends.
+#[tokio::test]
+async fn a_drain_waited_on_reads_the_worker_beside_the_events() {
+    let (fake, client) = Fake::start().await;
+    let draining = api::NodeAnswer {
+        node: Some(api::node_answer::Node::Member(a_worker(
+            cluster::Membership::Draining,
+        ))),
+    };
+    fake.answer("Cluster.Drain", &a_worker(cluster::Membership::Draining));
+    fake.answer("Cluster.Node", &draining);
+    let waiting = tokio::spawn({
+        let client = client.clone();
+        async move { client.node("worker-1").drain().wait().await }
+    });
+    fake.seen(|fake| fake.methods().iter().any(|m| m == "Cluster.Drain"))
+        .await;
+    let reads = |fake: &Fake| {
+        fake.methods()
+            .iter()
+            .filter(|m| *m == "Cluster.Node")
+            .count()
+    };
+    fake.state
+        .emit(api::event::What::NodeMembership(api::NodeMembership {
+            node: "worker-1".into(),
+            to: api::node_membership::To::Drained.into(),
+        }));
+    fake.seen(|fake| reads(fake) >= 1).await;
+    fake.answer(
+        "Cluster.Node",
+        &api::NodeAnswer {
+            node: Some(api::node_answer::Node::Member(a_worker(
+                cluster::Membership::Drained,
+            ))),
+        },
+    );
+    let drained = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the wait ends once a read beside the events shows the worker drained")
+        .unwrap()
+        .unwrap();
+    let Member::Worker(worker) = drained else {
+        panic!("a worker")
+    };
+    assert_eq!(worker.membership, Membership::Drained);
+}
+
+fn a_read(membership: cluster::Membership) -> api::NodeAnswer {
+    api::NodeAnswer {
+        node: Some(api::node_answer::Node::Member(a_worker(membership))),
+    }
+}
+
+fn a_change(fake: &Fake) {
+    fake.state
+        .emit(api::event::What::NodeMembership(api::NodeMembership {
+            node: "worker-1".into(),
+            to: api::node_membership::To::Draining.into(),
+        }));
+}
+
+fn reads(fake: &Fake) -> usize {
+    fake.methods()
+        .iter()
+        .filter(|m| *m == "Cluster.Node")
+        .count()
+}
+
+/// A first read may be answered by a control node that has not applied the drain: the worker serving ends the wait
+/// only once a read in this wait has shown it draining.
+#[tokio::test]
+async fn a_drain_waited_on_does_not_end_on_a_read_showing_the_worker_serving_before_one_shows_it_draining()
+ {
+    let (fake, client) = Fake::start().await;
+    fake.answer("Cluster.Drain", &a_worker(cluster::Membership::Draining));
+    fake.answer("Cluster.Node", &a_read(cluster::Membership::Serving));
+    let waiting = tokio::spawn({
+        let client = client.clone();
+        async move { client.node("worker-1").drain().wait().await }
+    });
+    fake.seen(|fake| fake.methods().iter().any(|m| m == "Cluster.Drain"))
+        .await;
+    a_change(&fake);
+    fake.seen(|fake| reads(fake) >= 1).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished(), "a stale read of the worker serving");
+    fake.answer("Cluster.Node", &a_read(cluster::Membership::Draining));
+    a_change(&fake);
+    fake.seen(|fake| reads(fake) >= 2).await;
+    fake.answer("Cluster.Node", &a_read(cluster::Membership::Drained));
+    a_change(&fake);
+    let drained = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the wait ends once a read shows the worker drained")
+        .unwrap()
+        .unwrap();
+    let Member::Worker(worker) = drained else {
+        panic!("a worker")
+    };
+    assert_eq!(worker.membership, Membership::Drained);
+}
+
+#[tokio::test]
+async fn a_drain_waited_on_ends_with_the_worker_serving_when_someone_has_meanwhile_undrained_it() {
+    let (fake, client) = Fake::start().await;
+    fake.answer("Cluster.Drain", &a_worker(cluster::Membership::Draining));
+    fake.answer("Cluster.Node", &a_read(cluster::Membership::Draining));
+    let waiting = tokio::spawn({
+        let client = client.clone();
+        async move { client.node("worker-1").drain().wait().await }
+    });
+    fake.seen(|fake| fake.methods().iter().any(|m| m == "Cluster.Drain"))
+        .await;
+    a_change(&fake);
+    fake.seen(|fake| reads(fake) >= 1).await;
+    fake.answer("Cluster.Node", &a_read(cluster::Membership::Serving));
+    a_change(&fake);
+    let serving = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("the wait ends once the worker serves again")
+        .unwrap()
+        .unwrap();
+    let Member::Worker(worker) = serving else {
+        panic!("a worker")
+    };
+    assert_eq!(worker.membership, Membership::Serving);
+}
