@@ -35,6 +35,39 @@ export async function* untilCut<T>(events: AsyncIterable<T>, signal?: AbortSigna
   }
 }
 
+/** What `beside` gives when EVERY ms passed with no event: the thing waited on is to be read again. */
+export const readAgain: unique symbol = Symbol("read again");
+
+/**
+ * EVENTS as they come, and `readAgain` each time EVERY ms pass without one, so that a wait or a watch reads what it
+ * follows beside its events. An event asked for when the time passed is not dropped: it is the next one given. Ending
+ * early (a return, or a failure of the caller) leaves the asked-for event to `stop`, which ends the stream under it.
+ */
+export async function* beside<T>(events: AsyncIterable<T>, every: number, stop: AbortController): AsyncGenerator<T | typeof readAgain> {
+  const iterator = events[Symbol.asyncIterator]();
+  let pending: Promise<IteratorResult<T>> | undefined;
+  try {
+    for (;;) {
+      pending ??= iterator.next();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const guard = new Promise<typeof readAgain>((resolve) => (timer = setTimeout(() => resolve(readAgain), every)));
+      const got = await Promise.race([pending, guard]).finally(() => clearTimeout(timer));
+      if (got === readAgain) {
+        yield readAgain;
+        continue;
+      }
+      pending = undefined;
+      if (got.done) return;
+      yield got.value;
+    }
+  } finally {
+    if (pending !== undefined) {
+      pending.catch(() => {});
+      stop.abort();
+    }
+  }
+}
+
 export function dialWith(next: Dialer | undefined): void {
   dialer = next ?? dns;
 }
