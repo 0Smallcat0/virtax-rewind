@@ -37,7 +37,12 @@ GENERATIONS = int(os.environ.get("NIGHTLY_DEPTH_GENERATIONS", "80"))
 STEP = 120
 FIGURED = (1, 16, 32, 48, 64, 80)
 KEPT_POINTS = 3
+# The longest a removal of a machine takes: its stop, then its removal.
+REMOVAL = 2 * STEP + 60
 WRITTEN_MIB = 4
+# Inside a machine of the disk way: /data is its own disk, not a directory of the boot disk's.
+OWN_DISK = ("[ \"$(stat -c %d /data)\" != \"$(stat -c %d /)\" ] || "
+            "{ echo '/data is not a disk of its own'; exit 1; };")
 
 
 class Stuck(Exception):
@@ -49,12 +54,29 @@ class Stuck(Exception):
         self.ident = ident
 
 
+def said(error):
+    """What ERROR says: a step's own words for a Stuck, its kind and words for anything else."""
+    return str(error) if isinstance(error, Stuck) else f"{type(error).__name__}: {error}"
+
+
+def after_check(way):
+    """The name of the check of what goes through after WAY at depth."""
+    return f"after {way} at depth: a move, a hibernation and a capture go through"
+
+
 class Depth:
     def __init__(self, stage):
         self.stage = stage
         self.counter = 0
         self.lock = threading.Lock()
         self.logs = {worker: nightly.worker_log(worker) for worker in nightly.WORKERS}
+        # The disks of each machine the stage made, forgotten with it when it is removed with them.
+        self.disks = {}
+
+    def room(self, seconds):
+        """Stuck unless the stage has SECONDS left, the most the step about to begin can take."""
+        if self.stage.left() < seconds:
+            raise Stuck(f"the stage's budget has not the {seconds} s the next step may take")
 
     def name(self, what):
         with self.lock:
@@ -65,6 +87,7 @@ class Depth:
     def through(self, call, until, kind=None, timeout=STEP):
         """vx CALL, then UNTIL (a shell test, $V is vx and $id the id in CALL's answer) again and again until it
         holds: (answer, seconds from the call until UNTIL held). Stuck when it does not hold within TIMEOUT."""
+        self.room(timeout + 120)
         words = " ".join(shlex.quote(str(word)) for word in call)
         script = (
             f"source ~/virtax-env; V={shlex.quote(self.stage.vx_path)}; b=$(date +%s.%N); end=$((SECONDS + {timeout})); "
@@ -93,12 +116,14 @@ class Depth:
         return answer, float(ended) - float(began)
 
     def must(self, *args, timeout=STEP):
+        self.room(timeout + 60)
         ok, answer, _ = self.stage.vx(*args, timeout=timeout + 60)
         if not ok:
             raise Stuck(f"vx {' '.join(map(str, args[:3]))}: {answer}")
         return answer
 
     def inside(self, machine, script):
+        self.room(120)
         ok, out, err = self.stage.inside(machine, script, timeout=60)
         if not ok:
             raise Stuck(f"sh in {machine}: {err or out}")
@@ -137,18 +162,19 @@ class Depth:
     # Steps.
     def disk_of_image(self):
         answer, _ = self.through(["disk", "from-image", IMAGE, "--name", self.name("disk"), "--label",
-                                  self.stage.label], "$V disk wait $id", "disk", timeout=600)
+                                  self.stage.label], "$V disk wait $id", "disk", timeout=300)
         return answer["id"]
 
     def empty_disk(self, size="64M"):
         answer, _ = self.through(["disk", "create", size, "--name", self.name("data"), "--label", self.stage.label],
-                                 "$V disk wait $id", "disk", timeout=600)
+                                 "$V disk wait $id", "disk", timeout=300)
         return answer["id"]
 
     def machine(self, disk, *extra):
         answer, _ = self.through(["machine", "create", disk, "--name", self.name("machine"), "--label",
                                   self.stage.label, "--memory", MEMORY, *extra, "--", "sleep", "infinity"],
                                  self.answering(), "machine", timeout=300)
+        self.disks[answer["id"]] = [disk, *(block.split("=", 1)[1].split(":", 1)[0] for block in extra[1::2])]
         return answer["id"]
 
     def capture(self, machine):
@@ -171,23 +197,30 @@ class Depth:
         """A machine from POINT, on copies of its disks: (its id, seconds from the create until it answers)."""
         disks = self.disks_of(point)
         boot = self.copy(disks["boot"])
-        extra = []
+        copies, extra = [boot], []
         for name, disk in disks.items():
             if name != "boot":
-                extra += ["--block", f"{name}={self.copy(disk)}" + (f":{data_path}" if data_path else "")]
+                copies.append(self.copy(disk))
+                extra += ["--block", f"{name}={copies[-1]}" + (f":{data_path}" if data_path else "")]
         answer, seconds = self.through(["machine", "create", boot, "--point", point, "--name", self.name("machine"),
                                         "--label", self.stage.label, *extra], self.answering(), "machine")
+        self.disks[answer["id"]] = copies
         return answer["id"], seconds
 
     def gone(self, machine):
-        """MACHINE stopped and removed with all its disks."""
+        """MACHINE stopped and removed with all its disks, which are then not removed again at the stage's end."""
+        self.room(REMOVAL)
         self.stage.vx("machine", "stop", machine, "--force", "--wait", timeout=STEP + 60, as_json=False)
         ok, said, _ = self.stage.vx("machine", "remove", machine, "--disks", "all", timeout=STEP, as_json=False)
         if ok or "no such" in said.lower():
             self.stage.forget("machine", machine)
+            for disk in self.disks.pop(machine, []):
+                self.stage.forget("disk", disk)
         return ok
 
     def point_gone(self, point):
+        if point:
+            self.room(STEP + 60)
         if point and self.stage.remove("point", point, patience=STEP):
             return True
         return False
@@ -220,11 +253,9 @@ class Depth:
             machine = self.machine(boot, *extra)
             written = None
             for generation in range(1, GENERATIONS + 1):
-                if self.stage.left() < STEP * 3:
-                    raise Stuck(f"the stage's budget ran out before generation {generation}")
                 if data:
                     # The generation before's file goes: the disk holds one generation's writing at a time.
-                    written = self.inside(machine, f"set -e; rm -f /data/g{generation - 1}; dd if=/dev/urandom "
+                    written = self.inside(machine, f"set -e; {OWN_DISK} rm -f /data/g{generation - 1}; dd if=/dev/urandom "
                                                    f"of=/data/g{generation} bs=1M count={WRITTEN_MIB} 2>/dev/null || "
                                                    f"{{ df -h /data; exit 1; }}; echo {generation} > /data/last; sync; "
                                                    f"sha256sum /data/g{generation} | cut -d' ' -f1")
@@ -236,12 +267,13 @@ class Depth:
                 self.point_gone(parent)
                 machine, parent, reached = started, point, generation
             if data:
-                last = self.inside(machine, "cat /data/last; sha256sum /data/g$(cat /data/last) | cut -d' ' -f1")
+                last = self.inside(machine, f"set -e; {OWN_DISK} cat /data/last; "
+                                            "sha256sum /data/g$(cat /data/last) | cut -d' ' -f1")
                 if last.split() != [str(reached), written]:
                     return machine, reached, f"the disk reads {last.split()} after {reached}, not {reached} {written}"
             return machine, reached, None
-        except Stuck as stuck:
-            return machine, reached, f"at generation {reached + 1}: {stuck}; {self.why(machine, stuck.ident) if machine else ''}"
+        except Exception as stuck:  # noqa: BLE001: whatever ends a way is its check's
+            return machine, reached, f"at generation {reached + 1}: {said(stuck)}; {self.why(machine, getattr(stuck, 'ident', None)) if machine else ''}"
 
     def way_disk(self):
         return self.way_points("disk", data=True)
@@ -251,8 +283,6 @@ class Depth:
         try:
             machine = self.machine(self.disk_of_image())
             for generation in range(1, GENERATIONS + 1):
-                if self.stage.left() < STEP * 3:
-                    raise Stuck(f"the stage's budget ran out before capture {generation}")
                 self.inside(machine, f"echo {generation} > /root/at && sync")
                 point, captured = self.capture(machine)
                 self.figure("captures", "capture", generation, captured)
@@ -268,16 +298,14 @@ class Depth:
             if at != str(oldest):
                 return machine, reached, f"the machine from capture {oldest} has /root/at {at!r}"
             return machine, reached, None
-        except Stuck as stuck:
-            return machine, reached, f"at capture {reached + 1}: {stuck}; {self.why(machine, stuck.ident) if machine else ''}"
+        except Exception as stuck:  # noqa: BLE001: whatever ends a way is its check's
+            return machine, reached, f"at capture {reached + 1}: {said(stuck)}; {self.why(machine, getattr(stuck, 'ident', None)) if machine else ''}"
 
     def way_hibernate(self):
         machine, reached = None, 0
         try:
             machine = self.machine(self.disk_of_image())
             for generation in range(1, GENERATIONS + 1):
-                if self.stage.left() < STEP * 3:
-                    raise Stuck(f"the stage's budget ran out before hibernation {generation}")
                 self.inside(machine, f"echo {generation} > /root/at && sync")
                 slept, woke = self.hibernate_wake(machine)
                 self.figure("hibernate", "hibernate", generation, slept)
@@ -287,16 +315,14 @@ class Depth:
                     return machine, generation, f"woken after hibernation {generation}, it has /root/at {at!r}"
                 reached = generation
             return machine, reached, None
-        except Stuck as stuck:
-            return machine, reached, f"at hibernation {reached + 1}: {stuck}; {self.why(machine) if machine else ''}"
+        except Exception as stuck:  # noqa: BLE001: whatever ends a way is its check's
+            return machine, reached, f"at hibernation {reached + 1}: {said(stuck)}; {self.why(machine) if machine else ''}"
 
     def way_moves(self):
         machine, reached = None, 0
         try:
             machine = self.machine(self.disk_of_image())
             for generation in range(1, GENERATIONS + 1):
-                if self.stage.left() < STEP * 3:
-                    raise Stuck(f"the stage's budget ran out before move {generation}")
                 self.inside(machine, f"echo {generation} > /root/at")
                 self.figure("moves", "move", generation, self.move(machine))
                 at = self.inside(machine, "cat /root/at")
@@ -304,13 +330,13 @@ class Depth:
                     return machine, generation, f"moved for the {generation}th time, it has /root/at {at!r}"
                 reached = generation
             return machine, reached, None
-        except Stuck as stuck:
-            return machine, reached, f"at move {reached + 1}: {stuck}; {self.why(machine) if machine else ''}"
+        except Exception as stuck:  # noqa: BLE001: whatever ends a way is its check's
+            return machine, reached, f"at move {reached + 1}: {said(stuck)}; {self.why(machine) if machine else ''}"
 
     def after(self, way, machine, reached):
         """Way 6: a move, a hibernation and wake, and a capture of the way's last machine, each within the bound."""
         if machine is None:
-            self.stage.check(f"after {way} at depth: a move, a hibernation and a capture go through", False,
+            self.stage.check(after_check(way), False,
                              "the way left no machine")
             return
         done = []
@@ -325,11 +351,11 @@ class Depth:
             self.stage.figure(f"depth_{way}_after_capture_s", round(captured, 3), "s", "lower")
             self.point_gone(point)
             done.append("captured")
-            self.stage.check(f"after {way} at depth: a move, a hibernation and a capture go through", True,
+            self.stage.check(after_check(way), True,
                              f"at generation {reached}: {', '.join(done)}")
-        except Stuck as stuck:
-            self.stage.check(f"after {way} at depth: a move, a hibernation and a capture go through", False,
-                             f"at generation {reached}, after {', '.join(done) or 'nothing'}: {stuck}; "
+        except Exception as stuck:  # noqa: BLE001: whatever ends it is its check's
+            self.stage.check(after_check(way), False,
+                             f"at generation {reached}, after {', '.join(done) or 'nothing'}: {said(stuck)}; "
                              f"{self.why(machine)}")
 
 
@@ -353,22 +379,38 @@ def body(stage):
         stage.say(f"moves: not run: {reason}")
         stage.notes.append(f"The moves way is not run: {reason}.")
 
+    def named(way):
+        return WAYS[way].format(n=GENERATIONS, step=STEP, kept=KEPT_POINTS)
+
     def run(way):
         began = time.monotonic()
-        machine, reached, stuck = getattr(depth, f"way_{way}")()
-        stage.figure(f"depth_{way}_generations", reached, "generations", "higher")
-        name = WAYS[way].format(n=GENERATIONS, step=STEP, kept=KEPT_POINTS)
-        stage.check(name, stuck is None, f"{reached} deep in {time.monotonic() - began:.0f} s" if stuck is None
-                    else f"stuck: {stuck}")
-        depth.after(way, machine, reached)
-        if machine:
-            depth.gone(machine)
+        machine = None
+        try:
+            machine, reached, stuck = getattr(depth, f"way_{way}")()
+            stage.figure(f"depth_{way}_generations", reached, "generations", "higher")
+            stage.check(named(way), stuck is None, f"{reached} deep in {time.monotonic() - began:.0f} s"
+                        if stuck is None else f"stuck: {stuck}")
+            depth.after(way, machine, reached)
+        except Exception as error:  # noqa: BLE001: a way that errors is a check that failed, never none
+            stage.check(named(way), False, f"the way ended on an error of the stage: {said(error)}")
+        finally:
+            if machine:
+                try:
+                    depth.gone(machine)
+                except Exception as error:  # noqa: BLE001: what is left is removed at the stage's end
+                    stage.say(f"{way}: its last machine {machine} is left to the stage's end: {said(error)}")
 
     threads = [threading.Thread(target=run, args=(way,), name=way) for way in ways]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
+    # Every way says how it went: one that made no check, for whatever reason, fails.
+    made = {check["name"] for check in stage.checks}
+    for way in ways:
+        for name in (named(way), after_check(way)):
+            if name not in made:
+                stage.check(name, False, "the way made no check: it did not run to its end")
 
 
 if __name__ == "__main__":
