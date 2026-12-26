@@ -460,7 +460,13 @@ impl Watch {
                         return;
                     }
                 }
-                match events.next_or_read(&client).await {
+                // A watch dropped ends here, not only at its next change:
+                // it is read every READ_EVERY, which it never would be for.
+                let next = tokio::select! {
+                    () = tell.closed() => return,
+                    next = events.next_or_read(&client) => next,
+                };
+                match next {
                     Ok(Next::About | Next::Moved(_) | Next::CalledOff) => {}
                     Ok(Next::Removed) => return,
                     Err(failed) => {

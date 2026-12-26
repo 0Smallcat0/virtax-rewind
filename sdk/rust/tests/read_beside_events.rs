@@ -71,3 +71,20 @@ async fn a_watch_reads_the_machine_again_beside_the_events() {
         .unwrap();
     assert_eq!(next.phase, Phase::Running);
 }
+
+/// A watch dropped reads the machine no more: its reads beside the events
+/// end with it, whether or not the machine changes after.
+#[tokio::test]
+async fn a_watch_dropped_reads_the_machine_no_more() {
+    let (fake, client) = Fake::start().await;
+    fake.state.put(placed("mch_1", model::Phase::Stopped));
+    fake.forget_calls();
+    let mut watch = client.machine("mch_1").watch();
+    let first = watch.next().await.unwrap().unwrap();
+    assert_eq!(first.phase, Phase::Stopped);
+    drop(watch);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let then = reads(&fake);
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(reads(&fake), then, "no read after the watch was dropped");
+}
