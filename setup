@@ -177,7 +177,13 @@ fi
 
 say "go $go_version"
 if [ "$(/usr/local/bin/go env GOVERSION 2>/dev/null || true)" != "go$go_version" ]; then
-    verified_download "https://go.dev/dl/go$go_version.linux-$go_arch.tar.gz" "$scratch/go.tar.gz" "$go_sha256"
+    archive=go$go_version.linux-$go_arch.tar.gz
+    # go.dev/dl/ sends each download on to dl.google.com/go/, the Go project's own download server, which is asked
+    # directly when go.dev does not give the file: the same file, held to the same sha256.
+    if ! verified_download "https://go.dev/dl/$archive" "$scratch/go.tar.gz" "$go_sha256"; then
+        say "go.dev did not give $archive: fetching it from dl.google.com/go, where go.dev sends it"
+        verified_download "https://dl.google.com/go/$archive" "$scratch/go.tar.gz" "$go_sha256"
+    fi
     as_root rm -rf "/usr/local/lib/go-$go_version"
     as_root mkdir -p "/usr/local/lib/go-$go_version"
     as_root tar -xzf "$scratch/go.tar.gz" -C "/usr/local/lib/go-$go_version" --strip-components=1
