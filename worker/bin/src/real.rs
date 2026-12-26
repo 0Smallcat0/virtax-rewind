@@ -4229,6 +4229,7 @@ mod tests {
                 })),
             }]),
             vec![cluster::Volume {
+                lost: None,
                 captures: Vec::new(),
                 name: "dsk_a".into(),
                 size: 64 << 20,
@@ -4486,6 +4487,7 @@ mod tests {
 
     fn image_volume(name: &str, layer: &str) -> cluster::Volume {
         cluster::Volume {
+            lost: None,
             captures: Vec::new(),
             name: name.into(),
             size: 0,
@@ -5002,6 +5004,7 @@ mod tests {
 
     fn only_live(name: &str) -> cluster::Volume {
         cluster::Volume {
+            lost: None,
             captures: Vec::new(),
             name: name.into(),
             size: 0,

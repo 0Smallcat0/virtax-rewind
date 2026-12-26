@@ -252,6 +252,9 @@ mod listed_tests;
 /// state, which may be behind, is not asked; before them it is the only one
 /// that refuses.
 pub(crate) async fn copied(agrees: &impl Agrees, request: CopyRequest) -> Result<Disk, Status> {
+    if let Some(refusal) = virtax_cluster::apply::lost::lost(&agrees.state(), &request.disk) {
+        return Err(crate::failure::refused(&refusal));
+    }
     agrees
         .propose(Change::CopyDisk(CopyDisk {
             id: new_id(Kind::Disk)?,

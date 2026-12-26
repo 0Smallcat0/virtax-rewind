@@ -182,6 +182,7 @@ failures! {
     model::DiskHeld => "virtax.machine.DiskHeld", Conflict, "a point still has the disk";
     model::DiskNotLetGo => "virtax.machine.DiskNotLetGo", Conflict, "a worker has not let the disk go yet";
     model::DiskNotWhole => "virtax.machine.DiskNotWhole", Conflict, "the disk was let go by a move that did not finish, and its newest writes were never made whole in the pool";
+    model::DiskLost => "virtax.machine.DiskLost", Conflict, "the disk's newest writes were on a worker whose local store lost them";
     model::NotReady => "virtax.machine.NotReady", Conflict, "it is still being made";
     model::NeverReady => "virtax.machine.NeverReady", Conflict, "the disk could not be made, and never becomes ready";
     model::NameTwice => "virtax.machine.NameTwice", Invalid, "two devices of a machine have the same name";
@@ -1649,6 +1650,7 @@ fn new_disk(
         held: None,
         left: None,
         captures: Vec::new(),
+        lost: None,
     });
     let answer = Answer::of(&disk);
     put_disk(state, disk);
@@ -2555,6 +2557,7 @@ fn copy_disk(state: &mut State, change: proto::CopyDisk) -> Applied {
     if let Some(refusal) = copy_refused(state, &change.disk) {
         return Err(refusal);
     }
+    lost::refused(state, [change.disk.as_str()])?;
     let by = change.described.unwrap_or_default();
     within_limits(&by)?;
     let source = disk_at(state, &change.disk)?.clone();
@@ -3378,6 +3381,15 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
             not_held_for_another(state, &block.disk)?;
         }
     }
+    lost::refused(
+        state,
+        std::iter::once(start.disk.as_str()).chain(change.devices.iter().filter_map(|device| {
+            match &device.kind {
+                Some(proto::new_device::Kind::Block(block)) => Some(block.disk.as_str()),
+                _ => None,
+            }
+        })),
+    )?;
     let mut disks = HashSet::new();
     let mut addresses = HashSet::new();
     usable_disk(state, &start.disk, &change.id, &mut disks)?;
@@ -3669,6 +3681,7 @@ fn start(state: &mut State, change: proto::StartMachine) -> Applied {
     if let Some(doubted) = in_doubt(state, disks_of(machine).iter().map(String::as_str)) {
         return Err(doubted.into());
     }
+    lost::refused(state, disks_of(machine).iter().map(String::as_str))?;
     if crate::rules::eleventh(state)
         && let Some(refusal) = start_secrets_refused(state, &change.machine)
     {
@@ -3838,6 +3851,7 @@ fn wake(state: &mut State, change: proto::WakeMachine) -> Applied {
     if machine.wanted() != Phase::Hibernated {
         return Err(wrong_phase(machine.wanted()));
     }
+    lost::refused(state, disks_of(machine).iter().map(String::as_str))?;
     let need = place::Need::of_machine(state, machine);
     let placing = place::to_start(
         state,
@@ -4139,6 +4153,7 @@ fn plug(state: &mut State, change: proto::PlugDevice) -> Applied {
     }
     if let Some(proto::new_device::Kind::Block(block)) = &device.kind {
         not_held_for_another(state, &block.disk)?;
+        lost::refused(state, [block.disk.as_str()])?;
     }
     let kind = placed_device(
         state,
@@ -4401,6 +4416,9 @@ pub const CAPTURE_CROSSED: [&str; 2] = [
 fn capture(state: &mut State, change: proto::CaptureMachine) -> Applied {
     if let Some(refusal) = capture_refused(state, &change.machine) {
         return Err(refusal);
+    }
+    if let Ok(machine) = machine_at(state, &change.machine) {
+        lost::refused(state, disks_of(machine).iter().map(String::as_str))?;
     }
     let by = change.described.unwrap_or_default();
     within_limits(&by)?;
@@ -5247,7 +5265,10 @@ fn reported(state: &mut State, reported: proto::Reported) -> Applied {
         Some(Reported::Reached(reached)) if crate::rules::eleventh(state) => {
             reached::said(state, reached, &by)
         }
-        Some(Reported::HoldsNothing(_) | Reported::Reached(_)) | None => {
+        Some(Reported::Lost(lost)) if crate::rules::twelfth(state) => {
+            self::lost::said(state, &lost, &by)
+        }
+        Some(Reported::HoldsNothing(_) | Reported::Reached(_) | Reported::Lost(_)) | None => {
             Err(malformed("what was reported"))
         }
     }
@@ -6157,6 +6178,7 @@ mod collect_tests;
 pub(crate) mod eleventh;
 #[cfg(test)]
 mod granted_set_tests;
+pub mod lost;
 
 mod holds_nothing;
 mod reached;
