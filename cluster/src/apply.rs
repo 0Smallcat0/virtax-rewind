@@ -1868,7 +1868,7 @@ fn not_held_for_another(state: &State, disk: &str) -> Result<(), Refusal> {
 }
 
 pub fn held_for_another(state: &State, disk: &str) -> Option<model::DiskNotLetGo> {
-    if using(state, disk).is_some() {
+    if using(state, disk).is_some() || lost::lost(state, disk).is_some() {
         return None;
     }
     let volume = volume(state, disk)?;
@@ -4152,8 +4152,8 @@ fn plug(state: &mut State, change: proto::PlugDevice) -> Applied {
         return Err(model::NameInUse { name }.into());
     }
     if let Some(proto::new_device::Kind::Block(block)) = &device.kind {
-        not_held_for_another(state, &block.disk)?;
         lost::refused(state, [block.disk.as_str()])?;
+        not_held_for_another(state, &block.disk)?;
     }
     let kind = placed_device(
         state,
@@ -5268,9 +5268,16 @@ fn reported(state: &mut State, reported: proto::Reported) -> Applied {
         Some(Reported::Lost(lost)) if crate::rules::twelfth(state) => {
             self::lost::said(state, &lost, &by)
         }
-        Some(Reported::HoldsNothing(_) | Reported::Reached(_) | Reported::Lost(_)) | None => {
-            Err(malformed("what was reported"))
+        Some(Reported::Found(found)) if crate::rules::twelfth(state) => {
+            self::lost::found(state, &found, &by)
         }
+        Some(
+            Reported::HoldsNothing(_)
+            | Reported::Reached(_)
+            | Reported::Lost(_)
+            | Reported::Found(_),
+        )
+        | None => Err(malformed("what was reported")),
     }
 }
 

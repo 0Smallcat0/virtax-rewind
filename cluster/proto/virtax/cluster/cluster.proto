@@ -625,6 +625,12 @@ message Reported {
     string volume = 1;
     string live = 2;
   }
+  // From rules 12: the worker's storage server serves `volume` at `live`
+  // again: the mark its word Lost set is lifted.
+  message Found {
+    string volume = 1;
+    string live = 2;
+  }
   oneof reported {
     Transition transition = 1;
     Granted granted = 2;
@@ -657,6 +663,7 @@ message Reported {
     // From rules 11: the record takes it as the machine's memory.
     Reached reached = 26;
     Lost lost = 27;
+    Found found = 28;
   }
   string by = 100;
   uint64 incarnation = 101;

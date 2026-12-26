@@ -250,3 +250,58 @@ fn below_the_raise_a_build_of_the_eleventh_leaves_what_this_one_leaves_and_holds
         }
     }
 }
+
+/// At the twelfth the generator's words that a disk is lost and found are
+/// taken by this build: each Lost marks its disk, its worker still holding
+/// it, and each Found lifts the mark.
+#[test]
+fn at_the_twelfth_each_lost_marks_its_disk_and_each_found_lifts_the_mark() {
+    use virtax_cluster::proto::reported::Reported;
+    for seed in SEEDS {
+        let mut state = adapter::hold_whole(&generator::start(12, seed));
+        let (mut lost, mut found) = (0, 0);
+        for change in generator::generated(seed, STEPS, 12) {
+            let said = match &change.change {
+                Some(Change::Reported(reported)) => match &reported.reported {
+                    Some(Reported::Lost(word)) => {
+                        Some((true, word.volume.clone(), reported.by.clone()))
+                    }
+                    Some(Reported::Found(word)) => {
+                        Some((false, word.volume.clone(), reported.by.clone()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            adapter::apply(&mut state, change);
+            let Some((is_lost, volume, by)) = said else {
+                continue;
+            };
+            let known = state
+                .table::<virtax_cluster::state::Volumes>()
+                .get(&volume)
+                .cloned()
+                .expect("the disk is there when its worker speaks of it");
+            if is_lost {
+                lost += 1;
+                assert_eq!(
+                    known.lost.as_deref(),
+                    Some(by.as_str()),
+                    "seed {seed}: {volume}"
+                );
+                assert_eq!(
+                    known.held.as_deref(),
+                    Some(by.as_str()),
+                    "seed {seed}: {volume}"
+                );
+            } else {
+                found += 1;
+                assert_eq!(known.lost, None, "seed {seed}: {volume}");
+            }
+        }
+        assert!(
+            lost > 0 && found > 0,
+            "seed {seed}: {lost} lost, {found} found"
+        );
+    }
+}

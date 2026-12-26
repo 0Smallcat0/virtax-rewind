@@ -4,42 +4,69 @@
 use super::{Applied, Disks, Is, Refusal, State, Volumes, model, noted, proto, volume};
 
 /// A worker's word `lost`, said by `by`: taken only while `by` holds the
-/// volume, has it open nowhere, and the volume's live layer is the one the
-/// word names. Taken, the disk is marked lost by `by` and let go in the same
-/// change; any other word changes nothing.
+/// volume, has it open nowhere, the volume is not marked, and its live layer
+/// is the one the word names. Taken, the disk is marked lost by `by`, and
+/// `by` goes on holding it: no other worker can take it. Any other word
+/// changes nothing.
 pub(super) fn said(state: &mut State, lost: &proto::reported::Lost, by: &str) -> Applied {
-    let Some(known) = volume(state, &lost.volume) else {
-        return noted();
-    };
-    let live = known
-        .chain
-        .last()
-        .filter(|top| top.is() == Is::Live)
-        .map(|top| top.layer.as_str());
-    let takes = known.held.as_deref() == Some(by)
-        && known.open.is_none()
-        && known.lost.is_none()
-        && live == Some(lost.live.as_str());
+    let takes = volume(state, &lost.volume).is_some_and(|known| {
+        known.held.as_deref() == Some(by)
+            && known.open.is_none()
+            && known.lost.is_none()
+            && live_of(known) == Some(lost.live.as_str())
+    });
     if !takes {
         tracing::info!(
             volume = lost.volume,
             by,
-            "a word that a disk is lost changes nothing: its worker no longer holds it, has it open, or the disk has another live layer"
+            "a word that a disk is lost changes nothing: its worker no longer holds it, has it open, it is marked already, or it has another live layer"
         );
         return noted();
     }
-    state.update::<Volumes, _>(&lost.volume, |volume| {
-        volume.held = None;
-        volume.lost = Some(String::from(by));
-    });
-    state.update::<Disks, _>(&lost.volume, |disk| disk.lost = Some(String::from(by)));
+    mark(state, &lost.volume, Some(String::from(by)));
     noted()
+}
+
+/// A worker's word `found`, said by `by`: taken only while the disk is
+/// marked lost by `by`, `by` holds it, and its live layer is the one the
+/// word names. Taken, the mark is lifted and the disk is `by`'s as it was;
+/// any other word changes nothing.
+pub(super) fn found(state: &mut State, found: &proto::reported::Found, by: &str) -> Applied {
+    let takes = volume(state, &found.volume).is_some_and(|known| {
+        known.lost.as_deref() == Some(by)
+            && known.held.as_deref() == Some(by)
+            && live_of(known) == Some(found.live.as_str())
+    });
+    if !takes {
+        tracing::info!(
+            volume = found.volume,
+            by,
+            "a word that a disk is found changes nothing: it is not marked lost by that worker, or it has another live layer"
+        );
+        return noted();
+    }
+    mark(state, &found.volume, None);
+    noted()
+}
+
+fn live_of(volume: &proto::Volume) -> Option<&str> {
+    volume
+        .chain
+        .last()
+        .filter(|top| top.is() == Is::Live)
+        .map(|top| top.layer.as_str())
+}
+
+fn mark(state: &mut State, disk: &str, by: Option<String>) {
+    state.update::<Volumes, _>(&String::from(disk), |volume| volume.lost.clone_from(&by));
+    state.update::<Disks, _>(&String::from(disk), |known| known.lost = by);
 }
 
 /// Why `disk` is refused as a block, a copy's source or part of a capture,
 /// or a machine that has it started or woken: its worker said its local store
-/// lost the disk's newest writes. Control asks it before it proposes; the
-/// change asks it again from the twelfth rules.
+/// lost the disk's newest writes, and has not said it found them. Control
+/// asks it before it proposes; the change asks it again from the twelfth
+/// rules. A disk marked so is removed though its worker holds it.
 pub fn lost(state: &State, disk: &str) -> Option<model::DiskLost> {
     let worker = state
         .table::<Disks>()

@@ -240,7 +240,8 @@ message Disk {
   // it on every worker of its architecture.
   Pinned pinned = 14;
   // From rules 12: the worker whose local store lost the disk's newest
-  // writes; such a disk can be removed and never used again.
+  // writes, until it finds them: meanwhile the disk can be removed and is
+  // used by nothing.
   optional string lost = 15;
 }
 

@@ -1,9 +1,10 @@
 //! From the twelfth rules a worker's word that its local store lost a disk
-//! it still holds marks the disk lost and lets it go in the same change: the
-//! disk can be removed, and is never a block, a copy's source or part of a
-//! capture again, nor is a machine that has it started or woken. Any other
-//! word of it changes nothing, and below the twelfth the word is read as a
-//! build before it reads it.
+//! it still holds marks the disk lost, and the worker goes on holding it:
+//! while marked the disk can be removed, and is no block, no copy's source
+//! and no part of a capture, nor is a machine that has it started or woken.
+//! Its word that the disk is found lifts the mark and leaves the disk as it
+//! was. Any other word changes nothing, and below the twelfth both words are
+//! read as a build before them reads them.
 
 use super::*;
 
@@ -72,13 +73,36 @@ fn unplugged_at(rules: u32) -> State {
 
 /// `by`'s word, its `sequence`th, that its store lost `volume` at `live`.
 fn lost(state: &mut State, by: &str, sequence: u64, volume: &str, live: &str) -> Outcome {
+    word(
+        state,
+        by,
+        sequence,
+        Reported::Lost(proto::reported::Lost {
+            volume: String::from(volume),
+            live: String::from(live),
+        }),
+    )
+}
+
+/// `by`'s word, its `sequence`th, that its store serves `volume` at `live`
+/// again.
+fn found(state: &mut State, by: &str, sequence: u64, volume: &str, live: &str) -> Outcome {
+    word(
+        state,
+        by,
+        sequence,
+        Reported::Found(proto::reported::Found {
+            volume: String::from(volume),
+            live: String::from(live),
+        }),
+    )
+}
+
+fn word(state: &mut State, by: &str, sequence: u64, said: Reported) -> Outcome {
     apply(
         state,
         change(Change::Reported(proto::Reported {
-            reported: Some(Reported::Lost(proto::reported::Lost {
-                volume: String::from(volume),
-                live: String::from(live),
-            })),
+            reported: Some(said),
             by: String::from(by),
             incarnation: 1,
             sequence,
@@ -119,11 +143,11 @@ fn refused_lost(outcome: Outcome, disk: &str) {
 }
 
 #[test]
-fn from_the_twelfth_rules_a_disk_its_worker_lost_is_marked_let_go_and_removed() {
+fn from_the_twelfth_rules_a_disk_its_worker_lost_is_marked_still_held_and_removed() {
     let mut state = unplugged_at(12);
     done::<proto::Noted>(lost(&mut state, "w1", 1, "d2", "d2-live"));
     let w1 = Some(String::from("w1"));
-    assert_eq!(marks(&state, "d2"), (None, w1.clone(), w1));
+    assert_eq!(marks(&state, "d2"), (w1.clone(), w1.clone(), w1));
     refused_lost(apply(&mut state, block("m1", "d2")), "d2");
     refused_lost(
         apply(
@@ -228,7 +252,7 @@ fn a_word_that_a_disk_is_lost_changes_nothing_unless_its_worker_holds_it_closed_
     }
     done::<proto::Noted>(lost(&mut state, "w1", 5, "d2", "d2-live"));
     let marked = rows(&state, "d2");
-    assert_eq!(marks(&state, "d2"), (None, w1.clone(), w1));
+    assert_eq!(marks(&state, "d2"), (w1.clone(), w1.clone(), w1));
     done::<proto::Noted>(lost(&mut state, "w1", 6, "d2", "d2-live"));
     assert_eq!(rows(&state, "d2"), marked, "said again of a lost disk");
 }
@@ -241,6 +265,10 @@ fn below_the_twelfth_rules_a_word_that_a_disk_is_lost_is_refused_and_changes_not
     let before = rows(&state, "d2");
     assert!(matches!(
         lost(&mut state, "w1", 1, "d2", "d2-live"),
+        Outcome::Refused(_)
+    ));
+    assert!(matches!(
+        found(&mut state, "w1", 2, "d2", "d2-live"),
         Outcome::Refused(_)
     ));
     assert_eq!(rows(&state, "d2"), before);
@@ -261,4 +289,79 @@ fn a_word_that_a_disk_in_use_is_lost_changes_nothing() {
     done::<proto::Noted>(lost(&mut state, "w1", 1, "d2", "d2-live"));
     assert_eq!(rows(&state, "d2"), before);
     assert_eq!(marks(&state, "d2"), (Some(String::from("w1")), None, None));
+}
+
+/// The worker's word that it found a disk it said lost lifts the mark: the
+/// disk is its own as it was, given to a machine once it lets it go. A word of another
+/// worker, of another live layer, or of a disk not marked changes nothing.
+#[test]
+fn from_the_twelfth_rules_a_disk_found_by_the_worker_that_lost_it_is_as_it_was() {
+    let w1 = Some(String::from("w1"));
+    let mut state = unplugged_at(12);
+    let unmarked = rows(&state, "d2");
+    done::<proto::Noted>(found(&mut state, "w1", 1, "d2", "d2-live"));
+    assert_eq!(rows(&state, "d2"), unmarked, "nothing to find");
+    done::<proto::Noted>(lost(&mut state, "w1", 2, "d2", "d2-live"));
+    let marked = rows(&state, "d2");
+    for (sequence, (by, live)) in (3..).zip([("w2", "d2-live"), ("w1", "d2-base"), ("w1", "")]) {
+        done::<proto::Noted>(found(&mut state, by, sequence, "d2", live));
+        assert_eq!(rows(&state, "d2"), marked, "{by} at {live:?}");
+    }
+    done::<proto::Noted>(found(&mut state, "w1", 6, "d2", "d2-live"));
+    assert_eq!(rows(&state, "d2"), unmarked, "as it was");
+    assert_eq!(marks(&state, "d2"), (w1, None, None));
+    match apply(&mut state, block("m1", "d2")) {
+        Outcome::Refused(refusal) => assert_eq!(
+            refusal.detail_type, "virtax.machine.DiskNotLetGo",
+            "as before it was lost: w1 still holds it until it lets it go"
+        ),
+        Outcome::Done(_) => panic!("plugged in while w1 holds it"),
+    }
+    dropped(&mut state, "w1", "d2");
+    done::<proto::Placed>(apply(&mut state, block("m1", "d2")));
+}
+
+/// A disk removed while marked stays removed: the worker's word that it
+/// found it changes nothing.
+#[test]
+fn from_the_twelfth_rules_a_disk_removed_while_marked_lost_stays_removed() {
+    let mut state = unplugged_at(12);
+    done::<proto::Noted>(lost(&mut state, "w1", 1, "d2", "d2-live"));
+    done::<proto::Removed>(apply(
+        &mut state,
+        change(Change::RemoveDisk(proto::RemoveDisk {
+            disk: String::from("d2"),
+        })),
+    ));
+    done::<proto::Noted>(found(&mut state, "w1", 2, "d2", "d2-live"));
+    assert_eq!(rows(&state, "d2"), (None, None));
+}
+
+/// A machine stopped whose boot disk its worker said lost is not started;
+/// once the worker says it found the disk, the same start goes through.
+#[test]
+fn from_the_twelfth_rules_a_machine_whose_disk_is_found_starts_again() {
+    let mut state = at(12);
+    disk(&mut state, "d1");
+    done::<proto::Placed>(apply(&mut state, efi_machine("m1", "d1", "10.1.0.2")));
+    transition(&mut state, "m1", Phase::Running);
+    done::<proto::Wanted>(apply(
+        &mut state,
+        change(Change::StopMachine(proto::StopMachine {
+            machine: String::from("m1"),
+            force: true,
+            grace: 0,
+        })),
+    ));
+    transition(&mut state, "m1", Phase::Stopped);
+    done::<proto::Noted>(lost(&mut state, "w1", 1, "d1", "d1-live"));
+    let start = || {
+        change(Change::StartMachine(proto::StartMachine {
+            machine: String::from("m1"),
+            on: String::new(),
+        }))
+    };
+    refused_lost(apply(&mut state, start()), "d1");
+    done::<proto::Noted>(found(&mut state, "w1", 2, "d1", "d1-live"));
+    done::<proto::Wanted>(apply(&mut state, start()));
 }

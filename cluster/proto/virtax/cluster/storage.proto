@@ -36,7 +36,7 @@ message Volume {
   // the point's disk's chain.
   repeated HeldCapture captures = 7;
   // From rules 12: the worker whose local store lost the volume's newest
-  // writes, as it said; the volume is held by none from then on.
+  // writes, as it said, until it says the volume found; it still holds it.
   optional string lost = 8;
 }
 
