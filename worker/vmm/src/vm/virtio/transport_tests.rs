@@ -1100,3 +1100,98 @@ fn a_block_its_driver_could_not_start_for_want_of_its_link_starts_once_the_link_
     assert!(!Function::unjoined(&device) && !device.lost());
     assert_eq!(activated.load(Ordering::SeqCst), 3);
 }
+
+/// The turn of a mend asked for a block whose driver's start found its
+/// backend out of reach starts only such a block: one its driver started
+/// since is left as it is, never started a second time, as a broken link's
+/// turn would.
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn an_unjoined_turn_starts_only_a_block_still_waiting_and_leaves_one_started() {
+    let activated = Arc::new(AtomicUsize::new(0));
+    let failing = Arc::new(AtomicBool::new(false));
+    let mut root = crate::vm::pci::Root::new();
+    let slot = root.free().expect("a free slot");
+    let mut device = transport_of(
+        Label {
+            kind: saved::Kind::Block,
+            name: String::from("data"),
+        },
+        &activated,
+        &failing,
+        memory(),
+    );
+    started(&mut device, 0x1000);
+    assert!(root.place(slot, Box::new(device)));
+    assert!(!root.repair_unjoined(slot), "nothing waits");
+    assert_eq!(
+        activated.load(Ordering::SeqCst),
+        1,
+        "the started block is left as it is"
+    );
+
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let away = Arc::new(AtomicBool::new(true));
+    let other = root.free().expect("another free slot");
+    let mut device = transport_of(
+        Label {
+            kind: saved::Kind::Block,
+            name: String::from("more"),
+        },
+        &waiting,
+        &away,
+        memory(),
+    );
+    started(&mut device, 0x1000);
+    assert!(root.place(other, Box::new(device)));
+    assert!(
+        root.repair_unjoined(other),
+        "its backend still away, it waits"
+    );
+    away.store(false, Ordering::SeqCst);
+    assert!(
+        !root.repair_unjoined(other),
+        "its backend back, it is started"
+    );
+    assert_eq!(waiting.load(Ordering::SeqCst), 3);
+}
+
+/// A block a state holds as left needing a reset by its link, restored while
+/// its storage server is still out of reach: the machine comes back, the
+/// block waits for its server without holding a resume up, and it is started
+/// once the server is back.
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_block_restored_needing_a_reset_by_its_link_while_its_server_is_away_comes_back_waiting() {
+    let label = || Label {
+        kind: saved::Kind::Block,
+        name: String::from("data"),
+    };
+    let activated = Arc::new(AtomicUsize::new(0));
+    let mut device = transport_of(
+        label(),
+        &activated,
+        &Arc::new(AtomicBool::new(false)),
+        memory(),
+    );
+    started(&mut device, 0x1000);
+    let mut saved = device.save().expect("saved");
+    saved.transport.as_mut().expect("a transport").status |= u32::from(NEEDS_RESET);
+    let restored_activated = Arc::new(AtomicUsize::new(0));
+    let away = Arc::new(AtomicBool::new(true));
+    let mut restored = transport_of(label(), &restored_activated, &away, memory());
+    restored
+        .restore(&saved)
+        .expect("the machine comes back with its block's server away");
+    assert!(!restored.running(), "the block waits");
+    assert!(
+        Function::unjoined(&restored) && !restored.lost(),
+        "holding no resume up"
+    );
+    away.store(false, Ordering::SeqCst);
+    restored.repair();
+    assert!(
+        restored.running() && !Function::unjoined(&restored),
+        "its server back, it runs"
+    );
+}
