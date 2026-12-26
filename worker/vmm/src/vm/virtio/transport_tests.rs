@@ -60,6 +60,8 @@ fn a_queue_outside_the_machines_memory_or_across_two_regions_does_not_fit() {
 struct Taking {
     activated: Arc<AtomicUsize>,
     failing: Arc<AtomicBool>,
+    /// How many times a mend of it was asked for.
+    mends: Arc<AtomicUsize>,
 }
 
 impl Backend for Taking {
@@ -95,6 +97,9 @@ impl Backend for Taking {
     fn reset(&mut self) -> crate::vm::virtio::Ending {
         crate::vm::virtio::Ending::default()
     }
+    fn mend_later(&self) {
+        self.mends.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 fn transport(activated: &Arc<AtomicUsize>) -> Transport {
@@ -129,6 +134,17 @@ fn transport_of(
     failing: &Arc<AtomicBool>,
     memory: GuestMemoryMmap,
 ) -> Transport {
+    transport_mended(label, activated, failing, &Arc::default(), memory)
+}
+
+/// As [`transport_of`], counting in `mends` each mend its backend is asked.
+fn transport_mended(
+    label: Label,
+    activated: &Arc<AtomicUsize>,
+    failing: &Arc<AtomicBool>,
+    mends: &Arc<AtomicUsize>,
+    memory: GuestMemoryMmap,
+) -> Transport {
     let vm = crate::vm::arch::machine_for_tests();
     let routes = Arc::new(Routes::new(Arc::new(vm), Default::default()).expect("routes"));
     Transport::new(
@@ -136,6 +152,7 @@ fn transport_of(
         Box::new(Taking {
             activated: Arc::clone(activated),
             failing: Arc::clone(failing),
+            mends: Arc::clone(mends),
         }),
         routes,
         Arc::new(Windows(Vec::new())),
@@ -760,6 +777,7 @@ fn a_driver_s_start_over_a_running_device_starts_nothing_and_ends_it_with_the_ro
         Box::new(Taking {
             activated,
             failing: Arc::new(AtomicBool::new(false)),
+            mends: Arc::default(),
         }),
         other,
     );
@@ -1193,5 +1211,46 @@ fn a_block_restored_needing_a_reset_by_its_link_while_its_server_is_away_comes_b
     assert!(
         restored.running() && !Function::unjoined(&restored),
         "its server back, it runs"
+    );
+}
+
+/// A block waiting for its backend, started once at a resume while the
+/// backend is still away (as a machine held paused at its restore is), asks
+/// for its mend again: it is started once the backend is back, without
+/// another pause.
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_block_started_in_vain_at_a_resume_asks_for_its_mend_again() {
+    let activated = Arc::new(AtomicUsize::new(0));
+    let away = Arc::new(AtomicBool::new(true));
+    let mends = Arc::new(AtomicUsize::new(0));
+    let mut device = transport_mended(
+        Label {
+            kind: saved::Kind::Block,
+            name: String::from("data"),
+        },
+        &activated,
+        &away,
+        &mends,
+        memory(),
+    );
+    started(&mut device, 0x1000);
+    assert_eq!(
+        mends.load(Ordering::SeqCst),
+        1,
+        "its driver's start asked for a mend"
+    );
+    device.repair();
+    assert_eq!(
+        mends.load(Ordering::SeqCst),
+        2,
+        "a start in vain asks for it again"
+    );
+    assert!(!device.running() && Function::unjoined(&device));
+    away.store(false, Ordering::SeqCst);
+    device.repair();
+    assert!(
+        device.running(),
+        "the backend back, the mend's turn starts it"
     );
 }

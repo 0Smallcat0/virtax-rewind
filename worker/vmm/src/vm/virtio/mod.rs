@@ -888,6 +888,10 @@ impl Transport {
             Err(Unstarted::Backend(error)) => {
                 tracing::debug!(error = format!("{error:#}"), device = %self.label.name, "a block its driver could not start waits still for its storage server");
                 self.status |= NEEDS_RESET;
+                // Whoever tried it (a mend, or a resume's repair while no mend
+                // could run, the machine held), a mend is asked again: nothing
+                // else starts it once its server is back.
+                self.backend.mend_later();
             }
         }
     }
