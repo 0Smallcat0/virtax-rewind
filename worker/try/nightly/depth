@@ -71,7 +71,8 @@ class Depth:
             f"out=$(timeout {timeout} $V --json {words}); rc=$?; printf '%s\\n' \"$out\"; "
             f"[ $rc -ne 124 ] || {{ echo 'nightly-clock timeout' >&2; exit 124; }}; [ $rc -eq 0 ] || exit $rc; "
             f"id=$(printf '%s' \"$out\" | jq -r '.id // empty'); "
-            f"until ( {until} ) >/dev/null 2>&1; do "
+            f"export V id; "
+            f"until left=$((end - SECONDS)); [ $left -gt 0 ] && timeout $left bash -c {shlex.quote(until)} >/dev/null 2>&1; do "
             f"[ $SECONDS -lt $end ] || {{ echo 'nightly-clock timeout' >&2; exit 124; }}; sleep 0.1; done; "
             f"echo \"nightly-clock $b $(date +%s.%N)\" >&2"
         )
@@ -109,8 +110,9 @@ class Depth:
 
     # What the worker says of a machine that sticks.
     def why(self, machine, point=None):
-        """The worker's waiting reason for MACHINE: what its point's disks wait on, and the last line of its worker's
-        log about its layers or what it waits for."""
+        """The worker's waiting reason for MACHINE: what the machine waits for (vx machine get's "Waiting for"),
+        what its point's disks wait on, and the last line of its worker's log about its layers or what it waits
+        for."""
         said = []
         if point:
             ok, answer, _ = self.stage.vx("point", "get", point, timeout=60)
@@ -120,6 +122,8 @@ class Depth:
         ok, answer, _ = self.stage.vx("machine", "get", machine, timeout=60)
         on = answer.get("on") if ok and isinstance(answer, dict) else None
         if ok and isinstance(answer, dict):
+            if answer.get("waiting"):
+                said.insert(0, f"waiting for: {answer['waiting']}")
             said.append(f"phase {answer.get('phase')} on {on}")
         path = self.logs.get(on)
         if path:
@@ -210,7 +214,6 @@ class Depth:
     # The ways. Each returns (its last machine, the generation it reached, why it stuck or None).
     def way_points(self, way="points", data=False):
         machine, parent, reached = None, None, 0
-        point = None
         try:
             boot = self.disk_of_image()
             extra = ["--block", f"data={self.empty_disk()}:/data"] if data else []
@@ -220,9 +223,11 @@ class Depth:
                 if self.stage.left() < STEP * 3:
                     raise Stuck(f"the stage's budget ran out before generation {generation}")
                 if data:
-                    written = self.inside(machine, f"dd if=/dev/urandom of=/data/g{generation} bs=1M "
-                                                   f"count={WRITTEN_MIB} 2>/dev/null && echo {generation} > /data/last "
-                                                   f"&& sync && sha256sum /data/g{generation} | cut -d' ' -f1")
+                    # The generation before's file goes: the disk holds one generation's writing at a time.
+                    written = self.inside(machine, f"set -e; rm -f /data/g{generation - 1}; dd if=/dev/urandom "
+                                                   f"of=/data/g{generation} bs=1M count={WRITTEN_MIB} 2>/dev/null || "
+                                                   f"{{ df -h /data; exit 1; }}; echo {generation} > /data/last; sync; "
+                                                   f"sha256sum /data/g{generation} | cut -d' ' -f1")
                 point, captured = self.capture(machine)
                 self.figure(way, "capture", generation, captured)
                 started, seconds = self.start_from(point)
@@ -243,7 +248,6 @@ class Depth:
 
     def way_captures(self):
         machine, reached, kept = None, 0, []
-        point = None
         try:
             machine = self.machine(self.disk_of_image())
             for generation in range(1, GENERATIONS + 1):
