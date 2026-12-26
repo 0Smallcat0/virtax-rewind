@@ -178,6 +178,32 @@ test("an enum's value newer than the definitions is read as the codec before rea
   expect((alike(HAS, bytes([...key(1, 0), ...varint(-5)])) as Record<string, unknown>)["architecture"]).toBe(-5);
 });
 
+test("a bool is true when any bit of its varint is set, past the low 32 too, in every bool field of the protocol", () => {
+  const EGRESS = "virtax.machine.Egress";
+  const bools: [string, number[], boolean][] = [
+    ["2^63", varint(2n ** 63n), true],
+    ["2^32", varint(2n ** 32n), true],
+    ["2^35 + 2^63", varint(2n ** 35n + 2n ** 63n), true],
+    ["1", varint(1), true],
+    ["2^64 - 1", varint(2n ** 64n - 1n), true],
+    ["0 in ten bytes", [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0], false],
+    ["0", varint(0), false],
+  ];
+  for (const [said, value, expected] of bools) {
+    const read = alike(EGRESS, bytes(key(1, 0), value)) as Record<string, unknown>;
+    expect([said, read["everything"]]).toEqual([said, expected]);
+  }
+  // Every field of the protocol that is a bool (none is repeated or a map value), read with 2^63.
+  for (const [name, table] of Object.entries(messages)) {
+    if (!ofControl.has(name)) continue;
+    for (const [field, id, kind, , how] of table.fields) {
+      if (kind !== "bool" || how & 2) continue;
+      const read = alike(name, bytes(key(id, 0), varint(2n ** 63n))) as Record<string, unknown>;
+      expect([name, field, read[field]]).toEqual([name, field, how & 1 ? [true] : true]);
+    }
+  }
+});
+
 /** Reads BYTES as NAME with the codec of the SDK, and says how it failed, and how long and how much it took. */
 function refused(name: string, given: Uint8Array, before = true): string {
   const heap = process.memoryUsage();

@@ -320,6 +320,17 @@ class Reader {
     this.pos += length;
   }
 
+  /** A bool: true when any bit of its varint of at most ten bytes is set, past the low 32 too, as protobufjs reads it. */
+  bool(): boolean {
+    let value = false;
+    for (let at = 0; at < 10; ++at) {
+      const byte = this.#byte();
+      if (byte & 127) value = true;
+      if (byte < 128) return value;
+    }
+    throw new Error("invalid varint encoding");
+  }
+
   /** Passes over a varint of at most ten bytes. */
   skipVarint(): void {
     for (let at = 0; at < 10; ++at) if (this.#byte() < 128) return;
@@ -1064,7 +1075,7 @@ function readScalar(reader: Reader, code: number): unknown {
     case ENUM:
       return reader.int32();
     case BOOL:
-      return reader.uint32() !== 0;
+      return reader.bool();
     case STRING:
       return reader.string();
     case BYTES:
