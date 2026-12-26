@@ -3202,6 +3202,7 @@ fn volume_of(volume: &cluster::Volume) -> Volume {
         live,
         open: volume.open.as_deref().map(NodeName::from),
         held: volume.held.as_deref().map(NodeName::from),
+        lost: volume.lost.as_deref().map(NodeName::from),
         left: volume.left.as_ref().map(|left| crate::state::LiveLeft {
             layer: LayerName::from(left.layer.as_str()),
             end: left.end,

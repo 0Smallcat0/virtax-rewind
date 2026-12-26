@@ -4668,6 +4668,8 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         self.hold_found_again(&state);
         self.drop_idle_volumes(&state);
         self.drop_never_served(&state);
+        self.say_lost(&state);
+        self.say_found(&state);
         self.drop_removed_not_served(&state);
         self.freeze_what_the_state_froze(&state);
         self.unchain_what_the_state_dropped(&state);
@@ -5061,6 +5063,92 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         }
     }
 
+    /// From the twelfth rules, says of each volume whose newest writes this
+    /// worker's storage server lost with its store (`behind`, with the live
+    /// layer it lacks) that it is lost here, while the record has it held by
+    /// this worker, open nowhere, not marked lost, and its live layer the one
+    /// the server lacks (any other the record would not take): unplugged, or its
+    /// machine stopped or hibernated. Said again each pass until the record
+    /// marks it, which lets it go in the same change; a word the record does
+    /// not take changes nothing there. Nothing else of what this worker holds
+    /// of the volume changes: it stays not served, and is let go as removed
+    /// once its removal is taken ([`Self::drop_removed_not_served`]).
+    fn say_lost(&self, state: &State) {
+        if !virtax_cluster::rules::twelfth_number(self.shared.parts.cluster.rules()) {
+            return;
+        }
+        let node = self.shared.node();
+        let behind = self
+            .shared
+            .parts
+            .link
+            .heard
+            .read(|heard| heard.behind.clone());
+        for (volume, live) in behind {
+            let unmarked = state.volumes.get(&volume).is_some_and(|found| {
+                found.held.as_ref() == Some(&node)
+                    && found.open.is_none()
+                    && found.lost.is_none()
+                    && found.live.as_ref() == Some(&live)
+            });
+            if unmarked {
+                tracing::warn!(%volume, %live, "a volume whose newest writes this worker's store lost is said lost here");
+                self.shared.parts.cluster.register(Change::Lost {
+                    volume,
+                    live,
+                    by: node.clone(),
+                });
+            }
+        }
+    }
+
+    /// From the twelfth rules, says of each volume the record has marked lost
+    /// by this worker, still held by it, that it is found, once this worker's
+    /// storage server serves its live layer again: on its present
+    /// conversation its store is known and not new to it, it no longer
+    /// refuses the volume, and the layers it keeps hold that live layer (a
+    /// store that came back late; an empty store that became known holds
+    /// nothing of it). Said again each pass until the record lifts the mark,
+    /// which leaves the volume held here as it was.
+    fn say_found(&self, state: &State) {
+        if !virtax_cluster::rules::twelfth_number(self.shared.parts.cluster.rules()) {
+            return;
+        }
+        let node = self.shared.node();
+        let Some(kept) = self.shared.parts.link.heard.kept_disk_layers() else {
+            return;
+        };
+        let (known, behind) = self.shared.parts.link.heard.read(|heard| {
+            let known = heard.sized
+                && heard.server_holds.is_some()
+                && heard
+                    .store
+                    .as_ref()
+                    .is_some_and(|store| !store.fresh && !store.unknown);
+            (known, heard.behind.clone())
+        });
+        if !known {
+            return;
+        }
+        for (volume, found) in &state.volumes {
+            let Some(live) = found.live.as_ref() else {
+                continue;
+            };
+            if found.lost.as_ref() == Some(&node)
+                && found.held.as_ref() == Some(&node)
+                && !behind.contains_key(volume)
+                && kept.contains(live)
+            {
+                tracing::info!(%volume, %live, "a volume said lost here is served again by this worker's storage server: it is said found");
+                self.shared.parts.cluster.register(Change::Found {
+                    volume: volume.clone(),
+                    live: live.clone(),
+                    by: node.clone(),
+                });
+            }
+        }
+    }
+
     /// The volumes [`Self::drop_never_served`] lets go, as `state` and what
     /// this worker heard and holds say now.
     fn never_served(&self, state: &State) -> BTreeSet<VolumeName> {
@@ -5108,6 +5196,10 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     volume.held.as_ref() == Some(&node)
                         && volume.open.is_none()
                         && volume.left.is_none()
+                        // A disk marked lost stays this worker's until it is
+                        // found or removed: its let-go would leave it marked
+                        // and held by none, never to be found again.
+                        && volume.lost.is_none()
                         && volume
                             .live
                             .as_ref()
