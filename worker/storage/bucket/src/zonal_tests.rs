@@ -2319,9 +2319,9 @@ fn a_read_answered_in_ranges_and_an_empty_last_is_read_whole() {
 }
 
 /// A writing read back to go on after a cut is judged on the bytes that came:
-/// a description that says more than came is not taken as the start of
-/// these bytes, nor read past, and the try is asked again: once, the next
-/// try writes it whole.
+/// a description that says more than came fails its read as DATA_LOSS, is
+/// not taken as the start of these bytes, nor read past, and the try is
+/// asked again: once, the next try writes it whole.
 #[test]
 fn a_writing_read_back_after_a_cut_is_judged_on_the_bytes_that_came() {
     let data = pattern(1, MESSAGE + 4096);
@@ -2343,7 +2343,7 @@ fn a_writing_read_back_after_a_cut_is_judged_on_the_bytes_that_came() {
                 assert_eq!(Tag::of(&tag).map(|tag| tag.size), Some(data.len() as u64));
             }
             false => assert!(
-                matches!(&written, Err(Failure::Gone(why)) if why.contains("says more bytes than came")),
+                matches!(&written, Err(Failure::Gone(why)) if why.starts_with("DataLoss")),
                 "{written:?}"
             ),
         }
