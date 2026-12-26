@@ -119,6 +119,9 @@ impl Service for Api {
     async fn grow(&self, request: Request<GrowRequest>) -> Result<Response<Disk>, Status> {
         let request = request.into_inner();
         crate::given::Given::given(&request)?;
+        if let Some(refusal) = virtax_cluster::apply::lost::lost(&self.state(), &request.disk) {
+            return Err(crate::failure::refused(&refusal));
+        }
         let disk: Disk = self
             .propose(Change::GrowDisk(GrowDisk {
                 disk: request.disk,

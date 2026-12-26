@@ -2598,6 +2598,7 @@ fn grow_disk(state: &mut State, change: proto::GrowDisk) -> Applied {
     if disk.frozen {
         return Err(model::DiskFrozen { disk: change.disk }.into());
     }
+    lost::refused(state, [change.disk.as_str()])?;
     let answer = changed_disk(state, &change.disk, |disk| {
         disk.size = change.size;
         Answer::of(&*disk)
@@ -3747,12 +3748,14 @@ fn dropped(state: &mut State, report: &proto::reported::Dropped) -> Applied {
     given(&report.node, "the worker that let the volumes go")?;
     let mut let_go = Vec::new();
     let eleventh = crate::rules::eleventh(state);
+    let twelfth = crate::rules::twelfth(state);
     for name in &report.volumes {
         let held_by_it = volume(state, name).is_some_and(|volume| {
             volume.held.as_deref() == Some(report.node.as_str())
                 && !(eleventh
                     && volume.open.as_deref() == Some(report.node.as_str())
                     && eleventh::in_use_on(state, name, &report.node))
+                && !(twelfth && volume.lost.is_some())
         });
         if held_by_it {
             state.update::<Volumes, _>(&String::from(name), |volume| volume.held = None);

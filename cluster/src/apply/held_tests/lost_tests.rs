@@ -163,6 +163,16 @@ fn from_the_twelfth_rules_a_disk_its_worker_lost_is_marked_still_held_and_remove
         "d2",
     );
     refused_lost(apply(&mut state, efi_machine("m2", "d2", "10.1.0.3")), "d2");
+    refused_lost(
+        apply(
+            &mut state,
+            change(Change::GrowDisk(proto::GrowDisk {
+                disk: String::from("d2"),
+                size: 2 << 30,
+            })),
+        ),
+        "d2",
+    );
     done::<proto::Removed>(apply(
         &mut state,
         change(Change::RemoveDisk(proto::RemoveDisk {
@@ -364,4 +374,31 @@ fn from_the_twelfth_rules_a_machine_whose_disk_is_found_starts_again() {
     refused_lost(apply(&mut state, start()), "d1");
     done::<proto::Noted>(found(&mut state, "w1", 2, "d1", "d1-live"));
     done::<proto::Wanted>(apply(&mut state, start()));
+}
+
+/// While a disk is marked, a let-go of it from its worker changes nothing:
+/// the hold stays under the mark, the removal goes through, and the worker's
+/// word that it found the disk lifts the mark.
+#[test]
+fn from_the_twelfth_rules_a_let_go_of_a_marked_disk_changes_nothing() {
+    let w1 = Some(String::from("w1"));
+    for removed in [false, true] {
+        let mut state = unplugged_at(12);
+        done::<proto::Noted>(lost(&mut state, "w1", 1, "d2", "d2-live"));
+        let marked = rows(&state, "d2");
+        dropped(&mut state, "w1", "d2");
+        assert_eq!(rows(&state, "d2"), marked, "the hold stays under the mark");
+        assert_eq!(marks(&state, "d2"), (w1.clone(), w1.clone(), w1.clone()));
+        if removed {
+            done::<proto::Removed>(apply(
+                &mut state,
+                change(Change::RemoveDisk(proto::RemoveDisk {
+                    disk: String::from("d2"),
+                })),
+            ));
+        } else {
+            done::<proto::Noted>(found(&mut state, "w1", 2, "d2", "d2-live"));
+            assert_eq!(marks(&state, "d2"), (w1.clone(), None, None));
+        }
+    }
 }

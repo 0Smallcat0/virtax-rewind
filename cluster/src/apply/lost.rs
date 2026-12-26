@@ -63,7 +63,7 @@ fn mark(state: &mut State, disk: &str, by: Option<String>) {
 }
 
 /// Why `disk` is refused as a block, a copy's source or part of a capture,
-/// or a machine that has it started or woken: its worker said its local store
+/// grown, or a machine that has it started or woken: its worker said its local store
 /// lost the disk's newest writes, and has not said it found them. Control
 /// asks it before it proposes; the change asks it again from the twelfth
 /// rules. A disk marked so is removed though its worker holds it.
