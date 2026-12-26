@@ -226,12 +226,6 @@ fn a_word_that_a_disk_is_lost_changes_nothing_unless_its_worker_holds_it_closed_
         done::<proto::Noted>(lost(&mut state, by, sequence, "d2", live));
         assert_eq!(rows(&state, "d2"), before, "{by} at {live:?}");
     }
-    done::<proto::Placed>(apply(&mut state, block("m1", "d2")));
-    let before = rows(&state, "d2");
-    done::<proto::Noted>(lost(&mut state, "w1", 4, "d2", "d2-live"));
-    assert_eq!(rows(&state, "d2"), before, "a disk open again is not lost");
-    assert_eq!(marks(&state, "d2"), (w1.clone(), None, None));
-    done::<proto::Placed>(apply(&mut state, unplug()));
     done::<proto::Noted>(lost(&mut state, "w1", 5, "d2", "d2-live"));
     let marked = rows(&state, "d2");
     assert_eq!(marks(&state, "d2"), (None, w1.clone(), w1));
@@ -251,4 +245,20 @@ fn below_the_twelfth_rules_a_word_that_a_disk_is_lost_is_refused_and_changes_not
     ));
     assert_eq!(rows(&state, "d2"), before);
     assert_eq!(held(&state, "d2").as_deref(), Some("w1"));
+}
+
+/// A word of a disk its worker has open, a block of a machine that runs
+/// there, changes nothing: the disk is in use.
+#[test]
+fn a_word_that_a_disk_in_use_is_lost_changes_nothing() {
+    let mut state = at(12);
+    disk(&mut state, "d1");
+    disk(&mut state, "d2");
+    done::<proto::Placed>(apply(&mut state, efi_machine("m1", "d1", "10.1.0.2")));
+    transition(&mut state, "m1", Phase::Running);
+    done::<proto::Placed>(apply(&mut state, block("m1", "d2")));
+    let before = rows(&state, "d2");
+    done::<proto::Noted>(lost(&mut state, "w1", 1, "d2", "d2-live"));
+    assert_eq!(rows(&state, "d2"), before);
+    assert_eq!(marks(&state, "d2"), (Some(String::from("w1")), None, None));
 }

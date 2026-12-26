@@ -168,6 +168,7 @@ virtax.cluster.Reported.Gone
 virtax.cluster.Reported.Granted
 virtax.cluster.Reported.Here
 virtax.cluster.Reported.Local
+virtax.cluster.Reported.Lost
 virtax.cluster.Reported.Moved
 virtax.cluster.Reported.Reached
 virtax.cluster.Reported.Resolved

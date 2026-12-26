@@ -1060,6 +1060,8 @@ fn point_secrets(
 }
 
 #[cfg(test)]
+mod lost_tests;
+#[cfg(test)]
 mod point_secrets_tests;
 #[cfg(test)]
 mod start_secrets_tests;
