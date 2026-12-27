@@ -2762,6 +2762,13 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             // A point failed or ready since is settled: nothing is kept or
             // named of it any more.
             Some(point) => !point.failed && !point.ready,
+            // Gone from the view is gone from the record: a view is never
+            // behind one handed before, a restart's neither. A node opens on
+            // its kept state and applies the log to the committed entry,
+            // which openraft keeps before it applies one, before its first
+            // view is handed (`Machine::open` in virtax-cluster's
+            // raft/machine.rs; its keeping_tests show it of a keeper that
+            // lags).
             None => false,
         });
         if *kept == before {
