@@ -1658,8 +1658,8 @@ struct Back {
     /// The machine's vmm ended as the machine started, with the reason it gave.
     ended: Option<Option<String>>,
     /// A coming machine whose forget did not finish, its vmm not ended: it
-    /// is asked again, from the worker it was to come from.
-    forget_again: Option<NodeName>,
+    /// is asked again, from the worker it was to come from, of that attempt.
+    forget_again: Option<(NodeName, String)>,
 }
 
 enum Job {
@@ -1711,8 +1711,8 @@ struct Hand<C, P> {
     /// the reason it gave.
     ended: Option<Option<String>>,
     /// A forget of the machine coming here that did not finish: it is
-    /// asked again.
-    forget_again: Option<NodeName>,
+    /// asked again, of the attempt it was of.
+    forget_again: Option<(NodeName, String)>,
 }
 
 fn raft_position(triggered: Option<&crate::triggers::Triggered>, at: u64) -> i64 {
@@ -4258,7 +4258,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 Ok(back) => {
                     slot.running = back.running;
                     slot.quiet = back.quiet;
-                    if let Some(from) = back.forget_again {
+                    if let Some((from, attempt)) = back.forget_again {
                         let (answer, _) = tokio::sync::oneshot::channel();
                         self.asks
                             .entry(id.clone())
@@ -4267,7 +4267,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                                 asked: crate::peers::Asked::Forget {
                                     machine: id.clone(),
                                     from,
-                                    attempt: None,
+                                    attempt: Some(attempt),
                                 },
                                 answer,
                                 since: Instant::now(),
@@ -4781,7 +4781,13 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                     }
                     if let Some(slot) = self.slots.get(&id)
                         && slot.failing.as_ref().is_some_and(|failing| {
-                            failing.holds(wanted, Instant::now(), slot.running.is_some())
+                            // A vmm kept for it that would not end is a vmm
+                            // here: its start is tried again, at its pace,
+                            // and goes through once that vmm is gone.
+                            let kept = lock(&self.shared.expecting)
+                                .get(&id)
+                                .is_some_and(|expected| expected.vmm.is_some());
+                            failing.holds(wanted, Instant::now(), slot.running.is_some() || kept)
                         })
                     {
                         continue;
@@ -7950,17 +7956,19 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         let machine = self.receive_lock(id);
         let receiving = machine.lock().await;
         let received = self.receiving.lock().await.remove(id);
-        drop(receiving);
         let Some(received) = received else {
             return Ok(regions.to_vec());
         };
         let started = Instant::now();
         // A vmm kept for it that does not end may still map these regions:
         // they stay as they are, and the start fails, to be tried again.
+        // The receive lock is held until then, so that nothing made for a
+        // later round is put in their place.
         if let Err(error) = self.unprepare(id, &received).await {
             self.receiving.lock().await.insert(id.clone(), received);
             return Err(error);
         }
+        drop(receiving);
         self.parts.memory.unmap(&memory_name(id));
         let mut sent: BTreeMap<u64, MemoryLayerName> = BTreeMap::new();
         for HeldRegion {
@@ -8459,7 +8467,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     (Some(attempt), Some(expected)) if attempt != expected => {
                         tracing::info!(%machine, %from, called_off = attempt, expected, "a move's attempt that is no longer the one expected is called off: the one expected is kept");
                     }
-                    _ => self.forget_coming(&machine, &from).await,
+                    _ => self.forget_coming(&machine, &from).await?,
                 }
                 Ok(())
             }
@@ -8532,7 +8540,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             Some((earlier, before)) => {
                 tracing::info!(%id, %from, before, attempt, "a machine expected here is expected under another attempt of its move: what was made for the earlier one is given up, and it starts over");
-                self.forget_coming(id, &earlier).await;
+                // The new attempt is built only once the earlier is gone:
+                // over a vmm that may still map its regions it is refused,
+                // and the worker it comes from calls it off.
+                self.forget_coming(id, &earlier).await.context(
+                    "what was made here for its earlier attempt is not given up yet, so this attempt is refused",
+                )?;
             }
             None => {}
         }
@@ -8617,7 +8630,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         // one way out after it, the speaker not answering, gives up all
         // that was made for it, as a Forget would.
         if !self.announce(id).await {
-            self.forget_coming(id, &from).await;
+            if let Err(error) = self.forget_coming(id, &from).await {
+                tracing::warn!(%id, "what was made for it is not given up yet: {error:#}");
+            }
             bail!(
                 "the host's speaker did not announce the nets of {id} on its connected networks within {} s: this worker is not ready for the switch, and what it made for the machine is given up",
                 self.announcing_at_most.as_secs()
@@ -8697,7 +8712,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         Ok(())
     }
 
-    async fn forget_coming(&mut self, id: &MachineId, from: &NodeName) {
+    /// Fails, with all of it kept and the forget asked again later, while
+    /// the vmm held for it does not end.
+    async fn forget_coming(&mut self, id: &MachineId, from: &NodeName) -> anyhow::Result<()> {
         if let Some(window) = self.window_of(id) {
             window.end();
         }
@@ -8764,23 +8781,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             // expected, nothing of it is let go, and the forget is asked
             // again at a later pass.
             tracing::warn!(%id, socket = %socket.display(), "the vmm held for a machine that is not coming does not end; it is kept, nothing it may map is let go, and it is forgotten again later: {error:#}");
-            if let Some(expected) = removed {
-                lock(&self.expecting).insert(id.clone(), expected);
-            }
-            self.forget_again = Some(from.clone());
-            return;
+            self.keep_coming(id, from, removed);
+            return Err(error.context("the vmm held for the machine does not end"));
         }
         if let Err(error) = self.shared.stop_receiving(id).await {
             tracing::warn!(%id, "what was made for the machine's pages is kept: {error:#}");
-            if let Some(expected) = removed {
-                lock(&self.expecting).insert(id.clone(), expected);
-            }
-            self.forget_again = Some(from.clone());
-            return;
+            self.keep_coming(id, from, removed);
+            return Err(error);
         }
         self.forget_attempts();
         let Some(expected) = removed else {
-            return;
+            return Ok(());
         };
         {
             let mut bringing = lock(&self.bringing);
@@ -8841,6 +8852,18 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
         }
         tracing::info!(%id, from = %expected.from, "a machine that was on its way here is not coming");
+        Ok(())
+    }
+
+    /// Puts back what was expected of a coming machine whose forget did not
+    /// finish, and has that forget asked again: of that attempt alone, so
+    /// that a later attempt is never forgotten by it.
+    fn keep_coming(&mut self, id: &MachineId, from: &NodeName, removed: Option<Expected>) {
+        let attempt = removed.as_ref().map(|expected| expected.attempt.clone());
+        if let Some(expected) = removed {
+            lock(&self.expecting).insert(id.clone(), expected);
+        }
+        self.forget_again = attempt.map(|attempt| (from.clone(), attempt));
     }
 
     async fn reconcile(

@@ -1000,3 +1000,90 @@ async fn a_vmm_built_ahead_that_does_not_end_keeps_what_was_made_for_its_machine
     assert!(!arriving.built_ahead(), "no vmm is left built ahead");
     arriving.end().await;
 }
+
+/// A Forget whose vmm does not end keeps the machine expected, with its
+/// vmm; a new attempt of the move is refused while that vmm does not end,
+/// and once it ends the new attempt is expected, and stays so.
+#[tokio::test]
+async fn a_new_attempt_is_refused_while_the_earlier_s_vmm_does_not_end() {
+    let gained = gained(Gain::Library);
+    let mut arriving = arriving(&gained.name, Source::Shows(gained.file.clone())).await;
+    let (prepared, _) = arriving.prepared().await;
+    assert_eq!(prepared, Prepared::Ready);
+    let id = MachineId::from("m");
+    let expected = || {
+        crate::work::lock(&arriving.shared.expecting)
+            .get(&id)
+            .map(|expected| (expected.attempt.clone(), expected.vmm.clone()))
+    };
+    let (first, old) = expected().expect("expected under its first attempt");
+    let old = old.expect("with a vmm built ahead");
+    arriving.processes.ends_fail.store(true, Ordering::SeqCst);
+    let forgot = arriving
+        .client
+        .forget(crate::proto::ForgetRequest {
+            attempt: first.clone(),
+            machine: "m".into(),
+            from: "worker-0".into(),
+        })
+        .await;
+    assert!(forgot.is_err(), "its vmm does not end: the forget fails");
+    assert_eq!(
+        expected(),
+        Some((first.clone(), Some(old.clone()))),
+        "the machine is still expected, with its vmm"
+    );
+    let refused = arriving
+        .client
+        .expect(crate::proto::ExpectRequest {
+            position: 0,
+            regions: Vec::new(),
+            assets: false,
+            attempt: String::from("second"),
+            machine: "m".into(),
+            from: "worker-0".into(),
+            built: None,
+        })
+        .await;
+    assert!(
+        refused.is_err(),
+        "a new attempt over a vmm that does not end is refused"
+    );
+    assert_eq!(expected(), Some((first.clone(), Some(old.clone()))));
+    arriving.processes.ends_fail.store(false, Ordering::SeqCst);
+    arriving
+        .client
+        .expect(crate::proto::ExpectRequest {
+            position: 0,
+            regions: Vec::new(),
+            assets: false,
+            attempt: String::from("second"),
+            machine: "m".into(),
+            from: "worker-0".into(),
+            built: None,
+        })
+        .await
+        .expect("once the earlier vmm ends, the new attempt is expected");
+    let (attempt, new) = expected().expect("expected under the new attempt");
+    assert_eq!(attempt, "second");
+    let new = new.expect("with a vmm of its own");
+    assert_ne!(new, old);
+    // A pass or two later, whatever forget of the first attempt was still
+    // to be asked again has been.
+    tokio::time::sleep(crate::work::TICK + Duration::from_secs(1)).await;
+    assert_eq!(
+        expected(),
+        Some((String::from("second"), Some(new.clone()))),
+        "the forget asked again leaves the new attempt as it is"
+    );
+    assert!(
+        arriving
+            .processes
+            .running
+            .lock()
+            .unwrap()
+            .contains_key(&new),
+        "and its vmm runs"
+    );
+    arriving.end().await;
+}

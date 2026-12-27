@@ -274,7 +274,8 @@ async fn an_expected_machine_forgotten_gives_up_the_layers_brought_for_it() {
     alone
         .hand()
         .forget_coming(&id, &NodeName::from("worker-1"))
-        .await;
+        .await
+        .expect("forgotten");
     assert_eq!(
         alone.left_in_module(),
         (0, BTreeSet::new()),
@@ -740,7 +741,8 @@ async fn a_pass_while_an_expected_machine_is_let_go_of_leaves_what_was_brought_f
     let machine = id.clone();
     let forgetting = tokio::spawn(async move {
         hand.forget_coming(&machine, &NodeName::from("worker-1"))
-            .await;
+            .await
+            .expect("forgotten");
     });
     while lock(&alone.worker.shared.expecting).contains_key(&id) {
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1112,4 +1114,71 @@ async fn a_disk_given_up_then_ordered_warm_and_let_go_again_is_given_up_again_at
     .await
     .expect("let go again at once, not after the drop's minute")
     .expect("its disk is let go");
+}
+
+/// A forget whose vmm does not end keeps what was expected, fails, and is
+/// asked again of that attempt alone; asked again once a later attempt is
+/// expected, it leaves that one as it is.
+#[tokio::test]
+async fn a_forget_whose_vmm_does_not_end_is_asked_again_of_its_own_attempt() {
+    let alone = Alone::start();
+    let id = MachineId::from("mch_f");
+    let expected = |attempt: &str, vmm: &str| Expected {
+        from: NodeName::from("worker-1"),
+        attempt: String::from(attempt),
+        built: None,
+        nets: Vec::new(),
+        tap_indexes: BTreeMap::new(),
+        vmm: Some(alone.directory.path().join(vmm)),
+        layers: BTreeSet::new(),
+        carried: None,
+        shows: false,
+    };
+    lock(&alone.worker.shared.expecting).insert(id.clone(), expected("first", "vmm.first.sock"));
+    let processes = Arc::clone(&alone.worker.shared.parts.processes);
+    processes
+        .ends_fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut hand = alone.hand();
+    hand.forget_coming(&id, &NodeName::from("worker-1"))
+        .await
+        .expect_err("its vmm does not end: the forget fails");
+    assert_eq!(
+        hand.forget_again,
+        Some((NodeName::from("worker-1"), String::from("first"))),
+        "asked again of the attempt it was of"
+    );
+    assert_eq!(
+        lock(&alone.worker.shared.expecting)
+            .get(&id)
+            .map(|kept| kept.attempt.clone()),
+        Some(String::from("first")),
+        "still expected, with its vmm"
+    );
+    processes
+        .ends_fail
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // A later attempt is expected in its place (as expect() makes it once
+    // the earlier is gone); then the forget is asked again, as the worker's
+    // reap queues it.
+    lock(&alone.worker.shared.expecting).insert(id.clone(), expected("second", "vmm.second.sock"));
+    let mut again = alone.hand();
+    again
+        .answer(crate::peers::Asked::Forget {
+            machine: id.clone(),
+            from: NodeName::from("worker-1"),
+            attempt: Some(String::from("first")),
+        })
+        .await
+        .expect("answered");
+    assert_eq!(
+        lock(&alone.worker.shared.expecting)
+            .get(&id)
+            .map(|kept| (kept.attempt.clone(), kept.vmm.clone())),
+        Some((
+            String::from("second"),
+            Some(alone.directory.path().join("vmm.second.sock"))
+        )),
+        "the later attempt and its vmm are left as they are"
+    );
 }
