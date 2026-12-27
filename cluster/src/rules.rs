@@ -155,6 +155,23 @@ pub fn twelfth_number(rules: u32) -> bool {
     rules >= TWELFTH
 }
 
+/// The number of the rules from which a disk in doubt is no new machine's:
+/// not its boot disk or a block of a machine made, woken or plugged, not
+/// captured, and no machine is made from a point in doubt, as a copy and a
+/// start were refused from the fifth. The raise to them repairs nothing: a
+/// machine already running over such a disk runs on.
+pub const DOUBT_HELD: u32 = 13;
+
+/// Whether `state` applies changes by the [`DOUBT_HELD`] rules or newer.
+pub fn doubt_held(state: &crate::state::State) -> bool {
+    doubt_held_number(crate::rules_of(state))
+}
+
+/// [`doubt_held`] for a number of rules that no state holds yet.
+pub fn doubt_held_number(rules: u32) -> bool {
+    rules >= DOUBT_HELD
+}
+
 /// Whether a node whose build said `applies` can apply `rules`: one that
 /// said nothing cannot.
 pub fn can(applies: Option<Applies>, rules: u32) -> bool {
