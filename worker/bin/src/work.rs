@@ -8070,7 +8070,28 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
             }
             Job::Reconcile { wanted, captures } => {
-                let looked = self.look(id).await;
+                let looked = match self.look(id).await {
+                    // A vmm there that has said nothing for as many looks
+                    // as a vmm may take no connection is hung whole: a
+                    // machine wanted stopped is given up from it, as
+                    // stopped by a fault, which ends it by its pid when it
+                    // takes no connection either. A machine wanted
+                    // otherwise keeps its vmm, looked at again.
+                    Err(error)
+                        if wanted.wanted == Phase::Stopped
+                            && self.running.as_ref().is_some_and(|running| {
+                                crate::vmm::silent_looks(&running.socket)
+                                    >= crate::vmm::UNREACHED_TRIES
+                            }) =>
+                    {
+                        tracing::warn!(%id, "the machine is wanted stopped and its vmm, there, has said nothing for {} looks in a row: it is given up from it, its log kept ({error:#})", crate::vmm::UNREACHED_TRIES);
+                        if let Some(running) = self.running.as_mut() {
+                            running.phase = Phase::Stopped;
+                        }
+                        Ok(())
+                    }
+                    looked => looked,
+                };
                 let mut failures: Vec<(PointId, Unthrough)> = Vec::new();
                 // In the order they were asked, the lowest top first: a later
                 // point's hold would otherwise have to freeze an earlier one's
@@ -8278,6 +8299,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Ok(Holding::Machine(held, phase, has, boots, lost, reset, _, why_ended, faulted))
                 if held == *id =>
             {
+                crate::vmm::answered_look(&running.socket);
                 running.phase = phase;
                 running.has = has;
                 self.why_ended = why_ended;
@@ -8301,12 +8323,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
             }
             Ok(_) => {
+                crate::vmm::answered_look(&running.socket);
                 tracing::warn!(%id, "the vmm no longer holds the machine");
                 running.phase = Phase::Stopped;
             }
             Err(error) if crate::vmm::listened(&running.socket) => {
+                let looks = crate::vmm::silent_look(&running.socket);
                 bail!(
-                    "its vmm does not say what it holds, but it is there: it is looked at again later ({error:#})"
+                    "its vmm does not say what it holds, but it is there ({looks} looks in a row): it is looked at again later ({error:#})"
                 );
             }
             Err(error) => {

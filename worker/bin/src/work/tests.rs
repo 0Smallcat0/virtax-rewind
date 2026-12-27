@@ -2060,6 +2060,9 @@ struct FakeProcesses {
     ended_within: Arc<Mutex<Vec<Duration>>>,
     /// The vmms the worker ended as asked, for good: their logs go.
     ended_as_asked: Arc<Mutex<Vec<PathBuf>>>,
+    /// While set, every end fails, as one of a vmm there that cannot be
+    /// reached does.
+    ends_fail: Arc<std::sync::atomic::AtomicBool>,
     taps: Arc<Mutex<BTreeSet<String>>>,
     /// How many taps it was asked to make.
     taps_made: Arc<std::sync::atomic::AtomicUsize>,
@@ -2222,6 +2225,9 @@ impl Processes for FakeProcesses {
     }
 
     async fn end(&self, socket: &Path, within: Duration) -> anyhow::Result<()> {
+        if self.ends_fail.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("the vmm is there but takes no connection to be ended");
+        }
         self.ended_within.lock().unwrap().push(within);
         let ended = self.running.lock().unwrap().remove(socket);
         if let Some((stop, _)) = ended {

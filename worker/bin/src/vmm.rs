@@ -130,6 +130,32 @@ static SPAWNED: Mutex<std::collections::BTreeMap<PathBuf, nix::unistd::Pid>> =
 static UNREACHED: Mutex<std::collections::BTreeMap<PathBuf, u32>> =
     Mutex::new(std::collections::BTreeMap::new());
 
+/// How many looks in a row found each vmm there but saying nothing of what
+/// it holds, by its socket.
+static SILENT_LOOKS: Mutex<std::collections::BTreeMap<PathBuf, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Notes one more look in a row that found the vmm of `socket` there but
+/// saying nothing; how many there have been.
+pub fn silent_look(socket: &Path) -> u32 {
+    let mut silent = held(&SILENT_LOOKS);
+    let looks = silent.entry(socket.to_owned()).or_default();
+    *looks += 1;
+    *looks
+}
+
+/// Forgets the looks that found the vmm of `socket` saying nothing: it said
+/// what it holds, or it is gone.
+pub fn answered_look(socket: &Path) {
+    held(&SILENT_LOOKS).remove(socket);
+}
+
+/// How many looks in a row found the vmm of `socket` there but saying
+/// nothing.
+pub fn silent_looks(socket: &Path) -> u32 {
+    held(&SILENT_LOOKS).get(socket).copied().unwrap_or(0)
+}
+
 /// How many tries in a row may find a vmm there but taking no connection
 /// before the worker ends it by the pid it started it as.
 pub const UNREACHED_TRIES: u32 = 3;
@@ -358,6 +384,7 @@ async fn end(socket: &Path, within: Duration) -> anyhow::Result<Ended> {
         Err(error) => return unreached(socket, within, error).await,
     };
     held(&UNREACHED).remove(socket);
+    answered_look(socket);
     ended_by_its_pid(socket, pid, within).await?;
     tracing::info!(%pid, socket = %socket.display(), "a vmm is ended");
     Ok(Ended::Here)
