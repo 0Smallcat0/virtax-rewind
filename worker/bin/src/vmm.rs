@@ -268,13 +268,25 @@ impl Processes for Program {
 /// not there or its connection is refused, as when the process it belonged
 /// to is gone. A vmm that is slow, busy or answers with an error listens.
 pub fn listened(socket: &Path) -> bool {
-    match std::os::unix::net::UnixStream::connect(socket) {
-        Ok(_) => true,
-        Err(error) => !matches!(
-            error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-        ),
-    }
+    !matches!(
+        reached(socket),
+        Err(nix::errno::Errno::ENOENT | nix::errno::Errno::ECONNREFUSED)
+    )
+}
+
+/// A connection to `socket` made without waiting: one whose listener takes
+/// no more for now (a backlog full) fails at once rather than waiting.
+fn reached(socket: &Path) -> Result<std::os::fd::OwnedFd, nix::errno::Errno> {
+    use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect};
+    let address = UnixAddr::new(socket)?;
+    let stream = nix::sys::socket::socket(
+        AddressFamily::Unix,
+        SockType::Stream,
+        SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC,
+        None,
+    )?;
+    connect(std::os::fd::AsRawFd::as_raw_fd(&stream), &address)?;
+    Ok(stream)
 }
 
 pub async fn connect(socket: &Path) -> anyhow::Result<Orders> {
@@ -289,8 +301,8 @@ pub async fn connect(socket: &Path) -> anyhow::Result<Orders> {
 }
 
 fn peer(socket: &Path) -> anyhow::Result<nix::unistd::Pid> {
-    let stream = std::os::unix::net::UnixStream::connect(socket)
-        .with_context(|| format!("nothing listens on {}", socket.display()))?;
+    let stream = reached(socket)
+        .with_context(|| format!("the vmm at {} is not reached", socket.display()))?;
     let credentials =
         nix::sys::socket::getsockopt(&stream, nix::sys::socket::sockopt::PeerCredentials)?;
     Ok(nix::unistd::Pid::from_raw(credentials.pid()))
@@ -307,10 +319,16 @@ enum Ended {
 async fn end(socket: &Path, within: Duration) -> anyhow::Result<Ended> {
     let pid = match peer(socket) {
         Ok(pid) => pid,
-        Err(error) => {
+        // Only a socket nothing listens on is of a vmm gone: one that could
+        // not be reached otherwise (a backlog full) is of a vmm still there,
+        // which keeps its socket and is ended at a later try.
+        Err(error) if !listened(socket) => {
             tracing::warn!("{error:#}");
             let _ = std::fs::remove_file(socket);
             return Ok(Ended::Gone);
+        }
+        Err(error) => {
+            return Err(error.context("the vmm is there but cannot be reached to be ended"));
         }
     };
     held(&ENDED_HERE).insert(socket.to_owned());
@@ -501,17 +519,22 @@ mod tests {
     fn a_log_beside_a_socket_nothing_listens_on_is_of_a_vmm_gone() {
         let vmms = tempfile::tempdir().expect("a directory");
         let gone = log(vmms.path(), "vmm.gone", 8 * DAY);
-        drop(
-            std::os::unix::net::UnixListener::bind(vmms.path().join("vmm.gone.sock"))
-                .expect("a socket"),
-        );
+        let socket = vmms.path().join("vmm.gone.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).expect("a socket"));
+        // A process another test forks may hold the listener a moment
+        // before its exec closes it.
+        let started = Instant::now();
+        while listened(&socket) && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(sweep_logs(vmms.path(), std::time::SystemTime::now()), 1);
         assert!(!gone.exists());
     }
 
-    /// A process of its own listening on `socket`, as a vmm does.
-    fn listening(socket: &Path) -> std::process::Child {
-        let child = std::process::Command::new("python3")
+    /// A process of its own listening on `socket`, as a vmm does, waited
+    /// for on a thread of its own as the worker waits for its vmms.
+    fn listening(socket: &Path) -> std::thread::JoinHandle<()> {
+        let mut child = std::process::Command::new("python3")
             .args([
                 "-c",
                 "import socket, sys, time\ns = socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\ns.listen()\ntime.sleep(60)",
@@ -524,7 +547,9 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(10), "it listens");
             std::thread::sleep(Duration::from_millis(20));
         }
-        child
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        })
     }
 
     fn program() -> Program {
@@ -536,16 +561,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_vmm_that_listens_but_cannot_be_reached_keeps_its_socket_and_its_log() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.full.sock");
+        let kept = log(vmms.path(), "vmm.full", Duration::ZERO);
+        // A listener that takes no connection, its backlog filled: a connect
+        // fails, though it listens.
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+        listener.set_nonblocking(true).expect("non-blocking");
+        use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect};
+        let address = UnixAddr::new(&socket).expect("an address");
+        let mut held = Vec::new();
+        let full = loop {
+            let stream = nix::sys::socket::socket(
+                AddressFamily::Unix,
+                SockType::Stream,
+                SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC,
+                None,
+            )
+            .expect("a socket");
+            match connect(std::os::fd::AsRawFd::as_raw_fd(&stream), &address) {
+                Ok(()) => held.push(stream),
+                Err(nix::errno::Errno::EAGAIN) => break true,
+                Err(_) => break false,
+            }
+            if held.len() > 10_000 {
+                break false;
+            }
+        };
+        assert!(full, "the backlog fills");
+        assert!(listened(&socket), "it still listens");
+        let ended = program()
+            .end_as_asked(&socket, Duration::from_secs(1))
+            .await;
+        assert!(ended.is_err(), "not ended: tried again later");
+        assert!(socket.exists(), "its socket stays");
+        assert!(kept.exists(), "and so does its log");
+        drop(listener);
+    }
+
+    #[tokio::test]
     async fn a_vmm_ended_as_asked_takes_its_log_with_it_and_one_gone_before_keeps_it() {
         let vmms = tempfile::tempdir().expect("a directory");
         let socket = vmms.path().join("vmm.asked.sock");
         let asked = log(vmms.path(), "vmm.asked", Duration::ZERO);
-        let mut child = listening(&socket);
+        let waited = listening(&socket);
         program()
             .end_as_asked(&socket, Duration::from_secs(5))
             .await
             .expect("ended");
-        let _ = child.wait();
+        waited.join().expect("waited for");
         assert!(!asked.exists(), "ended here as asked: its log goes");
         assert!(!socket.exists());
 
@@ -564,12 +629,12 @@ mod tests {
 
         let socket = vmms.path().join("vmm.ended.sock");
         let kept = log(vmms.path(), "vmm.ended", Duration::ZERO);
-        let mut child = listening(&socket);
+        let waited = listening(&socket);
         program()
             .end(&socket, Duration::from_secs(5))
             .await
             .expect("ended");
-        let _ = child.wait();
+        waited.join().expect("waited for");
         assert!(
             kept.exists(),
             "ended otherwise (a start that failed): its log is kept"
