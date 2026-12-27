@@ -4007,6 +4007,9 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         for socket in sockets {
             self.take_in(socket).await;
         }
+        // What an earlier run left of vmms no longer here is bounded, once
+        // their sockets were looked at.
+        crate::vmm::sweep_logs(&self.shared.parts.paths.vmms, std::time::SystemTime::now());
         Ok(())
     }
 
@@ -6926,6 +6929,15 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                 }
                 Ok(Holding::Machine(..)) | Err(_) => {
                     tracing::warn!(socket = %socket.display(), "a spare vmm is not spare any more");
+                    // One gone leaves no socket behind; its log is kept, as
+                    // the evidence of how it ended, and bounded.
+                    if !crate::vmm::listened(&socket) {
+                        let _ = std::fs::remove_file(&socket);
+                        crate::vmm::sweep_logs(
+                            &self.parts.paths.vmms,
+                            std::time::SystemTime::now(),
+                        );
+                    }
                 }
             }
         }
@@ -8160,6 +8172,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// nothing inside as it was: init is told everything again, the guest
     /// services' files included.
     async fn look(&mut self, id: &MachineId) -> anyhow::Result<()> {
+        let vmms = self.parts.paths.vmms.clone();
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
@@ -8201,6 +8214,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Err(error) => {
                 tracing::warn!(%id, "the machine's vmm is gone: nothing listens on its socket ({error:#})");
                 running.phase = Phase::Stopped;
+                // Its log is kept, the evidence of how it ended, and the
+                // logs so kept are bounded.
+                crate::vmm::sweep_logs(&vmms, std::time::SystemTime::now());
                 let socket = running.socket.clone();
                 // Its end is told as soon as its process is waited for, which
                 // may come a moment after its socket is gone.
@@ -8546,7 +8562,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if let Some(socket) = removed.as_ref().and_then(|expected| expected.vmm.as_ref())
             && let Err(error) = async {
                 self.gate.may_end()?;
-                self.parts.processes.end(socket, crate::vmm::ENDING).await
+                self.parts
+                    .processes
+                    .end_as_asked(socket, crate::vmm::ENDING)
+                    .await
             }
             .await
         {
@@ -12592,7 +12611,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 Phase::Stopped => crate::vmm::STOPPED,
                 Phase::Running | Phase::Paused | Phase::Hibernated => crate::vmm::ENDING,
             };
-            self.parts.processes.end(&running.socket, within).await?;
+            self.parts
+                .processes
+                .end_as_asked(&running.socket, within)
+                .await?;
         }
         // Only once its vmm has ended: a vmm that could not be ended may still
         // run the machine slowed, and keeps the mark that says so.
