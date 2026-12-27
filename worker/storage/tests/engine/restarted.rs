@@ -2106,10 +2106,13 @@ fn a_layer_whose_record_cannot_be_read_holds_its_disk_and_the_server_starts() {
 }
 
 /// A copy an open cut short held aside that cannot be put back: the server
-/// starts, every other disk is served, that one is refused saying so, and
-/// it is put back and served at an open once it can be.
+/// starts and a disk new to it is served, but no disk it had open is opened
+/// again while the copy is held, since a held copy's link is not known (it
+/// may be the layer a freeze here made of any of theirs); that one is
+/// refused saying so, and it is put back and every disk served at an open
+/// once it can be.
 #[test]
-fn a_held_copy_that_cannot_be_put_back_holds_only_its_disk() {
+fn a_held_copy_that_cannot_be_put_back_holds_the_disks_open_here_and_a_new_one_is_served() {
     use std::os::unix::fs::PermissionsExt as _;
     let place = Place::small();
     let (v, w, root) = two_open_and_killed(&place);
@@ -2119,10 +2122,22 @@ fn a_held_copy_that_cannot_be_put_back_holds_only_its_disk() {
     let before = listed(&holding.join("v-0"));
     std::fs::set_permissions(&holding, std::fs::Permissions::from_mode(0o500)).expect("fixed");
     let again = place.worker("worker-0");
-    let disk = again
+    place.record.put("n", SIZE, &[], Some("n-0"), None);
+    let new = again
+        .warm(&VolumeName::from("n"))
+        .expect("a disk new to the server is served");
+    let mut fresh = Model::new(SIZE);
+    scribble(&mut fresh, &new, 7, 20);
+    fresh.check(&new);
+    let other = again
         .warm(&VolumeName::from("w"))
-        .expect("every other disk is served");
-    w.check(&disk);
+        .err()
+        .expect("a disk the server had open waits while a held copy cannot be put back");
+    let said = other.to_string();
+    assert!(
+        said.contains("v-0") && said.contains("cannot be put back"),
+        "it says why: {said}"
+    );
     let refused = again
         .warm(&VolumeName::from("v"))
         .err()
@@ -2139,10 +2154,106 @@ fn a_held_copy_that_cannot_be_put_back_holds_only_its_disk() {
         before,
         "nothing of the copy changed"
     );
+    for (volume, model) in [("w", &w), ("v", &v)] {
+        let disk = again
+            .warm(&VolumeName::from(volume))
+            .expect("put back and served once it can be");
+        model.check(&disk);
+    }
+    fresh.check(&new);
+    let _ = again.stop();
+}
+
+/// The layer a missed freeze made, held aside by an open a kill cut short,
+/// that cannot be put back as the server starts: its link is not known, so
+/// the disk is never gone on in the layer before it (nor in a fresh layer
+/// over that one) on the word that nothing follows it. It waits, and once
+/// the copy can be put back it goes on in it, every flushed write read back.
+#[test]
+fn a_held_follower_that_cannot_be_put_back_is_waited_for_and_gone_on_in_once_it_is() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let model = a_missed_freeze_killed(&place);
+    let layers = place.dir.path().join("worker-0").join("layers");
+    let holding = layers.join("%held");
+    std::fs::create_dir_all(&holding).expect("the holding dir");
+    std::fs::rename(layers.join("v-1"), holding.join("v-1")).expect("v-1 held aside");
+    std::fs::set_permissions(&holding, std::fs::Permissions::from_mode(0o500)).expect("fixed");
+    let again = started(&place).expect("the start goes on");
+    let refused = again.warm(&VolumeName::from("v")).err();
+    let made = std::fs::read_dir(&layers)
+        .expect("the layers' dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("v") && name != "v-0")
+        .collect::<Vec<_>>();
+    std::fs::set_permissions(&holding, std::fs::Permissions::from_mode(0o755)).expect("free");
+    let said = refused
+        .expect("the disk waits while the layer a freeze here may have made is held")
+        .to_string();
+    assert!(
+        said.contains("v-1") && said.contains("cannot be put back"),
+        "it says why: {said}"
+    );
+    assert!(
+        made.is_empty(),
+        "no layer is made over v-0 meanwhile: {made:?}"
+    );
     let disk = again
         .warm(&VolumeName::from("v"))
-        .expect("put back and served once it can be");
-    v.check(&disk);
+        .expect("the disk is had again once the copy is put back");
+    model.check(&disk);
+    drop(disk);
+    let _ = again.stop();
+}
+
+/// The record of what was opened live while a dir could not be read that
+/// cannot be written: a live open it holds already goes on, as nothing is
+/// to be added; one that would add to it is refused saying so, and goes on
+/// once it can be written.
+#[test]
+fn a_record_of_live_opens_that_cannot_be_written_refuses_only_the_opens_it_must_take() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let root = place.dir.path().join("worker-0").join("layers");
+    let first = place.worker("worker-0");
+    let stray = root.join("x-1");
+    std::fs::create_dir(&stray).expect("a dir");
+    std::fs::write(stray.join("follows"), "z-0\nx-1\n").expect("a link");
+    let link = stray.join("follows");
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let _ = first.stop();
+    let first = place.worker("worker-0");
+    place.record.put("n", SIZE, &[], Some("n-0"), None);
+    let disk = first
+        .warm(&VolumeName::from("n"))
+        .expect("a disk new to the server is served, recorded");
+    let mut model = Model::new(SIZE);
+    scribble(&mut model, &disk, 9, 20);
+    disk.flush().expect("a flush");
+    drop(disk);
+    away(&first, Away::Killed);
+    let blocked = root.join("%opened-while-unread.new");
+    std::fs::create_dir(&blocked).expect("the record cannot be rewritten");
+    let again = place.worker("worker-0");
+    let disk = again
+        .warm(&VolumeName::from("n"))
+        .expect("a live open the record holds already goes on");
+    model.check(&disk);
+    place.record.put("m", SIZE, &[], Some("m-0"), None);
+    let refused = again
+        .warm(&VolumeName::from("m"))
+        .err()
+        .expect("a live open the record must take is refused while it cannot be written");
+    let said = refused.to_string();
+    assert!(
+        said.contains("m-0") && said.contains("%opened-while-unread"),
+        "it says why: {said}"
+    );
+    std::fs::remove_dir(&blocked).expect("written again");
+    again
+        .warm(&VolumeName::from("m"))
+        .expect("served once the record can be written");
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o644)).expect("readable");
     let _ = again.stop();
 }
 
