@@ -9,6 +9,7 @@ pub const E = struct {
     pub const BUSY = 16;
     pub const INVAL = 22;
     pub const NOTTY = 25;
+    pub const FBIG = 27;
     pub const NOSPC = 28;
     pub const INTR = 4;
 };
@@ -75,6 +76,7 @@ pub const store = struct {
     extern fn virtax_store_new() ?*Store;
     extern fn virtax_store_free(of: *Store) void;
     extern fn virtax_store_get(of: *Store, index: u64) ?*Page;
+    extern fn virtax_store_get_ref(of: *Store, index: u64) ?*Page;
     extern fn virtax_store_absent(of: *Store, index: u64) bool;
     extern fn virtax_store_offer(of: *Store, index: u64, offered: *Page, failed: *c_int) ?*Page;
     extern fn virtax_store_lay(of: *Store, first: u64, count: u64, pages: [*]*Page, fresh: [*]bool, offset: u64, bytes: u64, laid: *u64) c_int;
@@ -104,6 +106,7 @@ pub const store = struct {
     pub const new = virtax_store_new;
     pub const free = virtax_store_free;
     pub const get = virtax_store_get;
+    pub const getRef = virtax_store_get_ref;
     pub const isAbsent = virtax_store_absent;
     pub const offer = virtax_store_offer;
     pub const markAbsent = virtax_store_mark_absent;

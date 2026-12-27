@@ -98,6 +98,11 @@ fn mapRegion(argument: *abi.Map) c_int {
 fn freezeRegion(argument: *abi.Freeze) c_int {
     if (!names.isValid(&argument.own)) return -E.INVAL;
     const region = Region.find(&argument.region.name) orelse return failed(argument, .no_such_region);
+    // A region a write() lays into is frozen only once that write has ended:
+    // each of its groups lays into the layer on top as it finds it, so one
+    // frozen meanwhile would hold part of the write and its new layer the
+    // rest. A write begins under the module's lock, as this does.
+    if (region.isWritten()) return -E.BUSY;
     if (Layer.find(&argument.own) != null) return failed(argument, .layer_exists);
     freeze.region(region, argument.own) catch |failure| return switch (failure) {
         error.TooDeep => -E.NOSPC,
@@ -169,6 +174,12 @@ fn mergeLayers(argument: *abi.Merge) c_int {
     };
     region.describe(&argument.region);
     return done(argument);
+}
+
+/// Pages are read and written whole: a `from` or a `size` that is not a
+/// multiple of a page is refused, not cut down to one.
+fn whole(from: u64, size: u64) bool {
+    return from % kernel.page_size == 0 and size % kernel.page_size == 0;
 }
 
 /// Finds the region under the module's lock and pins it, so that it is not
@@ -278,6 +289,7 @@ fn forgetLayer(argument: *abi.Forget) c_int {
 /// caller, which may fault on a region's mapping, and such a fault takes the
 /// module's lock when pages are put away.
 fn readPages(argument: *abi.Read) c_int {
+    if (!whole(argument.from, argument.size)) return -E.INVAL;
     kernel.lock.hold();
     const region = Region.find(&argument.region) orelse {
         kernel.lock.release();
@@ -292,6 +304,7 @@ fn readPages(argument: *abi.Read) c_int {
 }
 
 fn writePages(argument: *abi.Write) c_int {
+    if (!whole(argument.from, argument.size)) return -E.INVAL;
     kernel.lock.hold();
     const region = Region.find(&argument.region) orelse {
         kernel.lock.release();

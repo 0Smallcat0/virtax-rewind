@@ -1117,11 +1117,36 @@ struct FakeAssets {
     cache: Mutex<Option<PathBuf>>,
 }
 
+/// What the fakes' assets named by `tag` hold.
+fn fake_assets_of(tag: char) -> String {
+    format!("the assets {tag}\n").repeat(100)
+}
+
+/// The name of the fakes' assets `tag`: the SHA-256 of what they hold.
+fn fake_assets_name(tag: char) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(fake_assets_of(tag).as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// What the fakes write for the assets `name`: what a name of theirs holds.
+fn fake_assets_content(name: &str) -> String {
+    ['a', 'b']
+        .into_iter()
+        .find(|tag| fake_assets_name(*tag) == name)
+        .map_or_else(
+            || format!("the assets {name}\n").repeat(100),
+            fake_assets_of,
+        )
+}
+
 impl FakeAssets {
     fn own(&self) -> String {
         let own = self.own.lock().unwrap();
         match own.is_empty() {
-            true => "a".repeat(64),
+            true => fake_assets_name('a'),
             false => own.clone(),
         }
     }
@@ -1729,12 +1754,14 @@ impl Vmm for FakeVmm {
                     &vmm::NoAssets {},
                 )
             })?;
-        let directory = std::env::temp_dir().join("virtax-fake-seen");
+        let directory = std::env::temp_dir()
+            .join("virtax-fake-seen")
+            .join(virtax_vmm::assets::seen::SEEN);
         let file = directory.join(format!("{assets}.assets"));
         if !file.exists() {
             std::fs::create_dir_all(&directory)
                 .map_err(|error| Status::internal(error.to_string()))?;
-            std::fs::write(&file, format!("the assets {assets}\n").repeat(100))
+            std::fs::write(&file, fake_assets_content(&assets))
                 .map_err(|error| Status::internal(error.to_string()))?;
         }
         Ok(Response::new(vmm::Seen {
@@ -2716,6 +2743,7 @@ impl FakeStorage {
                         }),
                         why: String::from("an order of no kind"),
                         takes_writes: false,
+                        no_room: false,
                     }))],
                     false => Vec::new(),
                 }
@@ -4358,6 +4386,18 @@ fn settings(address: &str) -> Vec<init::NetSettings> {
     }]
 }
 
+/// [`settings`] of a machine carried on from a point of another machine,
+/// whose net was at `former` there.
+fn carried_settings(address: &str, former: &str) -> Vec<init::NetSettings> {
+    settings(address)
+        .into_iter()
+        .map(|net| init::NetSettings {
+            former: former.into(),
+            ..net
+        })
+        .collect()
+}
+
 fn begun_of(begun: &Begun, machine: &str) -> Vec<init::BeginRequest> {
     begun
         .lock()
@@ -4533,8 +4573,10 @@ async fn init_is_told_the_nets_after_each_start_and_again_only_when_what_it_is_t
         })
         .unwrap();
     want(&local, phase_of("n", Phase::Running)).await;
+    // Carried on from a point of m, its net is told with its address at
+    // that point, which its device is still named for.
     let carried = told_times(&processes.begun, "n", 1).await;
-    assert_eq!(carried[0].nets, settings("10.64.0.4"));
+    assert_eq!(carried[0].nets, carried_settings("10.64.0.4", "10.64.0.3"));
     assert_eq!(processes.taken_with_state(), 1);
 
     want(
@@ -4567,7 +4609,11 @@ async fn init_is_told_the_nets_after_each_start_and_again_only_when_what_it_is_t
         .unwrap();
     let changed = told_times(&processes.begun, "n", 2).await;
     assert_eq!(changed[1].run.as_ref().unwrap().args, vec!["-c", "true"]);
-    assert_eq!(changed[1].nets, settings("10.64.0.4"));
+    assert_eq!(
+        changed[1].nets,
+        carried_settings("10.64.0.4", "10.64.0.3"),
+        "told again while it is still carried on from m's point, as at its start"
+    );
     assert_eq!(begun_of(&processes.begun, "m").len(), 2);
 
     stop.cancel();
@@ -7587,7 +7633,7 @@ async fn a_machine_woken_where_its_assets_come_out_other_is_carried_on_over_its_
         );
         assert_eq!(here.fetched_seen, 0);
     }
-    *bench.processes.assets.own.lock().unwrap() = "b".repeat(64);
+    *bench.processes.assets.own.lock().unwrap() = fake_assets_name('b');
     want(
         &bench.local,
         Want::Want {
