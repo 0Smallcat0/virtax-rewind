@@ -12,7 +12,7 @@ use virtax_control_api::access::{IssuerNotHttps, NoSuchAttempt, NotAdmitted, Ref
 use crate::api::{Kind, new_id};
 use crate::failure;
 
-pub const ATTEMPT_LASTS: Duration = Duration::from_secs(600);
+pub use virtax_cluster::apply::ATTEMPT_LASTS;
 
 #[derive(Debug, Deserialize)]
 struct Discovered {
