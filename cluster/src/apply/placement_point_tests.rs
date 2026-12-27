@@ -129,6 +129,7 @@ fn need(memory: u64, under: Under) -> Need {
         reach: Reach::Anywhere,
         needs: None,
         under,
+        memo: None,
     }
 }
 

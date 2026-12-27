@@ -1,14 +1,17 @@
 use super::{Answer, Applied, Refusal, given, member_name, model, proto, worker_at};
-use std::collections::BTreeSet;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::Phase;
 use crate::state::places::LayerKey as PlaceKey;
+use crate::state::places::LayerKey as PinKey;
 use crate::state::{
     LayerKey, Layers, MachineMoving, MachineOn, Machines, MemberTakingMachines, Members, Pool,
     Pools, Regions, State, Taken,
 };
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Need {
     pub cpus: u32,
     pub memory: u64,
@@ -19,6 +22,50 @@ pub struct Need {
     /// From the thirteenth rules: where the memory under the machine is
     /// found, which a worker that puts no memory away keeps beside it.
     pub under: Under,
+    /// What a pass that places many machines reckons once for all of its
+    /// picks; none for a placement alone.
+    pub memo: Option<Rc<Memo>>,
+}
+
+/// What a pass that places many machines reckons once for every pick it
+/// makes, as each pick would reckon it: of each worker, the layers under
+/// the machines counted on it and their size, and the layers pinned. Right
+/// for as long as the pass changes nothing a pick reads: a pass that places
+/// a machine, or takes one off its way, says so ([`Memo::placed`]), and the
+/// workers' layers are reckoned again at the next pick. What is pinned
+/// changes by no placement.
+#[derive(Debug, Default)]
+pub struct Memo {
+    under: RefCell<BTreeMap<String, (BTreeSet<String>, u64)>>,
+    pinned: OnceCell<BTreeSet<PinKey>>,
+}
+
+impl Memo {
+    /// The pass placed a machine or took one off its way: what is under
+    /// the workers' machines is reckoned again.
+    pub fn placed(&self) {
+        self.under.borrow_mut().clear();
+    }
+
+    /// The layers under the machines counted on `worker`, and their size.
+    fn under<R>(
+        &self,
+        state: &State,
+        worker: &str,
+        then: impl FnOnce(&BTreeSet<String>, u64) -> R,
+    ) -> R {
+        let mut under = self.under.borrow_mut();
+        let (layers, size) = under.entry(String::from(worker)).or_insert_with(|| {
+            let layers = under_worker(state, worker);
+            let size = size_of(state, worker, &layers);
+            (layers, size)
+        });
+        then(layers, *size)
+    }
+
+    fn pinned(&self, state: &State) -> &BTreeSet<PinKey> {
+        self.pinned.get_or_init(|| super::pin::pinned_all(state))
+    }
 }
 
 /// Where the memory under a machine being placed is found: the layers a
@@ -70,6 +117,7 @@ impl Need {
             ),
             needs: None,
             under: Under::Nothing,
+            memo: None,
         })
     }
 
@@ -320,7 +368,7 @@ pub struct Reckoned {
 /// under it, to `worker`: none for a node that is no worker.
 pub fn reckon(state: &State, worker: &str, more: u64, under: &Under) -> Option<Reckoned> {
     let member = worker_at(state, worker).ok()?;
-    Some(reckoned(state, worker, member, more, under))
+    Some(reckoned(state, worker, member, more, under, None))
 }
 
 fn reckoned(
@@ -329,6 +377,7 @@ fn reckoned(
     member: &proto::Member,
     more: u64,
     under: &Under,
+    memo: Option<&Memo>,
 ) -> Reckoned {
     let given = given_to(state, worker);
     let plain = Reckoned {
@@ -342,22 +391,31 @@ fn reckoned(
     if !crate::rules::thirteenth(state) || puts_away(member) {
         return plain;
     }
-    let counted = under_worker(state, worker);
     let new = under_of(state, under);
-    let added: Vec<&String> = new.difference(&counted).collect();
-    let here = |layer: &&String| {
-        state
-            .table::<Layers>()
-            .get(&LayerKey::Memory((*layer).clone()))
-            .is_some_and(|stored| stored.here.iter().any(|node| node == worker))
+    let reckon_with = |counted: &BTreeSet<String>, under_given: u64| {
+        let added: Vec<&String> = new.difference(counted).collect();
+        let here = |layer: &&String| {
+            state
+                .table::<Layers>()
+                .get(&LayerKey::Memory((*layer).clone()))
+                .is_some_and(|stored| stored.here.iter().any(|node| node == worker))
+        };
+        let point_given = size_of(state, worker, added.iter().copied());
+        let point_free = size_of(
+            state,
+            worker,
+            added.iter().copied().filter(|layer| !here(layer)),
+        );
+        (under_given, point_given, point_free)
     };
-    let point_given = size_of(state, worker, added.iter().copied());
-    let point_free = size_of(
-        state,
-        worker,
-        added.iter().copied().filter(|layer| !here(layer)),
-    );
-    let under_given = size_of(state, worker, &counted);
+    let (under_given, point_given, point_free) = match memo {
+        Some(memo) => memo.under(state, worker, reckon_with),
+        None => {
+            let counted = under_worker(state, worker);
+            let under_given = size_of(state, worker, &counted);
+            reckon_with(&counted, under_given)
+        }
+    };
     Reckoned {
         given: given.saturating_add(under_given),
         under_given,
@@ -375,6 +433,7 @@ fn takes(
     cpus: u32,
     more: u64,
     under: &Under,
+    memo: Option<&Memo>,
 ) -> bool {
     if member.cpus.is_some_and(|most| cpus > most) {
         return false;
@@ -382,7 +441,7 @@ fn takes(
     let Some(total) = member.memory_total else {
         return true;
     };
-    let reckoned = reckoned(state, worker, member, more, under);
+    let reckoned = reckoned(state, worker, member, more, under, memo);
     let in_use = member.memory_in_use.unwrap_or(0);
     let free = total
         .checked_sub(in_use)
@@ -445,7 +504,7 @@ pub fn short_of(
         });
     }
     let total = member.memory_total?;
-    let reckoned = reckoned(state, worker, member, more, under);
+    let reckoned = reckoned(state, worker, member, more, under, None);
     let in_use = member.memory_in_use.unwrap_or(0);
     if !total
         .checked_sub(in_use)
@@ -477,7 +536,17 @@ pub fn short_of(
 
 fn room(state: &State, member: &proto::Member, need: &Need) -> Option<Room> {
     let name = member_name(member)?;
-    if !takes_machines(member) || !takes(state, name, member, need.cpus, need.memory, &need.under) {
+    if !takes_machines(member)
+        || !takes(
+            state,
+            name,
+            member,
+            need.cpus,
+            need.memory,
+            &need.under,
+            need.memo.as_deref(),
+        )
+    {
         return None;
     }
     if need.reach == Reach::Fabric && !super::fabric::carries(state, member) {
@@ -511,7 +580,7 @@ fn before(one: Room, other: Room) -> std::cmp::Ordering {
 
 pub fn grows(state: &State, worker: &str, cpus: u32, more: u64) -> Result<(), Refusal> {
     let member = worker_at(state, worker)?;
-    match takes(state, worker, member, cpus, more, &Under::Nothing) {
+    match takes(state, worker, member, cpus, more, &Under::Nothing, None) {
         true => Ok(()),
         false => Err(model::NoRoom {
             why: None,
@@ -650,7 +719,10 @@ pub fn pick(
         .iter()
         .filter_map(|(at, member)| Some((*at, *member, room(state, member, need)?)))
         .collect();
-    let wanted = super::pin::pinned_read_by(state, from.point, from.disks);
+    let wanted = match &need.memo {
+        Some(memo) => super::pin::read_of(state, memo.pinned(state), from.point, from.disks),
+        None => super::pin::pinned_read_by(state, from.point, from.disks),
+    };
     let holding: Vec<(usize, &proto::Member, Room)> = match wanted.is_empty() {
         true => Vec::new(),
         false => roomy

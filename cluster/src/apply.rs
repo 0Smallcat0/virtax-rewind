@@ -3437,6 +3437,7 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
             Some(point) => place::Under::Point(point.id.clone()),
             None => place::Under::Nothing,
         },
+        memo: None,
     };
     let unready = start
         .from
@@ -3587,6 +3588,9 @@ fn settle_unplaced(state: &mut State) {
         .into_iter()
         .map(|machine| machine.id.clone())
         .collect();
+    // One reckoning of what every pick reads, for the whole pass: right
+    // while the pass places nothing, and reckoned again after it does.
+    let memo = std::rc::Rc::new(place::Memo::default());
     for machine in unsettled.iter().filter_map(|id| made.get(id)) {
         let id = machine.id.as_str();
         let stuck = machine.on.is_none()
@@ -3594,11 +3598,15 @@ fn settle_unplaced(state: &mut State) {
             || !matches!(machine.wanted(), Phase::Running | Phase::Paused);
         if machine.moving.is_some() && stuck {
             let _ = change_machine(state, id, |machine| machine.moving = None);
+            memo.placed();
         }
         if machine.on.is_some() || !matches!(machine.wanted(), Phase::Running | Phase::Paused) {
             continue;
         }
-        let need = place::Need::of_machine(state, machine);
+        let need = place::Need {
+            memo: Some(std::rc::Rc::clone(&memo)),
+            ..place::Need::of_machine(state, machine)
+        };
         let disks = disks_of(machine);
         let named = state
             .table::<AskedOn>()
@@ -3619,6 +3627,7 @@ fn settle_unplaced(state: &mut State) {
             Ok(placing) => {
                 if matches!(placing, place::Placing::On(_)) {
                     state.delete::<AskedOn>(&String::from(id));
+                    memo.placed();
                 }
                 change_machine(state, id, |machine| placed(machine, placing))
             }

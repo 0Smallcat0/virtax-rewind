@@ -226,6 +226,7 @@ fn a_tie_in_placement_goes_to_the_worker_that_joined_first_from_the_fifth_rules(
         memory: 1 << 30,
         reach: place::Reach::Anywhere,
         under: place::Under::Nothing,
+        memo: None,
     };
     let mut state = State::from(proto::State {
         rules: 5,
