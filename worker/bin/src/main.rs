@@ -5,6 +5,7 @@ mod console;
 mod control;
 mod dns;
 mod ending;
+mod fits;
 mod gic;
 mod inside;
 mod link;
