@@ -2535,3 +2535,156 @@ fn a_directory_not_removed_as_eexist_is_not_empty() {
         Kind::Denied
     ));
 }
+
+/// A file being read and a file being written are held as an opened file
+/// is: counted with them, so that one more read, write, listing or Open is
+/// refused RESOURCE_EXHAUSTED past the most; and one whose caller takes or
+/// sends nothing for so long is let go: the read fails, the write fails and
+/// is written nowhere, and the file is closed.
+#[tokio::test]
+async fn reads_and_writes_are_counted_as_opened_files_are_and_let_go_when_idle() {
+    let machine = Machine::start().await;
+    let big = machine.at("/home/me/big");
+    fs::File::create(&big).unwrap().set_len(64 << 20).unwrap();
+    let read = || ReadRequest {
+        path: b"big".to_vec(),
+        offset: None,
+        length: None,
+        user: machine.user.clone(),
+    };
+    let mut reads = Vec::new();
+    for _ in 0..super::MOST_HELD / 2 {
+        let mut answers = machine
+            .client
+            .clone()
+            .read(read())
+            .await
+            .unwrap()
+            .into_inner();
+        answers.next().await.unwrap().unwrap();
+        reads.push(answers);
+    }
+    let mut writes = Vec::new();
+    for n in 0..super::MOST_HELD - super::MOST_HELD / 2 {
+        let first = WriteRequest {
+            path: format!("written-{n}").into_bytes(),
+            size: Some(5),
+            user: machine.user.clone(),
+            ..WriteRequest::default()
+        };
+        let mut client = machine.client.clone();
+        writes.push(tokio::spawn(async move {
+            client
+                .write(tokio_stream::iter([first]).chain(tokio_stream::pending()))
+                .await
+        }));
+    }
+    // Every write is counted once init has made its temporary file.
+    let started = std::time::Instant::now();
+    let temporaries = || {
+        fs::read_dir(machine.at("/home/me"))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".virtax-write-")
+            })
+            .count()
+    };
+    while temporaries() < writes.len() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "init never began the writes"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refused = machine
+        .client
+        .clone()
+        .read(read())
+        .await
+        .map(|_| ())
+        .expect_err("one read more is refused");
+    assert_eq!(refused.code(), Code::ResourceExhausted, "{refused:?}");
+    let refused = machine
+        .client
+        .clone()
+        .open(tokio_stream::iter([opening(b"big")]).chain(tokio_stream::pending()))
+        .await
+        .map(|_| ())
+        .expect_err("and so is an Open");
+    assert_eq!(refused.code(), Code::ResourceExhausted, "{refused:?}");
+    let refused = machine
+        .write(b"/home/me/one-more", b"x")
+        .await
+        .expect_err("and so is one more write");
+    assert_eq!(refused.code(), Code::ResourceExhausted, "{refused:?}");
+    drop(reads.pop());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let another = machine
+        .client
+        .clone()
+        .read(read())
+        .await
+        .expect("one let go, another read")
+        .into_inner();
+    // Its bytes are not asked: the reads held unread above hold the
+    // connection's window, which h2 shares between them.
+    reads.push(another);
+
+    tokio::time::sleep(super::IDLE + Duration::from_millis(300)).await;
+    for write in writes {
+        let failed = write.await.unwrap().expect_err("a write let go fails");
+        assert_eq!(failed.code(), Code::Aborted, "{failed:?}");
+    }
+    assert!(let_go_soon(&big).await, "the file read is closed");
+    for mut answers in reads {
+        let ended = loop {
+            match answers.next().await {
+                Some(Ok(_)) => {}
+                Some(Err(status)) => break Some(status),
+                None => break None,
+            }
+        };
+        let failed = ended.expect("a read let go fails, never ends as if whole");
+        assert_eq!(failed.code(), Code::Aborted, "{failed:?}");
+    }
+    let left: Vec<_> = fs::read_dir(machine.at("/home/me"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "big")
+        .collect();
+    assert_eq!(left, Vec::<std::ffi::OsString>::new(), "nothing is written");
+}
+
+/// A write whose bytes keep arriving is never idle, however long it takes.
+#[tokio::test]
+async fn a_slow_write_is_not_idle_while_its_bytes_arrive() {
+    let machine = Machine::start().await;
+    let (send, sent) = mpsc::channel(4);
+    send.send(WriteRequest {
+        path: b"slow".to_vec(),
+        size: Some(4),
+        user: machine.user.clone(),
+        ..WriteRequest::default()
+    })
+    .await
+    .unwrap();
+    let mut client = machine.client.clone();
+    let writing = tokio::spawn(async move { client.write(ReceiverStream::new(sent)).await });
+    for byte in *b"slow" {
+        tokio::time::sleep(super::IDLE / 2).await;
+        send.send(WriteRequest {
+            bytes: Some(Chunk { bytes: vec![byte] }),
+            ..WriteRequest::default()
+        })
+        .await
+        .unwrap();
+    }
+    drop(send);
+    writing.await.unwrap().expect("written");
+    assert_eq!(fs::read(machine.at("/home/me/slow")).unwrap(), b"slow");
+}
