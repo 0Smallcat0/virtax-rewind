@@ -317,3 +317,56 @@ fn a_growth_the_twelfth_rules_allowed_is_refused_once_the_point_under_it_counts(
         "its words say what the point under it takes of what was given"
     );
 }
+
+/// A machine waiting for room, carried on from `from`: on no worker, wanted
+/// running.
+fn waiting(state: &mut State, id: &str, memory: u64, from: &str) {
+    let mut placed = proto::Placed {
+        id: String::from(id),
+        shape: Some(model::Shape {
+            cpus: 1,
+            memory,
+            ..Default::default()
+        }),
+        from: Some(String::from(from)),
+        ..Default::default()
+    };
+    placed.set_wanted(Phase::Running);
+    placed.set_phase(Phase::Stopped);
+    let Ok(_) = state.put::<Machines>(placed);
+}
+
+/// The pass that places waiting machines reckons once what each pick reads,
+/// and reckons it again once it has placed one: the next pick in the same
+/// pass counts the memory under the machine it placed.
+#[test]
+fn a_pass_that_places_a_machine_counts_what_is_under_it_for_the_next_pick() {
+    let mut state = at(13);
+    worker(&mut state, 8 * GIB, 0, false);
+    places(&mut state, &[("lyr-a", 3 * GIB), ("lyr-b", 3 * GIB)]);
+    point(&mut state, "pnt-a", &["lyr-a"]);
+    point(&mut state, "pnt-b", &["lyr-b"]);
+    waiting(&mut state, "mch-a", 2 * GIB, "pnt-a");
+    waiting(&mut state, "mch-b", 2 * GIB, "pnt-b");
+    let applied = apply_to(
+        &mut state,
+        proto::Change {
+            change: Some(proto::change::Change::Include(proto::IncludeNode {
+                node: String::from(W),
+            })),
+        },
+    );
+    assert!(matches!(applied, Outcome::Done(_)), "{applied:?}");
+    let on = |id: &str| {
+        state
+            .table::<Machines>()
+            .get(&String::from(id))
+            .and_then(|machine| machine.on.clone())
+    };
+    assert_eq!(on("mch-a"), Some(String::from(W)), "2 + 3 of 8");
+    assert_eq!(
+        on("mch-b"),
+        None,
+        "2 + 3 given, and 2 + 3 more: 10 of 8; one that counted nothing under mch-a would take it"
+    );
+}
