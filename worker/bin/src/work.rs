@@ -13317,6 +13317,36 @@ impl std::fmt::Display for Unthrough {
 /// here), all of them together; or that none waits, when every one went
 /// through. It is made from this pass alone, so it says what waits now.
 fn say_captures(id: &MachineId, failures: &[(PointId, Unthrough)]) {
+    // A point asked of a run that ended unseen is never tried again: it is
+    // said apart, as never taken.
+    let ended = Unthrough::Failed(String::from(RUN_ENDED));
+    let (never, failures): (Vec<_>, Vec<_>) =
+        failures.iter().cloned().partition(|(_, why)| *why == ended);
+    let never: Vec<String> = never
+        .iter()
+        .map(|(point, _)| {
+            format!("its capture as point {point} is never taken: the machine's run ended before it, and the point never becomes ready")
+        })
+        .collect();
+    let failures = failures.as_slice();
+    let tried = say_tried(failures);
+    match (never.is_empty(), tried) {
+        (true, None) => waiting::over(id, waiting::Source::Capture),
+        (true, Some(tried)) => waiting::says(id, waiting::Source::Capture, tried),
+        (false, tried) => waiting::says(
+            id,
+            waiting::Source::Capture,
+            never
+                .into_iter()
+                .chain(tried)
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+    }
+}
+
+/// What the captures that did not go through say, none when there are none.
+fn say_tried(failures: &[(PointId, Unthrough)]) -> Option<String> {
     let untried = failures
         .iter()
         .filter(|(_, why)| matches!(why, Unthrough::NotTried))
@@ -13327,23 +13357,17 @@ fn say_captures(id: &MachineId, failures: &[(PointId, Unthrough)]) {
         _ => "tried again, those not tried once it runs here again",
     };
     match failures {
-        [] => waiting::over(id, waiting::Source::Capture),
-        [(point, why)] => waiting::says(
-            id,
-            waiting::Source::Capture,
-            format!("its capture as point {point} has not gone through yet, and is {again}: {why}"),
-        ),
-        many => waiting::says(
-            id,
-            waiting::Source::Capture,
-            format!(
-                "its captures as points {} have not gone through yet, and are {again}",
-                many.iter()
-                    .map(|(point, why)| format!("{point} ({why})"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ),
+        [] => None,
+        [(point, why)] => Some(format!(
+            "its capture as point {point} has not gone through yet, and is {again}: {why}"
+        )),
+        many => Some(format!(
+            "its captures as points {} have not gone through yet, and are {again}",
+            many.iter()
+                .map(|(point, why)| format!("{point} ({why})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
     }
 }
 
