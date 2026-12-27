@@ -29,9 +29,21 @@ struct Answers {
     /// tokens.
     configuration_padding: usize,
     tokens_padding: usize,
+    /// The configuration sent as a stream with no length said: so many
+    /// bytes of it, or none for one that never ends.
+    configuration_streamed: Option<Option<usize>>,
 }
 
 async fn discovery(State(answers): State<Answers>) -> Response {
+    if let Some(bytes) = answers.configuration_streamed {
+        const CHUNK: usize = 64 << 10;
+        let chunks = bytes.map_or(usize::MAX, |bytes| bytes.div_ceil(CHUNK));
+        let stream = tokio_stream::iter(
+            (0..chunks)
+                .map(|_| Ok::<_, std::convert::Infallible>(bytes::Bytes::from(vec![b' '; CHUNK]))),
+        );
+        return axum::body::Body::from_stream(stream).into_response();
+    }
     if let Some(to) = &answers.redirect_to {
         return Redirect::temporary(&format!("{to}/.well-known/openid-configuration"))
             .into_response();
@@ -459,4 +471,35 @@ async fn clients_that_cannot_be_made_sign_nobody_in() {
             .contains("control cannot ask the sign-in provider"),
         "{refused:?}"
     );
+}
+
+/// A configuration streamed with no length said is read only up to the
+/// bound: one of 2 MiB is refused, and so is one that never ends, which
+/// could not be held whole.
+#[tokio::test]
+async fn a_streamed_answer_larger_than_any_is_refused_at_the_bound() {
+    for streamed in [Some(2 << 20), None] {
+        let (at, _) = provider(|at| Answers {
+            issuer: at.to_owned(),
+            configuration_streamed: Some(streamed),
+            ..Answers::default()
+        })
+        .await;
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            signing().begin(&configured(&at)),
+        )
+        .await
+        .expect("refused at the bound, not read on")
+        .expect_err("refused");
+        assert_eq!(
+            refused.code(),
+            Code::Unavailable,
+            "{streamed:?}: {refused:?}"
+        );
+        assert!(
+            refused.message().contains("larger than"),
+            "{streamed:?}: {refused:?}"
+        );
+    }
 }
