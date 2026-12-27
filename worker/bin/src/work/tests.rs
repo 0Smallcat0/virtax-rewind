@@ -2058,6 +2058,8 @@ struct FakeProcesses {
     prepared_unsaid: Arc<std::sync::atomic::AtomicBool>,
     serving: Option<tokio::runtime::Handle>,
     ended_within: Arc<Mutex<Vec<Duration>>>,
+    /// The vmms the worker ended as asked, for good: their logs go.
+    ended_as_asked: Arc<Mutex<Vec<PathBuf>>>,
     taps: Arc<Mutex<BTreeSet<String>>>,
     /// How many taps it was asked to make.
     taps_made: Arc<std::sync::atomic::AtomicUsize>,
@@ -2212,6 +2214,11 @@ impl Processes for FakeProcesses {
 
     fn signalled(&self, socket: &Path) -> Option<i32> {
         self.signalled.lock().unwrap().remove(socket)
+    }
+
+    async fn end_as_asked(&self, socket: &Path, within: Duration) -> anyhow::Result<()> {
+        self.ended_as_asked.lock().unwrap().push(socket.to_owned());
+        self.end(socket, within).await
     }
 
     async fn end(&self, socket: &Path, within: Duration) -> anyhow::Result<()> {
@@ -7304,6 +7311,11 @@ async fn a_stopped_machine_is_said_stopped_only_once_its_disks_are_let_go() {
             .dropped
             .contains(&"m.root".to_owned()),
         "its disk was let go before it was said stopped"
+    );
+    assert_eq!(
+        bench.processes.ended_as_asked.lock().unwrap().len(),
+        1,
+        "a machine stopped as wanted has its vmm ended as asked: its log goes"
     );
     bench.end().await;
 }

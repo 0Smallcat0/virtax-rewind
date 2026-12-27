@@ -466,7 +466,7 @@ async fn a_machine_kept_for_that_runs_here_and_stops_leaves_nothing_held() {
     alone.place(&id, Some("worker-0"), Phase::Stopped);
     alone
         .hand()
-        .give_up_machine(&id, Leaving::Stays)
+        .give_up_machine(&id, Leaving::Stays, VmmLog::Kept)
         .await
         .expect("the machine is given up");
     assert!(alone.kept(&id).is_empty());
