@@ -58,6 +58,7 @@ void virtax_store_hold(struct xarray *store);
 void virtax_store_put(struct xarray *store);
 bool virtax_kept_copy(u64 slot, struct page *into);
 bool virtax_fail_writeback(void);
+bool virtax_fail_read(void);
 void virtax_hold_writeback(void);
 bool virtax_refuse_runs_buffer(void);
 void virtax_hold_written_taken(void);
