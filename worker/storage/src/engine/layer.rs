@@ -5672,10 +5672,7 @@ impl Followers {
                     .collect();
                 (opened.clone(), new)
             })
-            .map_err(|error| {
-                self.record_failed_once(&error);
-                error
-            })?;
+            .inspect_err(|error| self.record_failed_once(error))?;
         let (mut opened, new) = recorded;
         if new.is_empty() {
             return Ok(());

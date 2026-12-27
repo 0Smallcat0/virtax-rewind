@@ -1538,13 +1538,11 @@ impl Engine {
             what: format!("looking for {}", held.display()),
             source,
         })?;
-        if is_held {
-            if let Err(error) = self.put_back_one(name, &held) {
-                self.not_put_back(name, &error);
-                return Err(EngineError::Unread(format!(
-                    "this worker's copy of layer {name} of volume {volume} is held aside by an open that did not finish, and cannot be put back ({error}): the disk is not opened here until it is; it is tried again at each open, and nothing in it is touched"
-                )));
-            }
+        if is_held && let Err(error) = self.put_back_one(name, &held) {
+            self.not_put_back(name, &error);
+            return Err(EngineError::Unread(format!(
+                "this worker's copy of layer {name} of volume {volume} is held aside by an open that did not finish, and cannot be put back ({error}): the disk is not opened here until it is; it is tried again at each open, and nothing in it is touched"
+            )));
         }
         self.refuse_unread(volume, name)
     }
