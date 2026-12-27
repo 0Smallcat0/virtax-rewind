@@ -525,6 +525,21 @@ pub struct Common {
     /// false, which holds only while a license allows it.
     #[serde(default)]
     pub usage_reports: UsageReports,
+    /// Where a registry's token endpoint may be for the registry's
+    /// credential to be sent to it: in the registry's own registrable domain
+    /// when not given, on any host when "any"; over https, and named by the
+    /// registry's own challenge, either way.
+    #[serde(default)]
+    pub registry_token_hosts: RegistryTokenHosts,
+}
+
+/// What the configuration says of where a registry's token endpoint may be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RegistryTokenHosts {
+    #[default]
+    OwnDomain,
+    Any,
 }
 
 /// What the configuration says of the cluster's usage reports.

@@ -5,6 +5,7 @@ go 1.25
 require (
 	github.com/boxd-sh/tar2ext4 v0.0.0-20261201004813-391a7dd0333a
 	github.com/google/go-containerregistry v0.20.2
+	golang.org/x/net v0.17.0
 )
 
 require (

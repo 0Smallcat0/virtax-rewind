@@ -22,6 +22,9 @@ type reachJSON struct {
 	Registries []string `json:"registries"`
 	Denied     []string `json:"denied"`
 	Public     []string `json:"public"`
+	// TokenHosts is the cluster's registry_token_hosts: "any", or
+	// "own-domain" when not given.
+	TokenHosts string `json:"token_hosts"`
 }
 
 type reach struct {
@@ -33,6 +36,9 @@ type reach struct {
 	denied   []netip.Prefix
 	names    []string
 	public   map[netip.Addr]bool
+	// anyTokenHost: a registry's token endpoint may be on another domain
+	// than the registry's (registry_token_hosts = "any").
+	anyTokenHost bool
 }
 
 // notPublic says why an address was never asked.
@@ -204,10 +210,11 @@ func reachOf(text string) (*reach, error) {
 	if err := json.Unmarshal([]byte(text), &said); err != nil {
 		return nil, fmt.Errorf("what the fetch may reach does not read: %w", err)
 	}
+	anyTokenHost := said.TokenHosts == "any"
 	if said.Anywhere {
-		return &reach{key: "anywhere", anywhere: true}, nil
+		return &reach{key: "anywhere", anywhere: true, anyTokenHost: anyTokenHost}, nil
 	}
-	r := &reach{key: "image\n" + text, known: map[string]bool{}, public: map[netip.Addr]bool{}}
+	r := &reach{key: "image\n" + text, known: map[string]bool{}, public: map[netip.Addr]bool{}, anyTokenHost: anyTokenHost}
 	for _, registry := range said.Registries {
 		for _, key := range registryKeys(registry) {
 			r.known[key] = true

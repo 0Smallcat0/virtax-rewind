@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	"golang.org/x/net/publicsuffix"
 )
 
 // withheld is a fetch's credential kept from a host it is not for: nothing
@@ -21,12 +23,14 @@ var (
 	errNotTheRegistrys    = &withheld{"the registry's credential is kept from a host that is neither the registry nor a token endpoint the registry's own answer named: nothing is sent"}
 	errOverHTTP           = &withheld{"the registry's credential is kept from a token endpoint reached over http, which only the registry itself, at the address it was given, may be: nothing is sent"}
 	errChallengeElsewhere = &withheld{"a challenge came from another host than the registry, where a redirect led: the registry's credential is not sent"}
+	errTokenElsewhere     = &withheld{`the registry's token service is on another domain than the registry: it is not sent the registry's credential (registry_token_hosts = "any" in the cluster's configuration allows it)`}
 )
 
 // keeping is the transport of a fetch that holds a credential: the
 // credential goes to the registry alone, and to the token endpoints the
 // registry's own challenges name, over https (over http only where the
-// registry itself is, at the address it was given). A challenge from
+// registry itself is, at the address it was given), in the registry's own
+// registrable domain unless the cluster's configuration takes any host. A challenge from
 // another host, where a redirect led, fails the fetch, and nothing is sent
 // in answer to it. Whatever go-containerregistry does with the credential,
 // every request it makes passes here.
@@ -36,23 +40,32 @@ type keeping struct {
 	// insecure: the registry itself is asked over http.
 	insecure bool
 	mu       sync.Mutex
+	// anyDomain: a token endpoint on another domain than the registry's is
+	// taken (registry_token_hosts = "any").
+	anyDomain bool
 	// realms are the token endpoints the registry's own challenges named,
-	// as scheme://host.
-	realms map[string]bool
+	// as scheme://host; elsewhere those of them on another domain, kept
+	// from the credential.
+	realms    map[string]bool
+	elsewhere map[string]bool
 }
 
 // keptFor is `inner` for a fetch of `reference`: as it is when the fetch
-// holds no credential, else keeping the credential to where it is for.
-func keptFor(inner http.RoundTripper, reference name.Reference, credentialed bool) http.RoundTripper {
+// holds no credential (nothing of ours is sent, and a token exchange without
+// one goes where the registry says), else keeping the credential to where it
+// is for; `anyDomain` as [keeping]'s.
+func keptFor(inner http.RoundTripper, reference name.Reference, credentialed, anyDomain bool) http.RoundTripper {
 	if !credentialed {
 		return inner
 	}
 	registry := reference.Context().Registry
 	return &keeping{
-		inner:    inner,
-		registry: hostOf(registry.Scheme(), registry.RegistryStr()),
-		insecure: registry.Scheme() == "http",
-		realms:   map[string]bool{},
+		inner:     inner,
+		registry:  hostOf(registry.Scheme(), registry.RegistryStr()),
+		insecure:  registry.Scheme() == "http",
+		anyDomain: anyDomain,
+		realms:    map[string]bool{},
+		elsewhere: map[string]bool{},
 	}
 }
 
@@ -74,11 +87,15 @@ func (k *keeping) RoundTrip(request *http.Request) (*http.Response, error) {
 	own := host == k.registry
 	k.mu.Lock()
 	realm := k.realms[request.URL.Scheme+"://"+host]
+	elsewhere := k.elsewhere[request.URL.Scheme+"://"+host]
 	k.mu.Unlock()
 	// A credential rides in the Authorization header, or in the body of a
 	// token exchange's POST.
 	carries := request.Header.Get("Authorization") != "" || request.Method == http.MethodPost
 	if carries {
+		if elsewhere && !own {
+			return nil, errTokenElsewhere
+		}
 		if !own && !realm {
 			return nil, errNotTheRegistrys
 		}
@@ -98,7 +115,7 @@ func (k *keeping) RoundTrip(request *http.Request) (*http.Response, error) {
 		k.learn(challenges)
 		return response, nil
 	}
-	if realm {
+	if realm || elsewhere {
 		return response, nil
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<16))
@@ -126,51 +143,35 @@ func (k *keeping) learn(challenges []string) {
 		if err != nil || endpoint.Host == "" {
 			continue
 		}
-		host := hostOf(endpoint.Scheme, endpoint.Host)
-		if heldToTheRegistrysDomain && realmElsewhere(k.registry, host) {
+		scheme := strings.ToLower(endpoint.Scheme)
+		host := hostOf(scheme, endpoint.Host)
+		if !k.anyDomain && realmElsewhere(k.registry, host) {
+			k.elsewhere[scheme+"://"+host] = true
 			continue
 		}
-		k.realms[strings.ToLower(endpoint.Scheme)+"://"+host] = true
+		k.realms[scheme+"://"+host] = true
 	}
 }
 
-// heldToTheRegistrysDomain is whether a token endpoint must lie in the
-// registry's own registrable domain ([realmElsewhere]): off, as a registry
-// whose token service is on another domain would then fail.
-const heldToTheRegistrysDomain = false
-
 // realmElsewhere is whether `realm` lies outside the registrable domain of
-// `registry`, both hosts as hostOf gives them: the domain is taken as the
-// last two labels, three under a two-level public suffix this knows, and
-// an address is its own domain.
+// `registry`, both hosts as hostOf gives them, by the public suffix list: an
+// address, or a name the list gives no domain of (localhost), is a domain
+// of its own; the port is not of the domain.
 func realmElsewhere(registry, realm string) bool {
 	return registrable(registry) != registrable(realm)
 }
 
-// twoLevel are the public suffixes of two labels a registry is known under.
-var twoLevel = map[string]bool{
-	"co.uk": true, "com.au": true, "com.cn": true, "co.jp": true, "com.br": true, "co.in": true,
-}
-
 func registrable(host string) string {
-	if at := strings.LastIndexByte(host, ':'); at >= 0 && !strings.Contains(host[at:], "]") {
-		host = host[:at]
+	if bare, _, err := net.SplitHostPort(host); err == nil {
+		host = bare
 	}
 	host = strings.Trim(host, "[]")
-	labels := strings.Split(host, ".")
-	if len(labels) <= 2 || isAddress(host) {
+	if net.ParseIP(host) != nil {
 		return host
 	}
-	keep := 2
-	if twoLevel[strings.Join(labels[len(labels)-2:], ".")] {
-		keep = 3
+	domain, err := publicsuffix.EffectiveTLDPlusOne(host)
+	if err != nil {
+		return host
 	}
-	if keep > len(labels) {
-		keep = len(labels)
-	}
-	return strings.Join(labels[len(labels)-keep:], ".")
-}
-
-func isAddress(host string) bool {
-	return strings.Contains(host, ":") || strings.Trim(host, "0123456789.") == ""
+	return domain
 }
