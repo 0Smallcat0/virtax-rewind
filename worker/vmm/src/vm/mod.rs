@@ -143,6 +143,7 @@ pub struct Vm {
     root: Arc<Mutex<pci::Root>>,
     serial: Arc<Mutex<serial::Port>>,
     clock: Arc<Mutex<arch::Clock>>,
+    timer: Arc<Mutex<arch::Timer>>,
     _buses: Arc<Buses>,
     _routes: Arc<Routes>,
     vm: Arc<VmFd>,
@@ -865,6 +866,7 @@ struct Built {
     hotplug: Arc<Hotplug>,
     presence: Arc<Presence>,
     clock: Arc<Mutex<arch::Clock>>,
+    timer: Arc<Mutex<arch::Timer>>,
     gate: Arc<Gate>,
     buses: Arc<Buses>,
     endings: UnboundedSender<Ending>,
@@ -1067,6 +1069,7 @@ impl Built {
         let gate = Arc::new(Gate::new(Wanted::Pause, present.clone()));
         let presence = Arc::new(Presence::new(gate.clone(), hotplug.clone(), telling));
         let clock = Arc::new(Mutex::new(arch::Clock::default()));
+        let timer = Arc::new(Mutex::new(arch::Timer::default()));
         let mut ports = Bus::default();
         let mut mmio = Bus::default();
         arch::devices(
@@ -1080,7 +1083,7 @@ impl Built {
             &irqchip,
             &vm,
         );
-        arch::firmware_devices(&mut ports, &fittings.boot);
+        arch::firmware_devices(&mut ports, &fittings.boot, &timer);
         mmio.insert(
             arch::HOTPLUG,
             hotplug::SIZE,
@@ -1128,6 +1131,7 @@ impl Built {
             hotplug,
             presence,
             clock,
+            timer,
             gate,
             buses,
             endings,
@@ -1159,6 +1163,8 @@ impl Built {
             root.set_address(legacy.pci_address);
         }
         lock(&self.clock).set_index(u8::try_from(legacy.clock_index)?);
+        lock(&self.clock).set_setting(legacy.clock_setting);
+        lock(&self.timer).set_count(legacy.timer);
         if !arch::CHIPS_BEFORE_DEVICES {
             arch::restore_chips(&self.vm, &self.irqchip, chips)?;
         }
@@ -1229,6 +1235,7 @@ impl Built {
             hotplug,
             presence,
             clock,
+            timer,
             gate,
             buses,
             endings,
@@ -1329,6 +1336,7 @@ impl Built {
             root,
             serial,
             clock,
+            timer,
             _buses: buses,
             _routes: routes,
             vm,
@@ -1792,6 +1800,8 @@ impl Vm {
                 serial: Some(lock(&self.serial).save()),
                 clock_index: u32::from(lock(&self.clock).index()),
                 pci_address,
+                clock_setting: lock(&self.clock).setting(),
+                timer: lock(&self.timer).count(),
             }),
             devices,
             assets: String::new(),
