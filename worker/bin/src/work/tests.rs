@@ -2718,6 +2718,7 @@ impl FakeStorage {
                         }),
                         why: String::from("an order of no kind"),
                         takes_writes: false,
+                        no_room: false,
                     }))],
                     false => Vec::new(),
                 }
