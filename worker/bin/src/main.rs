@@ -984,7 +984,7 @@ async fn run_loaded(
                 },
             )
             .await?;
-            real.overcommits(own.overcommit);
+            real.overcommits(own.overcommit());
             let network = match flags.network {
                 true => Some(Networked {
                     said: endpoint.as_ref().map(|configured| {
@@ -1188,6 +1188,7 @@ async fn serve<C: cluster::Cluster>(
             .unwrap_or_else(|| PathBuf::from(virtax_vmm::assets::CACHE)),
         flags.assets.clone(),
     );
+    let seen_vmms = paths.vmms.clone();
     let processes = Arc::new(vmm::Program {
         program: paths.vmm.clone(),
         blocks: paths.blocks.clone(),
@@ -1237,11 +1238,13 @@ async fn serve<C: cluster::Cluster>(
     let worker = work::Worker::new(work::Parts {
         cluster: cluster.clone(),
         link,
-        memory: Arc::new(memory::Module::new(
-            move_reader,
-            move_self_check,
-            putting_away,
-        )),
+        memory: Arc::new(
+            memory::Module::new(move_reader, move_self_check, putting_away).keeping(
+                own.put_away
+                    .as_ref()
+                    .map(|put_away| away::keep(put_away, measure::host_memory())),
+            ),
+        ),
         processes,
         paths,
         spare: usize::try_from(own.worker().spare)?,
@@ -1296,7 +1299,7 @@ async fn serve<C: cluster::Cluster>(
             anyhow::Ok(())
         },
         async {
-            seen_kept::keep(seen_cache, seen_guest, stop.clone()).await;
+            seen_kept::keep(seen_cache, seen_guest, seen_vmms, stop.clone()).await;
             anyhow::Ok(())
         },
         async {

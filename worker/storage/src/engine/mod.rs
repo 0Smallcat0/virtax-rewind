@@ -118,6 +118,10 @@ pub enum EngineError {
     TakesWrites(VolumeName),
     #[error("{0} in the pool is not readable: {1}")]
     Corrupt(AnyLayer, String),
+    /// What the pool holds of a layer claims a length no stream can have:
+    /// the layer is said not readable by whoever knows its name.
+    #[error("{0}")]
+    Damaged(String),
     /// A live layer whose map reaches segments of its log that no place the
     /// cluster names for it holds: refused at its open, and answered so once
     /// asking again for a while has not named them.

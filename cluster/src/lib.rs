@@ -11,6 +11,8 @@ pub fn rules_of(state: &state::State) -> u32 {
 
 pub mod agreed;
 pub mod apply;
+#[cfg(feature = "apply-held")]
+pub mod apply_held;
 pub mod configuration;
 pub mod fabric;
 pub mod figures;
