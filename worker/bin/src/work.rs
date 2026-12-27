@@ -1161,6 +1161,10 @@ struct Shared<C, P> {
     /// When it was last said, of each machine, that what the storage server
     /// holds is not known yet: at most once a minute for each.
     unsettled_said: Mutex<BTreeMap<MachineId, Instant>>,
+    /// When each machine this worker had too little memory for was last
+    /// said in the log not to be made here, so that a start looked at again
+    /// at every pass is said once a minute.
+    too_little_said: Mutex<BTreeMap<MachineId, Instant>>,
     /// The machines whose last came straight and which are not yet run here,
     /// nor failed to: a move's run is answered only once each has.
     landing: Landing,
@@ -1530,6 +1534,18 @@ fn is_a_start(wanted: &Machine) -> bool {
     wanted.phase == Phase::Stopped
 }
 
+/// Why a machine's vmm ended, when a signal this worker did not send ended
+/// it: the kernel's OOM killer sends SIGKILL, as a person's kill may.
+fn ended_by_the_host(signal: i32) -> String {
+    match nix::sys::signal::Signal::try_from(signal) {
+        Ok(nix::sys::signal::Signal::SIGKILL) => String::from(
+            "the host ended the machine's process (SIGKILL); the host may have run out of memory",
+        ),
+        Ok(named) => format!("the host ended the machine's process ({})", named.as_str()),
+        Err(_) => format!("the host ended the machine's process (signal {signal})"),
+    }
+}
+
 /// Why a machine's vmm ended by a fault, when the vmm said nothing of it.
 const FAULTED: &str = "its vmm ended by a fault";
 
@@ -1894,6 +1910,47 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             ),
             _ => Ok(()),
         }
+    }
+
+    /// Why `id` is not made here, when its memory may take more than the
+    /// host has available, nothing putting memory away (see
+    /// [`crate::fits`]): `own` bytes of its own, and the layers `under` it
+    /// that this worker does not have yet. A start of a stopped machine
+    /// refused so is called off from the eleventh rules, which says why on
+    /// the machine.
+    fn too_little_for<'a>(
+        &self,
+        id: &MachineId,
+        own: u64,
+        under: impl IntoIterator<Item = &'a MemoryLayerName>,
+        start: bool,
+    ) -> Option<String> {
+        let available = self.parts.memory.available()?;
+        let state = self.parts.cluster.state();
+        let takes =
+            crate::fits::Takes::of(&state, self.parts.memory.as_ref(), &self.node(), own, under);
+        let Some(why) = takes.refused(available) else {
+            lock(&self.too_little_said).remove(id);
+            return None;
+        };
+        let mut said = lock(&self.too_little_said);
+        if said
+            .get(id)
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            said.insert(id.clone(), Instant::now());
+            tracing::warn!(%id, own = takes.own, under = takes.under, available, "the machine is not made here: {why}");
+        }
+        drop(said);
+        if start && virtax_cluster::rules::eleventh_number(self.parts.cluster.rules()) {
+            self.parts.cluster.register(Change::Stayed {
+                machine: id.clone(),
+                why: why.clone(),
+                doing: crate::state::Doing::Start,
+                point: None,
+            });
+        }
+        Some(why)
     }
 
     /// Withdraws what was announced early for `id`: a move called off.
@@ -3112,6 +3169,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 taken_here: Mutex::default(),
                 unopened: Mutex::default(),
                 unsettled_said: Mutex::default(),
+                too_little_said: Mutex::default(),
                 landing: Arc::default(),
                 runs: Arc::default(),
                 longest: LONGEST,
@@ -8143,6 +8201,23 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Err(error) => {
                 tracing::warn!(%id, "the machine's vmm is gone: nothing listens on its socket ({error:#})");
                 running.phase = Phase::Stopped;
+                let socket = running.socket.clone();
+                // Its end is told as soon as its process is waited for, which
+                // may come a moment after its socket is gone.
+                let mut signalled = None;
+                for _ in 0..10 {
+                    signalled = self.parts.processes.signalled(&socket);
+                    if signalled.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if let Some(signal) = signalled {
+                    let why = ended_by_the_host(signal);
+                    tracing::warn!(%id, signal, "{why}");
+                    self.why_ended = Some(why);
+                    self.faulted = true;
+                }
             }
         }
         Ok(())
@@ -8255,6 +8330,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             None => {}
         }
         self.may_run_here(id, &machine.shape.nets)?;
+        if let Some(why) = self.too_little_for(
+            id,
+            machine.shape.memory,
+            machine
+                .regions
+                .iter()
+                .flat_map(|region| &region.layers[..region.layers.len().saturating_sub(1)]),
+            false,
+        ) {
+            bail!("{why}");
+        }
         self.expect_attempt(id, Some(attempt.clone())).await?;
         let volumes: Vec<VolumeName> = machine
             .disks
@@ -9921,6 +10007,22 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             bail!(
                 "it moved here and its memory did not come with it (this worker started again after its last came): it is not started from its disks; the worker it moved from keeps it held still"
             );
+        }
+        // Not made while the host has too little memory for it: not a
+        // failure, which would be tried only so many times, but a wait,
+        // looked at again at every pass and said on the machine meanwhile.
+        if adopted.is_none()
+            && let Some(why) = self.shared.too_little_for(
+                id,
+                wanted.shape.memory,
+                from.iter()
+                    .flat_map(|taken| &taken.memory)
+                    .flat_map(|region| &region.layers),
+                wanted.phase == Phase::Stopped,
+            )
+        {
+            waiting::says(id, waiting::Source::Worker, why);
+            return Ok(());
         }
         let carried: Option<&Saved> = from
             .as_ref()
