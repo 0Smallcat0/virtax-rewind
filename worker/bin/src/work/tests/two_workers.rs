@@ -3588,7 +3588,7 @@ async fn a_move_to_a_worker_with_too_little_memory_for_the_machine_is_called_off
 /// where it was, from its disks.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_move_asked_of_a_run_that_ended_unseen_is_called_off_and_the_machine_runs_where_it_was() {
-    let mut bench = Bench::up(8, None).await;
+    let mut bench = Bench::up(5, None).await;
     let machine = "mch-move-ended";
     bench.machine(machine, "worker-0").await;
     {
