@@ -845,13 +845,29 @@ async fn set_keeps_a_set_user_id_and_a_set_group_id_mode_asked_with_an_owner() {
 #[test]
 fn set_narrows_the_mode_before_the_owner_and_gives_the_mode_asked_after() {
     use super::ops::{Step, steps};
+    let file = libc::S_IFREG;
+    let directory = libc::S_IFDIR;
     assert_eq!(
-        steps(true, Some(0o600), Some(0o640)),
+        steps(true, Some(0o600), Some(file | 0o640)),
         vec![Step::Mode(0o600), Step::Owner, Step::Mode(0o600)]
     );
     assert_eq!(
-        steps(true, Some(0o6750), Some(0o644)),
+        steps(true, Some(0o6750), Some(file | 0o644)),
         vec![Step::Mode(0o640), Step::Owner, Step::Mode(0o6750)]
+    );
+    // What holds something back is kept at every step: the sticky bit of a
+    // directory like /tmp, and a directory's set-group-id.
+    assert_eq!(
+        steps(true, Some(0o1777), Some(directory | 0o1777)),
+        vec![Step::Mode(0o1777), Step::Owner, Step::Mode(0o1777)]
+    );
+    assert_eq!(
+        steps(true, Some(0o2775), Some(directory | 0o2775)),
+        vec![Step::Mode(0o2775), Step::Owner, Step::Mode(0o2775)]
+    );
+    assert_eq!(
+        steps(true, Some(0o1755), Some(file | 0o1644)),
+        vec![Step::Mode(0o1644), Step::Owner, Step::Mode(0o1755)]
     );
     assert_eq!(steps(true, None, None), vec![Step::Owner]);
     assert_eq!(steps(false, Some(0o4755), None), vec![Step::Mode(0o4755)]);

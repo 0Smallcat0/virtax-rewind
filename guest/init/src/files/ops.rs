@@ -625,19 +625,26 @@ pub(crate) enum Step {
 }
 
 /// The changes of owner and mode a set makes, in order, given whether an
-/// owner is asked, the mode asked, and, when both are, the file's own bits
-/// now. Asked both, the file is first left only the bits it has now and is
-/// asked too, the set-id ones out; then given its owner; then the mode
-/// asked: at no moment may anyone do more with it than both the old owner
-/// and mode and the new ones let them (a new group never meets the old
-/// bits), and the change of owner, which clears the set-id bits of what is
-/// not a directory, clears none of the mode asked. A directory takes the
-/// same steps: the moment its new group meets its old bits is closed as for
-/// a file, and narrowing it first takes nothing that is not given back.
+/// owner is asked, the mode asked, and, when both are, the file's own mode
+/// now (its type among it). Asked both, the file is first left only the
+/// permission bits it has now and is asked too, with the bits that hold
+/// something back kept as they are: the sticky bit, and a directory's
+/// set-group-id (what is made in it meanwhile keeps the directory's group);
+/// then given its owner; then the mode asked. At no moment may anyone do
+/// more with it than both the old owner and mode and the new ones let them
+/// (a new group never meets the old bits), and the change of owner, which
+/// clears the set-id bits of what is not a directory, clears none of the
+/// mode asked. A file's set-id bits are left out of the first step, which
+/// the change of owner would clear anyway.
 pub(crate) fn steps(owned: bool, mode: Option<u32>, now: Option<u32>) -> Vec<Step> {
+    // The bits of a mode that hold something back, which a narrowing keeps.
+    let held = |now: u32| match now & libc::S_IFMT == libc::S_IFDIR {
+        true => 0o3000,
+        false => 0o1000,
+    };
     match (owned, mode, now) {
         (true, Some(mode), Some(now)) => vec![
-            Step::Mode(now & mode & 0o777),
+            Step::Mode(now & mode & 0o777 | now & held(now)),
             Step::Owner,
             Step::Mode(mode & 0o7777),
         ],
@@ -680,7 +687,7 @@ pub(crate) fn set(place: &Place, given: &Given, settings: Settings) -> Result<En
     }
     let owned = settings.uid.is_some() || settings.gid.is_some();
     let now = match (owned, settings.mode) {
-        (true, Some(_)) => Some(fstat(&file).at(path)?.st_mode & 0o7777),
+        (true, Some(_)) => Some(fstat(&file).at(path)?.st_mode),
         _ => None,
     };
     let moded = |mode: u32| {
@@ -701,8 +708,13 @@ pub(crate) fn set(place: &Place, given: &Given, settings: Settings) -> Result<En
                 .at(path);
                 if let Err(refused) = owner {
                     // Refused: the file is left as it was, its mode among it.
-                    if let Some(now) = now {
-                        let _ = moded(now);
+                    if let Some(now) = now
+                        && let Err(error) = moded(now & 0o7777)
+                    {
+                        tracing::warn!(
+                            ?error,
+                            "a set whose owner was refused cannot put the file's mode back"
+                        );
                     }
                     return Err(refused);
                 }
