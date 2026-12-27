@@ -22,6 +22,18 @@ pub(super) struct Found {
     pub kind: libc::mode_t,
     pub uid: u32,
     pub links: u64,
+    pub device: u64,
+    pub inode: u64,
+}
+
+/// Which files with more than one link a tree's giving gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Links {
+    /// None: the tree may be reached by others, who may link into it.
+    None,
+    /// Those whose every link lies in the tree: one only the worker could
+    /// reach while it was made.
+    Inside,
 }
 
 impl Found {
@@ -151,16 +163,6 @@ impl Held {
         })
     }
 
-    /// Gives `entry` itself, a link or not, to `uid`:`gid`.
-    pub fn give_at(&self, entry: &std::ffi::OsStr, uid: u32, gid: u32) -> anyhow::Result<()> {
-        let at = name(entry)?;
-        // SAFETY: the name is NUL-terminated and lives across the call.
-        checked(
-            unsafe { libc::fchownat(self.fd(), at.as_ptr(), uid, gid, libc::AT_SYMLINK_NOFOLLOW) },
-            || format!("{} cannot be given to {uid}:{gid}", entry.display()),
-        )
-    }
-
     /// Removes the name `entry`: a directory with all it holds.
     pub fn remove(&self, entry: &str) -> anyhow::Result<()> {
         let path = self.path.join(entry);
@@ -243,12 +245,49 @@ impl Held {
         self.remove(entry)
     }
 
-    /// Gives what is in this directory, and below, to `uid`:`gid`, each name
-    /// by this descriptor and never through a link, each directory's names
-    /// before the directory itself. While a directory is not given yet no one
-    /// but the worker may change its names. `shared` gives too a file linked
-    /// from elsewhere as well (one only a tree the worker made itself has).
-    pub fn give_below(&self, uid: u32, gid: u32, shared: bool) -> anyhow::Result<()> {
+    /// Gives what is in this directory, and below, to `uid`:`gid`, each by
+    /// the descriptor of what was opened, never by a name: a directory by
+    /// `openat(O_DIRECTORY|O_NOFOLLOW)` and `fchown`, anything else by
+    /// `openat(O_PATH|O_NOFOLLOW)`, `fstat` of that descriptor and `fchownat`
+    /// of it with `AT_EMPTY_PATH`, so what is given is what was looked at,
+    /// whatever a name has become meanwhile. A link itself is given, never
+    /// what it names. A file with more than one link is given only under
+    /// `Links::Inside`, and only when every one of its links lies in this
+    /// tree: one also linked from elsewhere is never given.
+    pub fn give_below(&self, uid: u32, gid: u32, links: Links) -> anyhow::Result<()> {
+        let mut inside = std::collections::BTreeMap::new();
+        if links == Links::Inside {
+            self.count_links(&mut inside)?;
+        }
+        self.give_tree(uid, gid, links, &inside)
+    }
+
+    fn count_links(
+        &self,
+        seen: &mut std::collections::BTreeMap<(u64, u64), u64>,
+    ) -> anyhow::Result<()> {
+        for entry in self.names()? {
+            let Some(found) = self.found_at(&entry)? else {
+                continue;
+            };
+            if found.is_dir() {
+                if let Ok(below) = self.sub(&entry) {
+                    below.count_links(seen)?;
+                }
+            } else if found.links > 1 {
+                *seen.entry((found.device, found.inode)).or_default() += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn give_tree(
+        &self,
+        uid: u32,
+        gid: u32,
+        links: Links,
+        inside: &std::collections::BTreeMap<(u64, u64), u64>,
+    ) -> anyhow::Result<()> {
         for entry in self.names()? {
             let Some(found) = self.found_at(&entry)? else {
                 continue;
@@ -257,23 +296,54 @@ impl Held {
                 let Ok(below) = self.sub(&entry) else {
                     continue;
                 };
-                below.give_below(uid, gid, shared)?;
+                below.give_tree(uid, gid, links, inside)?;
                 below.give(uid, gid)?;
                 continue;
             }
-            if found.uid == uid {
+            let Ok(opened) = self.path_of(&entry) else {
+                continue;
+            };
+            let found = opened.found()?;
+            if found.is_dir() || found.uid == uid {
                 continue;
             }
-            if !shared && found.links != 1 {
+            let all_inside = links == Links::Inside
+                && inside.get(&(found.device, found.inode)) == Some(&found.links);
+            if found.links != 1 && !all_inside {
                 tracing::warn!(
-                    entry = %entry.display(),
-                    "a file linked from elsewhere is not given to the host service's user"
+                    entry = %self.path.join(&entry).display(),
+                    "a file also linked from elsewhere is not given to the host service's user"
                 );
                 continue;
             }
-            self.give_at(&entry, uid, gid)?;
+            opened.give_itself(uid, gid)?;
         }
         Ok(())
+    }
+
+    /// `entry` itself, whatever it is, a link included, held by an
+    /// `O_PATH` descriptor that opens nothing.
+    fn path_of(&self, entry: &std::ffi::OsStr) -> anyhow::Result<Self> {
+        let at = name(entry)?;
+        // SAFETY: the name is NUL-terminated and lives across the call.
+        let fd = unsafe {
+            libc::openat(
+                self.fd(),
+                at.as_ptr(),
+                libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        Self::from(fd, self.path.join(entry))
+    }
+
+    /// Gives what this descriptor holds, whatever it is, to `uid`:`gid`.
+    fn give_itself(&self, uid: u32, gid: u32) -> anyhow::Result<()> {
+        // SAFETY: the empty name is NUL-terminated; AT_EMPTY_PATH acts on the
+        // descriptor itself.
+        checked(
+            unsafe { libc::fchownat(self.fd(), c"".as_ptr(), uid, gid, libc::AT_EMPTY_PATH) },
+            || format!("{} cannot be given to {uid}:{gid}", self.path.display()),
+        )
     }
 
     /// Writes `bytes` as `entry`, the worker's own, of `group` with `mode`:
@@ -381,13 +451,6 @@ impl Held {
             || format!("{} cannot be set", key.to_string_lossy()),
         )
     }
-
-    pub fn sync(&self) -> anyhow::Result<()> {
-        // SAFETY: a plain call on a descriptor this holds.
-        checked(unsafe { libc::fsync(self.fd()) }, || {
-            String::from("a directory cannot be synced")
-        })
-    }
 }
 
 fn found(stat: &libc::stat) -> Found {
@@ -395,5 +458,7 @@ fn found(stat: &libc::stat) -> Found {
         kind: stat.st_mode & libc::S_IFMT,
         uid: stat.st_uid,
         links: stat.st_nlink,
+        device: stat.st_dev,
+        inode: stat.st_ino,
     }
 }

@@ -19,7 +19,7 @@ use super::guest::{Fetch, Says};
 use super::said;
 
 mod held;
-use held::Held;
+use held::{Held, Links};
 
 const FILES: &str = "files";
 const CONFIG: &str = "config.json";
@@ -28,8 +28,10 @@ pub const WORKER_SOCKET: &str = "worker.sock";
 /// The directory, the worker's own and of the service's group, that holds the
 /// socket the worker answers the service on.
 const HOSTED: &str = "hosted";
-/// Where a new image's files are unpacked, in the worker's own directory,
-/// before they are renamed into place.
+/// The worker's own directory, 0700 from the moment it is made, in which a
+/// new image's files are unpacked (as `MAKING/files`) and given to the
+/// service's user before they are renamed into place: no one else can reach
+/// any of them while that goes on, whatever modes the image gives them.
 const MAKING: &str = ".files.making";
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const WATCH: Duration = Duration::from_secs(1);
@@ -682,7 +684,7 @@ impl Hosts {
             // Files given to another user (one made again since), or left the
             // worker's by a power loss before they were given, are given now.
             if files.found()?.uid != uid {
-                files.give_below(uid, gid, false)?;
+                files.give_below(uid, gid, Links::None)?;
                 files.give(uid, gid)?;
             }
         }
@@ -697,8 +699,8 @@ impl Hosts {
             .split_first()
             .context("neither the configuration nor the image says what to run")?;
         let path = inside(&place.files(), program);
-        if user.is_some() {
-            may_listen_on_low_ports(&files, program)?;
+        if let Some((uid, _)) = user {
+            may_listen_on_low_ports(&files, program, uid)?;
         }
         let files = place.files();
         let mut command = Command::new(&path);
@@ -787,14 +789,33 @@ fn low_ports() -> Vec<u8> {
 /// capability goes with the file, so it is set again after the files change
 /// hands. The file is opened beneath the service's files as the kernel
 /// resolves it, a link leading outside refused, and the capability is set on
-/// what was opened, never by its name.
-fn may_listen_on_low_ports(files: &Held, program: &str) -> anyhow::Result<()> {
+/// what was opened, never by its name: only on a file the service's user
+/// owns, so never on a file of the host's that a link inside the files
+/// names.
+fn may_listen_on_low_ports(files: &Held, program: &str, uid: u32) -> anyhow::Result<()> {
     let relative = inside(Path::new(""), program);
     let opened = files
         .open_beneath(&relative)
         .with_context(|| format!("{program} cannot be found inside the service's files"))?;
-    if !opened.found()?.is_file() {
+    let found = opened.found()?;
+    if !found.is_file() {
         bail!("{program} is no file inside the service's files");
+    }
+    if found.uid != uid {
+        bail!(
+            "{program} is not the service's own file: it is linked from a file of another user's, and is not let listen on a low port"
+        );
+    }
+    // Setting the capability replaces the file's own: a file with another
+    // link (an image's applets are often one file under many names) keeps
+    // what it has, and the service starts without the low ports.
+    if found.links != 1 {
+        tracing::warn!(
+            program,
+            links = found.links,
+            "the program has more than one link: it is not let listen on a low port"
+        );
+        return Ok(());
     }
     opened
         .set_attribute(c"security.capability", &low_ports())
@@ -925,10 +946,13 @@ fn keep_files(
         }
         (Err(error), None) => return Err(error),
     };
-    let making = place.directory.join(MAKING);
-    if making.exists() {
-        fs::remove_dir_all(&making)?;
+    let aside = place.directory.join(MAKING);
+    if aside.exists() {
+        fs::remove_dir_all(&aside)?;
     }
+    // 0700 from the moment it is made: the umask can only take from it.
+    fs::DirBuilder::new().mode(0o700).create(&aside)?;
+    let making = aside.join(FILES);
     let says = match fetch
         .unpack(service.image.as_str(), &digest, &making)
         .with_context(|| format!("its image {} cannot be had", service.image))
@@ -942,28 +966,21 @@ fn keep_files(
             _ => return Err(error),
         },
     };
-    // Unpacked in the worker's own directory, the files are given to the
-    // service's user there, each by name in a directory not given yet, and
-    // the top one last, before they are renamed into place.
-    let given = match user {
-        Some((uid, gid)) => {
-            let made = Held::open(&making)?;
-            made.mode(0o700)?;
-            made.give_below(uid, gid, true)?;
-            Some((made, uid, gid))
-        }
-        None => None,
-    };
-    durable::sync_tree(steps, &making)?;
-    if let Some((made, uid, gid)) = given {
+    // Unpacked where only the worker can reach, the files are given to the
+    // service's user there and synced, and only then renamed into place: no
+    // name in the tree can change meanwhile but by the worker.
+    if let Some((uid, gid)) = user {
+        let made = Held::open(&making)?;
+        made.give_below(uid, gid, Links::Inside)?;
         made.give(uid, gid)?;
-        made.mode(0o755)?;
-        made.sync()?;
     }
+    durable::sync_tree(steps, &making)?;
     if files.exists() {
         fs::remove_dir_all(&files)?;
     }
     durable::rename_kept(steps, &making, &files)?;
+    // Empty now; one left by a stop here is removed at the next unpack.
+    let _ = fs::remove_dir(&aside);
     durable::replace(
         steps,
         &said,

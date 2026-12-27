@@ -1,3 +1,4 @@
+use std::os::unix::ffi::OsStrExt;
 use std::sync::Mutex;
 
 use super::*;
@@ -649,7 +650,8 @@ fn a_program_that_leads_outside_the_services_files_gets_no_capability() {
     let files = place.path().join("files");
     fs::create_dir_all(files.join("bin")).unwrap();
     std::os::unix::fs::symlink("/usr/bin/true", files.join("bin/away")).unwrap();
-    let refused = may_listen_on_low_ports(&Held::open(&files).unwrap(), "/bin/away").unwrap_err();
+    let refused = may_listen_on_low_ports(&Held::open(&files).unwrap(), "/bin/away", held::own().0)
+        .unwrap_err();
     assert!(
         format!("{refused:#}").contains("cannot be found inside the service's files"),
         "{refused:#}"
@@ -1000,11 +1002,13 @@ async fn as_root_what_the_worker_gives_and_sets_in_a_services_files_stays_inside
     outside.untouched();
 }
 
-/// A new image's files are unpacked where the service's user cannot put a
-/// link: whatever it tries as they are unpacked, they land in its files.
+/// A new image's files are unpacked where no one but the worker can reach
+/// them, whatever modes the image gives its directories: no one holds a
+/// directory of the tree open across its giving, puts a link, a file or a
+/// FIFO in it, or links through it.
 #[tokio::test]
 #[ignore = "needs root: ./check runs it with sudo"]
-async fn as_root_a_new_image_is_unpacked_where_the_services_user_cannot_lead_it() {
+async fn as_root_a_new_image_is_unpacked_where_no_one_but_the_worker_can_reach_it() {
     let trial = as_root_trial();
     let outside = Outside::new();
     let hosts = trial.hosts_as(Arc::new(Nobody));
@@ -1013,33 +1017,109 @@ async fn as_root_a_new_image_is_unpacked_where_the_services_user_cannot_lead_it(
     kill(first.process.pid());
     let _ = fs::remove_file(trial.place.path().join("pids/echo"));
     let to = outside.directory.clone();
+    let held: Arc<Mutex<Option<i32>>> = Arc::default();
     let tried = Arc::new(Mutex::new(Vec::new()));
-    let said = Arc::clone(&tried);
+    let (keep, said) = (Arc::clone(&held), Arc::clone(&tried));
     *trial.fake.before.lock().unwrap() = Some(Box::new(move |into: &Path| {
+        // As an image's /tmp is: a directory every user may write in.
+        fs::create_dir_all(into.join("tmp")).unwrap();
+        fs::set_permissions(into.join("tmp"), fs::Permissions::from_mode(0o777)).unwrap();
         let (into, to) = (into.to_owned(), to.clone());
-        let planted = as_the_services_user(move || std::os::unix::fs::symlink(&to, &into).is_ok())
-            .join()
-            .unwrap();
-        said.lock().unwrap().push(planted);
+        let (fd, planted) = as_the_services_user(move || {
+            let at = std::ffi::CString::new(into.join("tmp").as_os_str().as_bytes()).unwrap();
+            // SAFETY: the path is NUL-terminated and lives across the call.
+            let fd = unsafe { libc::open(at.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+            let planted = [
+                std::os::unix::fs::symlink(&to, into.join("link")).is_ok(),
+                fs::write(into.join("tmp/planted"), "nobody's").is_ok(),
+                nix::unistd::mkfifo(&into.join("tmp/fifo"), nix::sys::stat::Mode::S_IRWXU).is_ok(),
+            ];
+            ((fd >= 0).then_some(fd), planted)
+        })
+        .join()
+        .unwrap();
+        *keep.lock().unwrap() = fd;
+        said.lock().unwrap().extend(planted);
     }));
     *trial.fake.digest.lock().unwrap() = "sha256:abc2".to_owned();
     let second = hosts.prepare(&service);
+    // What a descriptor held from before could do once the files are given.
+    let through = held.lock().unwrap().map(|fd| {
+        let to = outside.file("file");
+        as_the_services_user(move || {
+            let name = |text: &str| std::ffi::CString::new(text).unwrap();
+            let target = std::ffi::CString::new(to.as_os_str().as_bytes()).unwrap();
+            // SAFETY: the names are NUL-terminated and live across each call.
+            unsafe {
+                [
+                    libc::symlinkat(target.as_ptr(), fd, name("through").as_ptr()) == 0,
+                    libc::mkfifoat(fd, name("fifo-through").as_ptr(), 0o600) == 0,
+                    libc::linkat(
+                        libc::AT_FDCWD,
+                        target.as_ptr(),
+                        fd,
+                        name("linked").as_ptr(),
+                        0,
+                    ) == 0,
+                ]
+            }
+        })
+        .join()
+        .unwrap()
+    });
     if let Ok(second) = &second {
         kill(second.process.pid());
     }
     outside.untouched();
     second.unwrap();
+    let files = trial.place.path().join("host/echo/files");
+    let in_tmp: Vec<_> = fs::read_dir(files.join("tmp"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        in_tmp.is_empty(),
+        "nothing put in the image's /tmp: {in_tmp:?}"
+    );
+    assert!(!files.join("link").exists());
+    assert_eq!(
+        through, None,
+        "no directory of the tree was held open from outside"
+    );
     assert_eq!(
         *tried.lock().unwrap(),
-        [false],
-        "the user cannot put a link there"
+        [false, false, false],
+        "nothing could be put there"
     );
+}
+
+/// The capability goes only on a file the service's user owns: a program
+/// named inside the files that is a link of a file of the host's own gets
+/// none, and the service is not started.
+#[tokio::test]
+#[ignore = "needs root: ./check runs it with sudo"]
+async fn as_root_only_a_file_the_services_user_owns_is_let_listen_on_a_low_port() {
+    let trial = as_root_trial();
+    let outside = Outside::new();
+    let hosts = trial.hosts_as(Arc::new(Nobody));
+    let first = hosts.prepare(&trial.service("")).unwrap();
+    kill(first.process.pid());
+    let _ = fs::remove_file(trial.place.path().join("pids/echo"));
+    // A hard link to a file of the host's, as one is made where the kernel
+    // does not keep a user from linking what it does not own.
+    let files = trial.place.path().join("host/echo/files");
+    fs::hard_link(outside.file("serve"), files.join("bin/linked")).unwrap();
+    let mut service = trial.service("");
+    service.command = Some(vec!["/bin/linked".to_owned()]);
+    let refused = hosts
+        .prepare(&service)
+        .map(|started| kill(started.process.pid()));
+    fs::remove_file(files.join("bin/linked")).unwrap();
+    outside.untouched();
+    let refused = refused.unwrap_err();
     assert!(
-        trial
-            .place
-            .path()
-            .join("host/echo/files/bin/serve")
-            .is_file()
+        format!("{refused:#}").contains("is not the service's own file"),
+        "{refused:#}"
     );
 }
 
@@ -1180,4 +1260,94 @@ async fn as_root_the_socket_a_service_is_answered_on_is_where_its_user_cannot_le
     assert_eq!(hosted.permissions().mode() & 0o7777, 0o750);
     assert_eq!(std::os::unix::fs::MetadataExt::uid(&hosted), 0);
     assert_eq!(std::os::unix::fs::MetadataExt::gid(&hosted), NOBODY);
+}
+
+/// Files a service's user was not given yet are given each by what was
+/// opened, never by a name: a user that swaps a name for a link of another
+/// file as fast as it can, in a directory of the files it may write in, is
+/// given nothing outside them.
+#[tokio::test]
+#[ignore = "needs root: ./check runs it with sudo"]
+async fn as_root_files_given_again_give_nothing_a_name_is_swapped_for() {
+    let trial = as_root_trial();
+    let outside = Outside::new();
+    // A file of the worker's that every user may read and write, which the
+    // kernel lets anyone link.
+    let victim = outside.directory.parent().unwrap().join("shared");
+    fs::write(&victim, "the worker's own\n").unwrap();
+    fs::set_permissions(&victim, fs::Permissions::from_mode(0o666)).unwrap();
+    let hosts = trial.hosts_as(Arc::new(Nobody));
+    let service = trial.service("");
+    let first = hosts.prepare(&service).unwrap();
+    kill(first.process.pid());
+    let files = trial.place.path().join("host/echo/files");
+    let open = files.join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+    // Files not the user's yet, one link each, as files kept for another
+    // user are.
+    let names: Vec<String> = (0..200).map(|at| format!("f{at}")).collect();
+    for name in &names {
+        fs::write(open.join(name), "kept").unwrap();
+    }
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let racing = {
+        let (open, victim, stopping) = (open.clone(), victim.clone(), Arc::clone(&stopping));
+        as_the_services_user(move || {
+            // Beside each name, a link of the victim, the two exchanged as
+            // fast as can be: each name is always there, now the one file,
+            // now the other.
+            for name in &names {
+                fs::hard_link(&victim, open.join(format!("{name}.v"))).unwrap();
+            }
+            let pairs: Vec<_> = names
+                .iter()
+                .map(|name| {
+                    let at = |text: String| {
+                        std::ffi::CString::new(open.join(text).as_os_str().as_bytes()).unwrap()
+                    };
+                    (at(name.clone()), at(format!("{name}.v")))
+                })
+                .collect();
+            while !stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                for (one, other) in &pairs {
+                    // SAFETY: both names are NUL-terminated and live across the call.
+                    unsafe {
+                        libc::renameat2(
+                            libc::AT_FDCWD,
+                            one.as_ptr(),
+                            libc::AT_FDCWD,
+                            other.as_ptr(),
+                            libc::RENAME_EXCHANGE,
+                        );
+                    }
+                }
+            }
+        })
+    };
+    let victim_inode = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&victim).unwrap());
+    for _ in 0..2000 {
+        // As files left the worker's, or another user's, are found again.
+        std::os::unix::fs::chown(&files, Some(0), Some(0)).unwrap();
+        for entry in fs::read_dir(&open).unwrap().flatten() {
+            if fs::symlink_metadata(entry.path())
+                .is_ok_and(|found| std::os::unix::fs::MetadataExt::ino(&found) != victim_inode)
+            {
+                let _ = std::os::unix::fs::lchown(entry.path(), Some(0), Some(0));
+            }
+        }
+        let _ = fs::remove_file(trial.place.path().join("pids/echo"));
+        if let Ok(started) = hosts.prepare(&service) {
+            kill(started.process.pid());
+        }
+    }
+    stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+    racing.join().unwrap();
+    let found = fs::symlink_metadata(&victim).unwrap();
+    assert_eq!(
+        std::os::unix::fs::MetadataExt::uid(&found),
+        0,
+        "the file outside is still the worker's"
+    );
+    outside.untouched();
 }
