@@ -8,7 +8,7 @@ use super::*;
 
 /// Ends the vmm that holds `machine`, as a kill of its process does: it is
 /// gone, and its socket with it.
-async fn kill_vmm(staged: &Staged, machine: &str) {
+pub(super) async fn kill_vmm(staged: &Staged, machine: &str) {
     let socket = {
         let mut running = staged.processes.running.lock().unwrap();
         let socket = running
@@ -36,7 +36,7 @@ async fn kill_vmm(staged: &Staged, machine: &str) {
     .expect("the vmm's socket is gone");
 }
 
-fn point_of(staged: &Staged, point: &str) -> Option<model::Point> {
+pub(super) fn point_of(staged: &Staged, point: &str) -> Option<model::Point> {
     staged
         .control
         .repository()

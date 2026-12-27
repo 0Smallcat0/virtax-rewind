@@ -26,6 +26,7 @@ mod fits;
 mod named;
 mod order;
 mod run;
+mod seen;
 mod store;
 use crate::real::{Fitted, Real};
 

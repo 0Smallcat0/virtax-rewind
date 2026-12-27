@@ -1153,6 +1153,16 @@ struct Shared<C, P> {
     /// the end was first found, and a capture asked while the start is tried
     /// again is of the run to come.
     ended_unseen: Mutex<BTreeSet<MachineId>>,
+    /// The machines started again here after their process was found gone,
+    /// whose captures wait until this worker's view holds a marker proposed
+    /// after that start; and the points put in `untaken` at a machine's cut
+    /// that were not open at its start again. Kept beside held.json across
+    /// restarts: kept before the start again, so that a worker that stops
+    /// before its view holds the marker holds them again when it starts.
+    held_captures: Mutex<HeldCaptures>,
+    /// Which marker covers each machine whose captures are held, and how far
+    /// the markers have come.
+    markers: Mutex<Markers>,
     /// The machines the cluster brought back here from a worker that did not
     /// run them, whose disks and packets are still to be taken back: their
     /// switch is settled already, by the bringing back, so nothing of the
@@ -2486,6 +2496,87 @@ fn kept_untaken(path: &std::path::Path) -> anyhow::Result<BTreeSet<PointId>> {
 const RUN_ENDED: &str =
     "not taken: the machine's run ended before it; the point never becomes ready";
 
+/// Why a capture agreed before this worker had seen a machine's new run is
+/// never taken: it may be of the run that ended.
+const AGREED_BEFORE_SEEN: &str = "not taken: it was agreed before this worker had seen all the cluster agreed before the machine's new run began; the point never becomes ready";
+
+/// What a machine whose captures are held says while one waits.
+const CAPTURES_HELD: &str = "its captures wait until this worker has seen everything the cluster agreed before the machine's new run began";
+
+/// Why a point is never taken here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Never {
+    /// It was asked of a run that ended before this worker saw it end.
+    RunEnded,
+    /// It was agreed before this worker had seen its machine's new run.
+    AgreedBeforeSeen,
+}
+
+/// The machines whose captures are held, and the points untaken at a cut
+/// that were not open at their machine's start again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct HeldCaptures {
+    /// Each machine started again after its process was found gone, with
+    /// the points that were open at that start.
+    held: BTreeMap<MachineId, BTreeSet<PointId>>,
+    /// The points untaken at a cut that were not open at the start again.
+    late: BTreeSet<PointId>,
+    /// Whether the kept file did not read at this worker's start: then
+    /// every machine here is held until one marker is seen. Never kept.
+    #[serde(skip)]
+    unread: bool,
+}
+
+/// Which marker covers each machine whose captures are held, the number the
+/// next takes, the one on its way, and the last this worker's view holds.
+#[derive(Debug, Default)]
+struct Markers {
+    covers: BTreeMap<MachineId, u64>,
+    next: u64,
+    on_its_way: Option<u64>,
+    seen: Option<u64>,
+    /// The points of each machine a marker covers that were open in this
+    /// worker's view as the marker's return was seen: its cut.
+    at_marker: BTreeMap<MachineId, Vec<PointId>>,
+}
+
+/// Runs what it holds when dropped, however its scope ends.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+fn held_captures_path(held: &std::path::Path) -> PathBuf {
+    held.with_file_name("captures_held.json")
+}
+
+/// The machines whose captures are held, as a restart finds them: none when
+/// the file is not there. One that is there and does not read holds every
+/// machine here, on the safe side, until a marker is seen.
+fn kept_held_captures(path: &std::path::Path) -> HeldCaptures {
+    let read = durable::read_kept(path)
+        .map_err(|error| error.to_string())
+        .and_then(|bytes| {
+            bytes
+                .map(|bytes| serde_json::from_slice::<HeldCaptures>(&bytes))
+                .transpose()
+                .map_err(|error| error.to_string())
+        });
+    match read {
+        Ok(kept) => kept.unwrap_or_default(),
+        Err(error) => {
+            tracing::error!(path = %path.display(), "the machines whose captures are held do not read ({error}): every machine here has its captures held until this worker has seen what the cluster agreed");
+            HeldCaptures {
+                unread: true,
+                ..HeldCaptures::default()
+            }
+        }
+    }
+}
+
 /// The machines kept as arriving here, as a restart finds them: none when the
 /// file is not there; one that is there and does not read stops the worker,
 /// as a machine still arriving would otherwise be started from its disks.
@@ -2733,6 +2824,215 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             .is_some_and(|held| !held.volumes.is_empty())
     }
 
+    /// Why `point` is never taken here, when it is not.
+    fn never(&self, point: &PointId) -> Option<Never> {
+        if !lock(&self.untaken).contains(point) {
+            return None;
+        }
+        let late = lock(&self.held_captures).late.contains(point);
+        Some(match late {
+            true => Never::AgreedBeforeSeen,
+            false => Never::RunEnded,
+        })
+    }
+
+    /// Whether no capture of the machine `id` is taken for now: it was
+    /// started again after its process was found gone, and this worker's
+    /// view does not hold a marker proposed after that yet.
+    fn captures_held(&self, id: &MachineId) -> bool {
+        lock(&self.held_captures).held.contains_key(id)
+    }
+
+    /// Finds the machine `id`, which `wanted` has running or paused here,
+    /// with its process gone: its run ended unseen. Once for each such end,
+    /// what is open of it is kept as never to be taken, and its captures are
+    /// held until this worker's view holds a marker proposed after its start
+    /// again ([`Shared::cut_and_mark`]). Whether it was found so now; the
+    /// held machines are kept by [`Shared::keep_held_captures`], before the start.
+    fn found_gone(&self, id: &MachineId, wanted: &Machine, state: &State) -> bool {
+        if !(matches!(wanted.phase, Phase::Running | Phase::Paused)
+            && matches!(wanted.wanted, Phase::Running | Phase::Paused)
+            && wanted.on.as_ref() == Some(&self.node())
+            && wanted.moving.is_none()
+            && wanted.arriving.is_none()
+            && !lock(&self.arriving).contains(id)
+            && lock(&self.ended_unseen).insert(id.clone()))
+        {
+            return false;
+        }
+        let open = open_points(state, id);
+        if !open.is_empty() {
+            tracing::warn!(%id, points = ?open, "the machine's process is gone: its run ended unseen, and no capture asked of it is taken of the run that follows");
+        }
+        self.untaken(open.iter().cloned(), state);
+        lock(&self.held_captures)
+            .held
+            .insert(id.clone(), open.into_iter().collect());
+        lock(&self.markers).covers.remove(id);
+        true
+    }
+
+    /// Holds the captures of every machine `here` when the kept machines
+    /// whose captures are held did not read at this worker's start.
+    fn hold_all_unread(&self, here: &BTreeSet<MachineId>) {
+        {
+            let mut held = lock(&self.held_captures);
+            if !held.unread {
+                return;
+            }
+            held.unread = false;
+            for id in here {
+                held.held.entry(id.clone()).or_default();
+            }
+        }
+        self.keep_held_captures();
+    }
+
+    /// Keeps the machines whose captures are held, across restarts.
+    fn keep_held_captures(&self) {
+        let path = held_captures_path(&self.parts.paths.held);
+        let kept = lock(&self.held_captures).clone();
+        let written = serde_json::to_vec(&kept)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                durable::replace(&*self.steps, &path, &bytes, durable::Keeping::Synced)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = written {
+            tracing::warn!(path = %path.display(), "the machines whose captures are held are not kept: {error}");
+        }
+    }
+
+    /// Lets the captures of each held machine whose marker this worker's
+    /// view holds be taken again: every point of it open in the view then
+    /// was agreed before the marker, so before the worker had seen the
+    /// machine's new run, and is kept as never to be taken. Then proposes one
+    /// marker for every held machine no marker covers, unless one is on its
+    /// way: the machines held after it are covered by the next.
+    fn cut_and_mark(self: &Arc<Self>) {
+        let seen = lock(&self.markers).seen;
+        let cut: Vec<MachineId> = {
+            let markers = lock(&self.markers);
+            lock(&self.held_captures)
+                .held
+                .keys()
+                .filter(|id| {
+                    markers
+                        .covers
+                        .get(*id)
+                        .is_some_and(|marker| Some(*marker) <= seen)
+                })
+                .cloned()
+                .collect()
+        };
+        if !cut.is_empty() {
+            let view = self.parts.cluster.state();
+            let mut at_marker: BTreeMap<MachineId, Vec<PointId>> = {
+                let mut markers = lock(&self.markers);
+                cut.iter()
+                    .filter_map(|id| Some((id.clone(), markers.at_marker.remove(id)?)))
+                    .collect()
+            };
+            let mut late = BTreeSet::new();
+            let mut untaken = Vec::new();
+            {
+                let mut held = lock(&self.held_captures);
+                for id in &cut {
+                    let at_start = held.held.remove(id).unwrap_or_default();
+                    for point in at_marker.remove(id).unwrap_or_default() {
+                        if !at_start.contains(&point) {
+                            late.insert(point.clone());
+                        }
+                        untaken.push(point);
+                    }
+                    waiting::over(id, waiting::Source::Held);
+                }
+            }
+            if !late.is_empty() {
+                tracing::warn!(points = ?late, "captures agreed before this worker had seen their machine's new run are never taken: they may be of the run that ended");
+            }
+            {
+                let mut markers = lock(&self.markers);
+                for id in &cut {
+                    markers.covers.remove(id);
+                }
+            }
+            lock(&self.held_captures).late.extend(late);
+            self.untaken(untaken, &view);
+            self.keep_held_captures();
+        }
+        let marker = {
+            let mut markers = lock(&self.markers);
+            let uncovered: Vec<MachineId> = lock(&self.held_captures)
+                .held
+                .keys()
+                .filter(|id| !markers.covers.contains_key(*id))
+                .cloned()
+                .collect();
+            if markers.on_its_way.is_some() || uncovered.is_empty() {
+                return;
+            }
+            let marker = markers.next;
+            markers.next += 1;
+            markers.on_its_way = Some(marker);
+            for id in uncovered {
+                markers.covers.insert(id, marker);
+            }
+            marker
+        };
+        #[cfg(test)]
+        {
+            *lock(&MARKERS)
+                .entry(self.parts.paths.held.clone())
+                .or_default() += 1;
+        }
+        let shared = Arc::clone(self);
+        tokio::spawn(async move {
+            // However the wait ends, a panic included, the marker is no
+            // longer on its way: its machines are covered by the next.
+            let _ended = OnDrop(|| {
+                let mut markers = lock(&shared.markers);
+                if markers.on_its_way == Some(marker) {
+                    markers.on_its_way = None;
+                    markers.covers.retain(|_, covered| *covered != marker);
+                }
+                drop(markers);
+                let _ = shared.wake.send(());
+            });
+            let seen = shared.parts.cluster.seen_agreed().await;
+            // The cut is the view as the marker's return is seen: a capture
+            // agreed after the marker is of the new run, and is taken.
+            let view = shared.parts.cluster.state();
+            {
+                let mut markers = lock(&shared.markers);
+                markers.on_its_way = None;
+                match seen {
+                    true => {
+                        markers.seen = markers.seen.max(Some(marker));
+                        let covered: Vec<MachineId> = markers
+                            .covers
+                            .iter()
+                            .filter(|(_, covered)| **covered == marker)
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        for id in covered {
+                            let open = open_points(&view, &id);
+                            markers.at_marker.insert(id, open);
+                        }
+                    }
+                    false => markers.covers.retain(|_, covered| *covered != marker),
+                }
+            }
+            if !seen {
+                tracing::warn!(
+                    marker,
+                    "a marker was not taken by the cluster: another is proposed"
+                );
+            }
+            let _ = shared.wake.send(());
+        });
+    }
+
     /// Keeps the points `points` as never to be taken, and lets go of those
     /// the state `state` no longer has, across restarts.
     fn untaken(&self, points: impl IntoIterator<Item = PointId>, state: &State) {
@@ -2740,6 +3040,15 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         let before = kept.clone();
         kept.extend(points);
         kept.retain(|point| state.points.contains_key(point));
+        let late_before = {
+            let mut held = lock(&self.held_captures);
+            let before = held.late.len();
+            held.late.retain(|point| kept.contains(point));
+            before != held.late.len()
+        };
+        if late_before {
+            self.keep_held_captures();
+        }
         if *kept == before {
             return;
         }
@@ -3200,6 +3509,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         let left = left_over::load(&left_over::path(&parts.paths.held))?;
         let arriving = kept_arriving(&arriving_path(&parts.paths.held))?;
         let untaken = kept_untaken(&untaken_path(&parts.paths.held))?;
+        let held_captures = kept_held_captures(&held_captures_path(&parts.paths.held));
         let (wake, woken) = tokio::sync::mpsc::unbounded_channel();
         let (to_forget, network_again, taps_here) = match &parts.network {
             Some(network) => {
@@ -3246,6 +3556,8 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 arriving: Mutex::new(arriving),
                 untaken: Mutex::new(untaken),
                 ended_unseen: Mutex::default(),
+                held_captures: Mutex::new(held_captures),
+                markers: Mutex::default(),
                 brought_back: Mutex::default(),
                 taken_here: Mutex::default(),
                 unopened: Mutex::default(),
@@ -4652,6 +4964,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         lock(&self.shared.expecting).retain(|id, _| !present.contains(id));
         lock(&self.shared.arrivals).retain(|_, arrival| arrival.ran.elapsed() < ARRIVALS);
         let here: BTreeSet<MachineId> = state.here(&node).map(|(id, _)| id.clone()).collect();
+        self.shared.hold_all_unread(&here);
         self.heal_open(&state, &node);
         self.know_store(&state, &node);
         self.tell_arrived(&state, &node);
@@ -4734,7 +5047,13 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
             .chain(&sending)
             .cloned()
             .collect();
+        // The machines this pass starts again after their process was found
+        // gone: handed out once they are kept as held, so that a worker that
+        // stops before it has seen what the cluster agreed holds their
+        // captures again when it starts.
+        let mut found_gone: Vec<(MachineId, Job)> = Vec::new();
         for id in ids {
+            let mut starts_again = false;
             if let Some(slot) = self.slots.get(&id)
                 && slot.busy.is_some()
                 && state
@@ -4808,7 +5127,12 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                             continue;
                         }
                     }
-                    let captures: Vec<(PointId, Point)> = state
+                    starts_again = self
+                        .slots
+                        .get(&id)
+                        .is_none_or(|slot| slot.running.is_none())
+                        && self.shared.found_gone(&id, wanted, &state);
+                    let mut captures: Vec<(PointId, Point)> = state
                         .points
                         .iter()
                         .filter(|(point, found)| {
@@ -4821,14 +5145,39 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                         })
                         .map(|(point, found)| (point.clone(), found.clone()))
                         .collect();
+                    // A machine started again after its process was found
+                    // gone has no capture taken until this worker has seen
+                    // what the cluster agreed before its new run: one agreed
+                    // before may be of the run that ended.
+                    if self.shared.captures_held(&id) {
+                        match captures
+                            .iter()
+                            .any(|(point, _)| self.shared.never(point).is_none())
+                        {
+                            true => waiting::says(&id, waiting::Source::Held, CAPTURES_HELD),
+                            false => waiting::over(&id, waiting::Source::Held),
+                        }
+                        captures.clear();
+                    }
                     Job::Reconcile {
                         wanted: Box::new(wanted.clone()),
                         captures,
                     }
                 }
             };
+            if starts_again {
+                found_gone.push((id, job));
+                continue;
+            }
             self.hand_out(&id, job, &state, position, seen);
         }
+        if !found_gone.is_empty() {
+            self.shared.keep_held_captures();
+        }
+        for (id, job) in found_gone {
+            self.hand_out(&id, job, &state, position, seen);
+        }
+        self.shared.cut_and_mark();
         self.asks.retain(|_, asks| !asks.is_empty());
         self.slots.retain(|id, slot| {
             let kept = slot.busy.is_some() || slot.running.is_some() || here.contains(id);
@@ -8269,8 +8618,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 return Some(Unthrough::NotTried);
             }
             // A capture asked of a run that ended unseen is never taken.
-            if lock(&self.untaken).contains(&point) {
-                failures.push((point, Unthrough::Failed(String::from(RUN_ENDED))));
+            if let Some(never) = self.never(&point) {
+                let why = match never {
+                    Never::RunEnded => RUN_ENDED,
+                    Never::AgreedBeforeSeen => AGREED_BEFORE_SEEN,
+                };
+                failures.push((point, Unthrough::Failed(String::from(why))));
                 continue;
             }
             // A capture is of a run that has begun what it runs: one taken
@@ -8998,31 +9351,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             (None, Phase::Running | Phase::Paused) => {
                 // A machine the cluster has running or paused here whose
                 // process is gone, as after this worker started again: that
-                // run ended unseen. It is started again as before, and no
-                // capture asked of the run that ended is taken of this one.
-                if matches!(wanted.phase, Phase::Running | Phase::Paused)
-                    && wanted.on.as_ref() == Some(&self.node())
-                    && wanted.moving.is_none()
-                    && wanted.arriving.is_none()
-                    && !lock(&self.arriving).contains(id)
-                    && lock(&self.ended_unseen).insert(id.clone())
-                {
-                    let open: Vec<PointId> = state
-                        .points
-                        .iter()
-                        .filter(|(_, point)| {
-                            point.of == *id
-                                && point.kept == Kept::ForCallers
-                                && point.taken.is_none()
-                                && !point.ready
-                                && !point.failed
-                        })
-                        .map(|(point, _)| point.clone())
-                        .collect();
-                    if !open.is_empty() {
-                        tracing::warn!(%id, points = ?open, "the machine's process is gone: its run ended unseen, and no capture asked of it is taken of the run that follows");
-                    }
-                    self.untaken(open, state);
+                // run ended unseen. It is started again at once, as before;
+                // no capture asked of the run that ended is taken of this
+                // one, and none at all until this worker has seen what the
+                // cluster agreed before it. The pass that handed this out
+                // found it so, and kept it held, before; one it did not is
+                // found and kept here, still before the start.
+                if self.found_gone(id, wanted, state) {
+                    self.keep_held_captures();
                 }
                 let (span_name, op) = match &wanted.from {
                     Some(_) => (
@@ -9281,7 +9617,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 // the machine is held still for it: its disks are frozen only
                 // then, never by the move's freeze.
                 if let Some(point) = waiting_point(&self.parts.cluster.state(), id) {
-                    let why = move_waits(&to, &point, lock(&self.untaken).contains(&point));
+                    let why = move_waits(&to, &point, self.never(&point));
                     tracing::info!(%id, %to, %point, "{why}: a point's disks are frozen only while its machine is held still for it");
                     waiting::says(id, waiting::Source::PointFirst, why);
                     return Ok(());
@@ -12053,10 +12389,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         // record refuses a capture while its machine moves (`settled`), and
         // this worker's view is a prefix of the record.
         if let Some(waiting) = waiting_point(&self.parts.cluster.state(), id) {
-            bail!(
-                "{}",
-                move_waits(to, &waiting, lock(&self.untaken).contains(&waiting))
-            );
+            bail!("{}", move_waits(to, &waiting, self.never(&waiting)));
         }
         let at_most = wanted.held_still_at_most.unwrap_or(self.still_at_most);
         let taken = self
@@ -13404,6 +13737,12 @@ fn waiting_tops_but(
     waiting
 }
 
+/// How many markers each worker proposed, by its held.json: for the tests
+/// that count them.
+#[cfg(test)]
+pub(super) static MARKERS: std::sync::LazyLock<Mutex<BTreeMap<PathBuf, u64>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
 /// The machines whose captures a test has run in the reverse of the order
 /// they were asked, as a misordered sort would.
 #[cfg(test)]
@@ -13440,13 +13779,33 @@ fn asked_at(state: &State, point: &Point) -> usize {
 /// What a machine's move to `to` that waits for `point` says: one asked of
 /// a run that ended unseen (`untaken`) is never taken, and the move waits
 /// for as long as it is open.
-fn move_waits(to: &NodeName, point: &PointId, untaken: bool) -> String {
-    match untaken {
-        false => format!("its move to {to} waits until its capture as point {point} is taken here"),
-        true => format!(
+fn move_waits(to: &NodeName, point: &PointId, never: Option<Never>) -> String {
+    match never {
+        None => format!("its move to {to} waits until its capture as point {point} is taken here"),
+        Some(Never::RunEnded) => format!(
             "its move to {to} waits for as long as point {point} is open: the point is never taken, as the run it was asked of ended before it; removing the point lets the machine move"
         ),
+        Some(Never::AgreedBeforeSeen) => format!(
+            "its move to {to} waits for as long as point {point} is open: the point is never taken, as it was agreed before this worker had seen all the cluster agreed before the machine's new run began; removing the point lets the machine move"
+        ),
     }
+}
+
+/// The points of machine `id` asked for its callers and neither taken,
+/// ready nor failed, as `state` has them.
+fn open_points(state: &State, id: &MachineId) -> Vec<PointId> {
+    state
+        .points
+        .iter()
+        .filter(|(_, point)| {
+            point.of == *id
+                && point.kept == Kept::ForCallers
+                && point.taken.is_none()
+                && !point.ready
+                && !point.failed
+        })
+        .map(|(point, _)| point.clone())
+        .collect()
 }
 
 /// The first point of machine `id` neither taken, failed nor ready, as
@@ -13702,12 +14061,16 @@ fn say_captures(id: &MachineId, failures: &[(PointId, Unthrough)]) {
     // A point asked of a run that ended unseen is never tried again: it is
     // said apart, as never taken.
     let ended = Unthrough::Failed(String::from(RUN_ENDED));
-    let (never, failures): (Vec<_>, Vec<_>) =
-        failures.iter().cloned().partition(|(_, why)| *why == ended);
+    let before_seen = Unthrough::Failed(String::from(AGREED_BEFORE_SEEN));
+    let (never, failures): (Vec<_>, Vec<_>) = failures
+        .iter()
+        .cloned()
+        .partition(|(_, why)| *why == ended || *why == before_seen);
     let never: Vec<String> = never
         .iter()
-        .map(|(point, _)| {
-            format!("its capture as point {point} is never taken: the machine's run ended before it, and the point never becomes ready")
+        .map(|(point, why)| match *why == ended {
+            true => format!("its capture as point {point} is never taken: the machine's run ended before it, and the point never becomes ready"),
+            false => format!("its capture as point {point} is never taken: it was agreed before this worker had seen all the cluster agreed before the machine's new run began"),
         })
         .collect();
     let failures = failures.as_slice();
