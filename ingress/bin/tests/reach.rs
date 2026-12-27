@@ -55,6 +55,54 @@ async fn run(handle: &Handle<Client>, command: &str) -> (Vec<u8>, Option<u32>) {
     (output, status)
 }
 
+async fn signed_in(at: SocketAddr, host: &PrivateKey, known: &PrivateKey) -> Handle<Client> {
+    let mut handle = client::connect(
+        Arc::new(client::Config::default()),
+        at,
+        Client(host.public_key().clone()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        handle
+            .authenticate_publickey(
+                "anyone",
+                PrivateKeyWithHashAlg::new(Arc::new(known.clone()), None),
+            )
+            .await
+            .unwrap()
+            .success()
+    );
+    handle
+}
+
+/// What the command says its process is, from a line `pid=N`.
+async fn said_pid(channel: &mut russh::Channel<client::Msg>) -> u32 {
+    let mut output = Vec::new();
+    loop {
+        let text = String::from_utf8_lossy(&output).into_owned();
+        let found = text.match_indices("pid=").find_map(|(at, _)| {
+            let digits: String = text[at + 4..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            let ended = text[at + 4 + digits.len()..].starts_with(['\r', '\n']);
+            (ended && !digits.is_empty()).then(|| digits.parse().unwrap())
+        });
+        if let Some(pid) = found {
+            return pid;
+        }
+        match tokio::time::timeout(Duration::from_secs(20), channel.wait())
+            .await
+            .expect("the command says its pid within 20 s")
+        {
+            Some(ChannelMsg::Data { data }) => output.extend_from_slice(&data),
+            Some(_) => {}
+            None => panic!("the channel ended before the pid"),
+        }
+    }
+}
+
 /// `N` ports free on `address`, each another: every one is held until all
 /// are picked, so the kernel cannot give one just let go again.
 fn free<const N: usize>(address: IpAddr) -> [u16; N] {
@@ -253,6 +301,43 @@ async fn reaches_init_through_the_worker_the_machine_is_on() {
     }
     assert_eq!(output, b"TYPED IN");
     assert_eq!(status, Some(0));
+
+    // A busy command on a terminal whose session ends is hung up through the
+    // worker's call: the call is held until the hang-up is on its way.
+    for _ in 0..5 {
+        let busy = signed_in(at, &host, &known).await;
+        let mut channel = busy.channel_open_session().await.unwrap();
+        channel
+            .request_pty(true, "xterm", 80, 24, 0, 0, &[])
+            .await
+            .unwrap();
+        channel
+            .exec(
+                true,
+                "echo pid=$$; while :; do echo busy; sleep 0.005; done",
+            )
+            .await
+            .unwrap();
+        let pid = said_pid(&mut channel).await;
+        busy.disconnect(russh::Disconnect::ByApplication, "", "")
+            .await
+            .unwrap();
+        drop(channel);
+        drop(busy);
+        let mut runs = true;
+        for _ in 0..100 {
+            runs = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rsplit(')')
+                    .next()
+                    .is_some_and(|rest| !rest.trim_start().starts_with('Z'))
+            });
+            if !runs {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!runs, "the busy command {pid} was hung up");
+    }
 
     let socket = directory.path().join("inside.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();

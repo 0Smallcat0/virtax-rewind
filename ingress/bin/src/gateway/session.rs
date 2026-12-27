@@ -322,6 +322,9 @@ async fn exec(
     );
     let (typing, typed) = mpsc::channel(TYPED_WAITING);
     let (first, inside) = mpsc::channel(TYPED_WAITING);
+    // The call that has the command now, whatever is still typed again into
+    // it: the hang-up goes through it.
+    let mut call = first.clone();
     let target = std::sync::Arc::new(Target::at(first));
     let mut written = match signed.init.exec(exec, inside).await {
         Ok(written) => written,
@@ -425,8 +428,9 @@ async fn exec(
             joined = rejoin(&signed, &name, had, &target) => joined,
         };
         match joined {
-            Ok((again, first, replay)) => {
+            Ok((again, first, replay, aim)) => {
                 written = again;
+                call = aim;
                 next = first;
                 replaying = Some(replay);
             }
@@ -443,26 +447,35 @@ async fn exec(
     if let Some(replaying) = replaying {
         replaying.abort();
     }
-    if ended {
-        let to = target.aimed.lock().await.to.clone();
-        if let Some(to) = to {
-            hang(&to, hang_up).await;
-        }
-    }
-    drop(written);
+    target.aimed.lock().await.to = None;
     drop(target);
+    if ended {
+        hang(call, written, hang_up).await;
+    } else {
+        drop(call);
+        drop(written);
+    }
     end(&writing, None).await;
 }
 
-/// Gives the call that has the command the hang-up, waiting
-/// [`HANGING_UP`] at most for it to take it.
-async fn hang(to: &mpsc::Sender<Typed>, hang_up: Typed) {
-    if tokio::time::timeout(HANGING_UP, to.send(hang_up))
+/// Gives the call that has the command the hang-up, and ends what is typed
+/// into it after it; then holds the call, letting go of what the command
+/// writes, until it ends or [`HANGING_UP`] passes: a call let go at once
+/// would be cut before the hang-up is on its way, and to init a cut call is
+/// a caller gone, whose kept command runs on.
+async fn hang(to: mpsc::Sender<Typed>, mut written: mpsc::Receiver<Written>, hang_up: Typed) {
+    let until = tokio::time::Instant::now() + HANGING_UP;
+    if tokio::time::timeout_at(until, to.send(hang_up))
         .await
         .is_err()
     {
         tracing::info!("a command whose session ended took no hang-up");
     }
+    drop(to);
+    while let Ok(Some(
+        Written::Output(_) | Written::Errors(_) | Written::Joined(_) | Written::Missed(_),
+    )) = tokio::time::timeout_at(until, written.recv()).await
+    {}
 }
 
 /// Hangs up a command whose session ended while its machine moved: joined
@@ -470,10 +483,7 @@ async fn hang(to: &mpsc::Sender<Typed>, hang_up: Typed) {
 /// person typed, nor to hear what it writes.
 async fn hang_up_where_it_moved(signed: &Signed, name: &str, had: u64, hang_up: Typed) {
     match join_again(signed, name, had).await {
-        Ok((written, to)) => {
-            hang(&to, hang_up).await;
-            drop(written);
-        }
+        Ok((written, to)) => hang(to, written, hang_up).await,
         Err(why) => {
             tracing::info!(machine = %signed.machine, exec = name, why, "a command whose session ended while its machine moved is not hung up");
         }
@@ -636,6 +646,7 @@ async fn rejoin(
         mpsc::Receiver<Written>,
         Option<Written>,
         tokio::task::JoinHandle<()>,
+        mpsc::Sender<Typed>,
     ),
     String,
 > {
@@ -649,9 +660,10 @@ async fn rejoin(
         // nothing.
         other => (None, other),
     };
+    let call = aim.clone();
     let replay = tokio::spawn(type_again(std::sync::Arc::clone(target), aim, read));
     tracing::info!(machine = %signed.machine, exec = name, "a command whose call broke is joined again");
-    Ok((again, first, replay))
+    Ok((again, first, replay, call))
 }
 
 /// Joins a command again where its machine is, after the `had` bytes the
