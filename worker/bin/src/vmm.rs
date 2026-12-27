@@ -417,21 +417,59 @@ async fn unreached(socket: &Path, within: Duration, error: anyhow::Error) -> any
     Ok(Ended::Unreached)
 }
 
+/// How long a vmm killed is given to be gone: what a process killed takes
+/// to unmap a large guest's memory and close its devices, seconds at most;
+/// one there longer is held in the host's kernel.
+pub const GONE_WITHIN: Duration = Duration::from_secs(10);
+
+/// Whether the process `pid` is gone: the kernel has no such process. One
+/// killed is still there as long as it is in the kernel, and as a zombie
+/// until it is waited for: this worker waits for its own vmms at once, and
+/// init for one an earlier run started.
+fn gone(pid: nix::unistd::Pid) -> bool {
+    nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH)
+}
+
 /// Ends the process `pid`, the vmm of `socket`: asked, then killed if it is
-/// still there `within` that time; its socket goes.
+/// still there `within` that time, and waited for until it is gone, for at
+/// most [`GONE_WITHIN`]. Only once it is gone does its socket go: a vmm that
+/// outlives its kill may still write what its machine had, so its end fails
+/// and nothing of its machine is let go until it is gone.
 async fn ended_by_its_pid(
     socket: &Path,
     pid: nix::unistd::Pid,
     within: Duration,
 ) -> anyhow::Result<()> {
+    ended_by_its_pid_within(socket, pid, within, GONE_WITHIN).await
+}
+
+async fn ended_by_its_pid_within(
+    socket: &Path,
+    pid: nix::unistd::Pid,
+    within: Duration,
+    gone_within: Duration,
+) -> anyhow::Result<()> {
     held(&ENDED_HERE).insert(socket.to_owned());
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM)?;
     let started = Instant::now();
-    while nix::sys::signal::kill(pid, None).is_ok() && started.elapsed() < within {
+    while !gone(pid) && started.elapsed() < within {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    if nix::sys::signal::kill(pid, None).is_ok() {
-        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL)?;
+    if !gone(pid) {
+        match nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let killed = Instant::now();
+        while !gone(pid) && killed.elapsed() < gone_within {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !gone(pid) {
+            bail!(
+                "its vmm (pid {pid}) was killed and is still there {} s later, held in the host's kernel: nothing of its machine is let go while it may still write, and it is tried again; the host is to be looked at",
+                gone_within.as_secs()
+            );
+        }
     }
     let _ = std::fs::remove_file(socket);
     Ok(())
@@ -761,6 +799,62 @@ mod tests {
             None,
             "the signal that ended it is the worker's own"
         );
+    }
+
+    /// A process that ignores SIGTERM and is waited for only `lingers` after
+    /// it started: as the kernel keeps a process killed until it is waited
+    /// for, it stands for a vmm that outlives its SIGKILL until then.
+    fn ignoring_sigterm(lingers: Duration) -> (nix::unistd::Pid, std::thread::JoinHandle<()>) {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 1; done"])
+            .spawn()
+            .expect("a process");
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("a pid"));
+        std::thread::sleep(Duration::from_millis(200));
+        let waiter = std::thread::spawn(move || {
+            std::thread::sleep(lingers);
+            let _ = child.wait();
+        });
+        (pid, waiter)
+    }
+
+    #[tokio::test]
+    async fn a_vmm_killed_is_ended_only_once_it_is_gone() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.lingers.sock");
+        std::fs::write(&socket, b"").expect("its socket");
+        let (pid, waiter) = ignoring_sigterm(Duration::from_millis(1500));
+        let started = Instant::now();
+        ended_by_its_pid_within(
+            &socket,
+            pid,
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("ended once it is gone");
+        assert!(
+            started.elapsed() >= Duration::from_millis(1200),
+            "it waited for the process to be gone: {:?}",
+            started.elapsed()
+        );
+        assert!(!socket.exists(), "its socket goes once it is gone");
+        waiter.join().expect("waited for");
+
+        let socket = vmms.path().join("vmm.stays.sock");
+        std::fs::write(&socket, b"").expect("its socket");
+        let (pid, waiter) = ignoring_sigterm(Duration::from_secs(3));
+        let error = ended_by_its_pid_within(
+            &socket,
+            pid,
+            Duration::from_millis(200),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("still there after its kill: not ended");
+        assert!(format!("{error:#}").contains("still there"), "{error:#}");
+        assert!(socket.exists(), "its socket stays while it may still write");
+        waiter.join().expect("waited for");
     }
 
     #[tokio::test]

@@ -996,8 +996,18 @@ async fn a_stop_whose_vmm_does_not_end_is_said_only_once_a_later_pass_ends_it() 
         1,
         "its vmm is there"
     );
+    let volume = String::from("end-fails.root");
+    let let_go = |worker: &Restartable| {
+        let here = worker.here.lock().unwrap();
+        here.dropped.contains(&volume) || here.disks.iter().any(|(_, disk)| *disk == volume)
+    };
+    assert!(
+        !let_go(&worker),
+        "its disks are not let go while its vmm may still write"
+    );
     worker.processes.ends_fail.store(false, Ordering::SeqCst);
     want(&worker.local, phase_of("end-fails", Phase::Stopped)).await;
+    assert!(let_go(&worker), "and then its disks are let go");
     assert_eq!(
         holders(&worker.processes, "end-fails"),
         0,
@@ -1067,5 +1077,44 @@ async fn a_machine_wanted_running_whose_vmm_says_nothing_keeps_it() {
         Phase::Running
     );
     starts.holding_fails.store(0, Ordering::SeqCst);
+    worker.end().await;
+}
+
+/// A vmm that answers what it holds with an error is not hung, however many
+/// looks it answers so: a machine wanted stopped is not given up from it.
+#[tokio::test]
+async fn a_vmm_that_answers_with_an_error_is_not_taken_for_one_hung() {
+    let worker = Restartable::new().await;
+    worker.create("refuses").await;
+    let starts = &worker.processes.starts;
+    starts.holding_refuses.store(true, Ordering::SeqCst);
+    let before = starts.holdings.load(Ordering::SeqCst);
+    want(
+        &worker.local,
+        Want::Want {
+            machine: "refuses".into(),
+            phase: Phase::Stopped,
+        },
+    )
+    .await;
+    for nudge in 0..6 {
+        worker.nudge(&format!("refuses-nudge-{nudge}")).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    eventually("several looks are answered with an error", || {
+        starts.holdings.load(Ordering::SeqCst) >= before + 4
+    })
+    .await;
+    assert_eq!(
+        holders(&worker.processes, "refuses"),
+        1,
+        "its vmm is not ended as one hung"
+    );
+    assert_ne!(
+        worker.local.state().machines[&MachineId::from("refuses")].phase,
+        Phase::Stopped
+    );
+    starts.holding_refuses.store(false, Ordering::SeqCst);
+    want(&worker.local, phase_of("refuses", Phase::Stopped)).await;
     worker.end().await;
 }

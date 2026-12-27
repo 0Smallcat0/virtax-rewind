@@ -1244,6 +1244,9 @@ struct StartsOf {
     /// How many of the next calls asking a vmm that holds a machine what it
     /// holds fail as a broken channel would, while the vmm lives on.
     holding_fails: std::sync::atomic::AtomicUsize,
+    /// While set, the vmm answers a question of what it holds with an
+    /// error of its own: it answers, and is not hung.
+    holding_refuses: std::sync::atomic::AtomicBool,
     /// How many times any vmm was asked what it holds.
     holdings: std::sync::atomic::AtomicUsize,
     /// The machines whose ring a bench guest has started on these vmms'
@@ -1360,6 +1363,13 @@ impl Vmm for FakeVmm {
         self.6
             .holdings
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self
+            .6
+            .holding_refuses
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Status::failed_precondition("this vmm cannot say now"));
+        }
         if self.0.lock().unwrap().holding.is_some()
             && self
                 .6
