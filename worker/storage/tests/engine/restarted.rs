@@ -1910,3 +1910,59 @@ fn a_part_of_the_log_that_cannot_be_opened_fails_the_start_and_nothing_is_cut() 
     drop(disk);
     let _ = again.stop();
 }
+
+/// A copy whose record cannot be read once the storage server has started
+/// (its mode 000, as for any failure to read it) is no copy of another
+/// layer: the open fails and the copy is left as it was, never replaced from
+/// the pool and removed; once the record can be read, the disk is served
+/// with every flushed write.
+#[test]
+fn a_copy_whose_record_cannot_be_read_fails_the_open_and_is_left_as_it_was() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let failing = Arc::new(AtomicBool::new(true));
+    let pool = Arc::new(PushesFail {
+        pool: place.base(),
+        failing: Arc::clone(&failing),
+    });
+    let first = place.worker_on("worker-0", pool as Arc<dyn PoolIo>);
+    first.hold_cleaning(true);
+    let disk = first.warm(&volume).expect("warm");
+    let mut model = Model::new(SIZE);
+    while stats(&first, "v-0").end < 3 * place.segment {
+        scribble(&mut model, &disk, 131 + stats(&first, "v-0").end, 20);
+    }
+    disk.flush().expect("a flush");
+    drop(disk);
+    away(&first, Away::Killed);
+    let dir = place.dir.path().join("worker-0").join("layers").join("v-0");
+    let names = || {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("the layer's dir")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    let again = place.worker("worker-0");
+    let record = dir.join("layer");
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let refused = again.warm(&volume).err();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    assert!(
+        refused.is_some(),
+        "the open fails while the record cannot be read"
+    );
+    assert_eq!(names(), before, "the copy is left as it was");
+    let disk = again
+        .warm(&volume)
+        .expect("the disk is served once the record can be read");
+    model.check(&disk);
+    drop(disk);
+    let _ = again.stop();
+}

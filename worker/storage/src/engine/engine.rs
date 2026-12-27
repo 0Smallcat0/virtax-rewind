@@ -1151,8 +1151,22 @@ impl Engine {
         head: Option<&MapHeader>,
     ) -> Result<(), Unfit> {
         let dir = self.shared.layers_root.join(escaped(name.as_str()));
-        let Some(state) = fs::read(dir.join("layer"))
-            .ok()
+        // Only a record that is not there, or that was read and does not
+        // name this layer, makes the copy another's: one that cannot be read
+        // fails the open, and nothing of the copy is touched.
+        let unread = |what: &str, path: &std::path::Path, source: std::io::Error| {
+            Unfit::Unread(EngineError::Io {
+                what: format!("reading {what} {}", path.display()),
+                source,
+            })
+        };
+        let record_path = dir.join("layer");
+        let record = match fs::read(&record_path) {
+            Ok(record) => Some(record),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(unread("the record", &record_path, error)),
+        };
+        let Some(state) = record
             .and_then(|record| LayerState::decode(&record).ok())
             .filter(|state| state.layer == name.as_str() && state.segment == self.shared.segment)
         else {
@@ -1179,16 +1193,23 @@ impl Engine {
             // What the copy wrote of the layer's own log is read without a
             // checksum: only as it was made safe before the layer was told
             // whole.
-            let safe = fs::read(dir.join(super::layer::SAFE))
-                .ok()
-                .and_then(|record| Pushed::decode(&record).ok())
-                .is_some_and(|marker| marker.tag == tag(name.as_str()));
+            let safe_path = dir.join(super::layer::SAFE);
+            let safe = match fs::read(&safe_path) {
+                Ok(record) => {
+                    Pushed::decode(&record).is_ok_and(|marker| marker.tag == tag(name.as_str()))
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(unread("the record made safe", &safe_path, error)),
+            };
             if state.local_from == u64::MAX || safe {
                 return Ok(());
             }
             // A copy of this build that was never recorded safe (a power
             // loss before, or a sync that failed) is not read at all.
-            if super::layer::recorded_frozen_at(&dir, name.as_str()).is_some() {
+            if super::layer::recorded_frozen_at(&dir, name.as_str())
+                .map_err(Unfit::Unread)?
+                .is_some()
+            {
                 return Err(Unfit::Copy(format!(
                     "its copy of the layer's own log, from {}, was not recorded made safe before the layer was told whole",
                     state.local_from
@@ -1232,17 +1253,20 @@ impl Engine {
                     tracing::info!(layer = %name, local_from = state.local_from, safe_below, "this worker's copy of a whole layer, which an older build left without recording it safe, keeps what a checkpoint made safe; the rest is read from the pool");
                     Ok(())
                 }
-                Err(error) => Err(Unfit::Copy(format!(
+                // A failure to rewrite its records is no unfit copy: the
+                // open fails, and the copy is left as it is.
+                Err(error) => Err(Unfit::Unread(EngineError::Invalid(format!(
                     "its copy, which an older build left without recording it safe, could not be made to keep only what was made safe: {error}"
-                ))),
+                )))),
             };
         }
-        let last_local = fs::read_dir(&dir).ok().and_then(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
-                .max()
-        });
+        let entries = fs::read_dir(&dir)
+            .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+            .map_err(|error| unread("the parts of", &dir, error))?;
+        let last_local = entries
+            .iter()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
+            .max();
         match found
             .log
             .keys()
@@ -1262,7 +1286,11 @@ impl Engine {
     /// none when this worker has no copy.
     fn hold(&self, name: &LayerName) -> Result<Option<std::path::PathBuf>, EngineError> {
         let dir = self.shared.layers_root.join(escaped(name.as_str()));
-        if !dir.exists() {
+        let here = dir.try_exists().map_err(|source| EngineError::Io {
+            what: format!("looking for {}", dir.display()),
+            source,
+        })?;
+        if !here {
             return Ok(None);
         }
         let holding = self.shared.layers_root.join(HELD);
@@ -1366,7 +1394,11 @@ impl Engine {
             .layers_root
             .join(HELD)
             .join(escaped(name.as_str()));
-        if !held.exists() {
+        let is_held = held.try_exists().map_err(|source| EngineError::Io {
+            what: format!("looking for {}", held.display()),
+            source,
+        })?;
+        if !is_held {
             return Ok(());
         }
         tracing::error!(%volume, layer = %name, "this worker's copy of a live layer is held aside by an open that did not finish; the layer is not opened here until the storage server starts again");
@@ -1897,7 +1929,7 @@ impl Engine {
         let frozen_at = super::layer::recorded_frozen_at(
             &self.shared.layers_root.join(escaped(name.as_str())),
             name.as_str(),
-        );
+        )?;
         let layer = if self.set_aside_unless_fits(name, &found, true, None)? {
             self.recovered(name, &found, Phase::Sealed)?
         } else if mine && !found.log.is_empty() {
@@ -2460,9 +2492,9 @@ impl Engine {
         // batches are not read, and are cut away below with all past the end.
         // What the pool had of them was read from it above.
         if phase == Phase::Live {
-            let past = store.parts_with_batches_past(end, layer_tag);
+            let past = store.parts_with_batches_past(end, layer_tag)?;
             if !past.is_empty() {
-                let aside = store.set_aside_past(&past);
+                let aside = store.set_aside_past(&past)?;
                 match ended_short {
                     true => {
                         tracing::error!(layer = %name, end, parts = ?past, aside = ?aside, "the read back of this layer's log on this worker's disk stopped at a part that ends early, and parts after it begin with batches of this layer, or cannot be read: the disk goes on from where that part ends. Those parts may hold writes made after it that the pool has not (lost to the disk, as a power loss may take them), or be left from an older life of the layer; they are not read, and are kept aside under these names to be looked at, removed a week from now or when the worker's disk is short of room")
@@ -2813,7 +2845,7 @@ impl Engine {
                 matches!(&segment.usage, Use::Held { by, layer: held } if by == here && *held == any)
             });
             let written_here = matches!(
-                LayerStore::own_log_from(root, layer.as_str()),
+                LayerStore::own_log_from(root, layer.as_str())?,
                 Some(Some(_))
             );
             let anything = LayerStore::exists(root, layer.as_str())?
@@ -2857,13 +2889,13 @@ impl Engine {
             return Ok(None);
         }
         for (at, name) in chain.frozen.iter().enumerate().rev() {
-            let from = match LayerStore::own_log_from(root, name.as_str()) {
+            let from = match LayerStore::own_log_from(root, name.as_str())? {
                 None => continue,
                 Some(None) => return Ok(None),
                 Some(Some(from)) => from,
             };
             let dir = LayerStore::dir_of(root, name.as_str());
-            if super::layer::recorded_frozen_at(&dir, name.as_str()).is_some() {
+            if super::layer::recorded_frozen_at(&dir, name.as_str())?.is_some() {
                 return Ok(None);
             }
             let any = AnyLayer::Disk(name.clone());
@@ -2894,7 +2926,7 @@ impl Engine {
         let Some(live) = &chain.live else {
             return Ok(false);
         };
-        let Some(Some(from)) = LayerStore::own_log_from(&self.shared.layers_root, live.as_str())
+        let Some(Some(from)) = LayerStore::own_log_from(&self.shared.layers_root, live.as_str())?
         else {
             return Ok(false);
         };

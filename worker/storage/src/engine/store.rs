@@ -547,13 +547,18 @@ fn link_text(follows: &str, name: &str) -> String {
 
 /// The layer `name`'s `follows` file in `dir` says it follows, if it names
 /// `name` and is whole.
-fn link_in_file(dir: &Path, name: &str) -> Option<String> {
-    let record = fs::read_to_string(dir.join(FOLLOWS)).ok()?;
+/// A failure to read it but its absence (or a torn name) is said.
+fn link_in_file(dir: &Path, name: &str) -> io::Result<Option<String>> {
+    let record = match fs::read_to_string(dir.join(FOLLOWS)) {
+        Ok(record) => record,
+        Err(error) if absent(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let mut lines = record.lines();
-    match (lines.next(), lines.next()) {
+    Ok(match (lines.next(), lines.next()) {
         (Some(follows), Some(by)) if by == name && !follows.is_empty() => Some(follows.to_owned()),
         _ => None,
-    }
+    })
 }
 
 /// Before a record of `state` without its link is written over one that
@@ -563,7 +568,9 @@ fn keep_link(dir: &Path, state: &LayerState) -> Result<(), StoreError> {
     let Some(follows) = &state.follows else {
         return Ok(());
     };
-    if link_in_file(dir, &state.layer).as_deref() == Some(follows.as_str()) {
+    let kept = link_in_file(dir, &state.layer)
+        .map_err(io(format!("reading which layer {} follows", state.layer)))?;
+    if kept.as_deref() == Some(follows.as_str()) {
         return Ok(());
     }
     let path = dir.join(FOLLOWS);
@@ -582,6 +589,16 @@ fn absent(error: &io::Error) -> bool {
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidData
     )
+}
+
+/// The bytes of the file at `path`; None only when it is not there. Any
+/// other failure to read it is said, never taken as no file.
+pub fn read_unless_gone(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The link of the layer whose dir is `dir`: the layer it follows and its
@@ -647,8 +664,7 @@ pub fn forget_link(dir: &Path) -> std::io::Result<()> {
     // freeze made, over what was written since.
     remove_link(dir)?;
     let path = dir.join("layer");
-    let Some(state) = fs::read(&path)
-        .ok()
+    let Some(state) = read_unless_gone(&path)?
         .and_then(|record| LayerState::decode(&record).ok())
         .filter(|state| state.follows.is_some())
     else {
@@ -673,7 +689,7 @@ pub fn forget_link(dir: &Path) -> std::io::Result<()> {
 #[cfg(feature = "testing")]
 pub fn link_into_record(root: &Path, name: &str) -> io::Result<bool> {
     let dir = root.join(escaped(name));
-    let Some(follows) = link_in_file(&dir, name) else {
+    let Some(follows) = link_in_file(&dir, name)? else {
         return Ok(false);
     };
     let path = dir.join("layer");
@@ -733,8 +749,8 @@ impl LayerStore {
         link: Option<&str>,
     ) -> Result<Option<Arc<Self>>, StoreError> {
         let dir = root.join(escaped(name));
-        let found = fs::read(dir.join("layer"))
-            .ok()
+        let found = read_unless_gone(&dir.join("layer"))
+            .map_err(io(format!("reading the record of {}", dir.display())))?
             .and_then(|record| LayerState::decode(&record).ok())
             .filter(|state| {
                 state.layer == name && state.segment == segment && state.chunk == chunk
@@ -748,7 +764,10 @@ impl LayerStore {
             }
             (Opening::Recover, None) => return Ok(None),
         };
-        let cleared = !keep && dir.exists();
+        let cleared = !keep
+            && dir
+                .try_exists()
+                .map_err(io(format!("looking for {}", dir.display())))?;
         if cleared {
             fs::remove_dir_all(&dir).map_err(io(format!("clearing {}", dir.display())))?;
         }
@@ -767,10 +786,11 @@ impl LayerStore {
                     .map_err(io(format!("recording which layer {name} follows")))?;
                 Some(link.to_owned())
             }
-            (None, true) => found
-                .as_ref()
-                .and_then(|state| state.follows.clone())
-                .or_else(|| link_in_file(&dir, name)),
+            (None, true) => match found.as_ref().and_then(|state| state.follows.clone()) {
+                Some(follows) => Some(follows),
+                None => link_in_file(&dir, name)
+                    .map_err(io(format!("reading which layer {name} follows")))?,
+            },
             (None, false) => None,
         };
         let state = LayerState {
@@ -805,6 +825,14 @@ impl LayerStore {
         if keep {
             store.load_have()?;
             store.remove_strays();
+            // Parts found from where the copy's own log begins may have been
+            // made by a process that ended before their names were made
+            // safe: made safe with their first sync in this one.
+            let own = store.ordinal(store.local_from().min(u64::MAX - 1));
+            let found_parts = store.ordinal_files()?;
+            if let Ok(mut new) = store.new_parts.lock() {
+                new.extend(found_parts.into_iter().filter(|ordinal| *ordinal >= own));
+            }
         }
         if !keep || found.as_ref() != Some(&state) {
             store.save_state(&state, record)?;
@@ -839,10 +867,17 @@ impl LayerStore {
     /// written here as a live layer's copy is: from that address of the log
     /// on (0, or where a take-over began it). None when it keeps no copy of
     /// it, or one that only keeps chunks of a whole layer.
-    pub fn own_log_from(root: &Path, name: &str) -> Option<Option<u64>> {
-        let record = fs::read(root.join(escaped(name)).join("layer")).ok()?;
-        let state = LayerState::decode(&record).ok()?;
-        Some((state.local_from != u64::MAX).then_some(state.local_from))
+    /// A failure to read its record but its absence is said.
+    pub fn own_log_from(root: &Path, name: &str) -> Result<Option<Option<u64>>, StoreError> {
+        let path = root.join(escaped(name)).join("layer");
+        let Some(record) =
+            read_unless_gone(&path).map_err(io(format!("reading {}", path.display())))?
+        else {
+            return Ok(None);
+        };
+        Ok(LayerState::decode(&record)
+            .ok()
+            .map(|state| (state.local_from != u64::MAX).then_some(state.local_from)))
     }
 
     /// The dir of layer `name`'s copy under `root`.
@@ -961,14 +996,16 @@ impl LayerStore {
         chunks.into_iter().any(|chunk| self.has(chunk))
     }
 
-    fn ordinal_files(&self) -> Vec<u32> {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return Vec::new();
-        };
-        entries
-            .filter_map(Result::ok)
+    /// The parts of the log in the layer's dir, by their ordinals; a dir or
+    /// an entry that cannot be read is the failure it is.
+    fn ordinal_files(&self) -> Result<Vec<u32>, StoreError> {
+        let entries = fs::read_dir(&self.dir)
+            .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+            .map_err(io(format!("reading the parts in {}", self.dir.display())))?;
+        Ok(entries
+            .iter()
             .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-            .collect()
+            .collect())
     }
 
     fn chunks_of(&self, ordinal: u32) -> std::ops::Range<u64> {
@@ -1018,7 +1055,8 @@ impl LayerStore {
                 }
             }
         }
-        for ordinal in self.ordinal_files() {
+        // A dir that cannot be read removes nothing.
+        for ordinal in self.ordinal_files().unwrap_or_default() {
             if self.below_local(ordinal) && !self.has_any(self.chunks_of(ordinal)) {
                 let path = self.dir.join(ordinal.to_string());
                 if let Err(error) = fs::remove_file(&path) {
@@ -1084,7 +1122,7 @@ impl LayerStore {
         #[cfg(test)]
         tests::between_forgetting_and_setting_aside();
         let doomed: Vec<u32> = self
-            .ordinal_files()
+            .ordinal_files()?
             .into_iter()
             .filter(|ordinal| self.below_local(*ordinal))
             .collect();
@@ -1219,27 +1257,38 @@ impl LayerStore {
     /// as parts again, and removed by a start a week after (`remove_strays`),
     /// by the room keeper first of all when the worker's disk is short
     /// ([`free_set_aside`]), or with the layer's dir.
-    pub(super) fn set_aside_past(&self, past: &[u32]) -> Vec<PathBuf> {
+    /// One that cannot be set aside fails the open: it is never cut away
+    /// for that.
+    pub(super) fn set_aside_past(&self, past: &[u32]) -> Result<Vec<PathBuf>, StoreError> {
         let mut aside = Vec::new();
         for ordinal in past {
             let path = self.dir.join(ordinal.to_string());
-            let to = self.dir.join(format!("{ordinal}{PAST_THE_END}"));
-            match fs::rename(&path, &to) {
-                Ok(()) => aside.push(to),
-                Err(error) => {
-                    tracing::warn!(path = %path.display(), %error, "a part past the log's end was not set aside; it is cut away with the rest");
-                }
-            }
+            // A name of its own each time, so that a second set-aside of
+            // the same part keeps the first.
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos());
+            let to = self.dir.join(format!("{ordinal}.{nanos:x}{PAST_THE_END}"));
+            fs::rename(&path, &to).map_err(io(format!(
+                "setting {} aside past the log's end",
+                path.display()
+            )))?;
+            aside.push(to);
         }
-        aside
+        Ok(aside)
     }
 
     /// The parts of the log's own copy past the segment `end` lies in that
     /// begin with a batch of the layer tagged `tag`: what a read back that
     /// stopped at a part ending early (a power loss's) leaves unread.
-    pub(super) fn parts_with_batches_past(&self, end: u64, tag: u64) -> Vec<u32> {
+    pub(super) fn parts_with_batches_past(
+        &self,
+        end: u64,
+        tag: u64,
+    ) -> Result<Vec<u32>, StoreError> {
         let at = self.ordinal(end);
-        self.ordinal_files()
+        Ok(self
+            .ordinal_files()?
             .into_iter()
             .filter(|ordinal| *ordinal > at)
             // One that cannot be read is kept as well: nothing is cut away
@@ -1257,7 +1306,7 @@ impl LayerStore {
                     },
                 }
             })
-            .collect()
+            .collect())
     }
 
     /// Whether segment `ordinal` of the log is held: its part on this
@@ -1368,7 +1417,10 @@ impl LayerStore {
             .map_err(|_| StoreError::Stopped)?
             .contains(&ordinal);
         if new {
-            sync_dir(&self.dir).map_err(io(format!("syncing {}", self.dir.display())))?;
+            if let Err(error) = sync_dir(&self.dir) {
+                self.sync_failed.store(true, Ordering::Release);
+                return Err(io(format!("syncing {}", self.dir.display()))(error));
+            }
             self.new_parts
                 .lock()
                 .map_err(|_| StoreError::Stopped)?
@@ -1393,7 +1445,7 @@ impl LayerStore {
             .write()
             .map_err(|_| StoreError::Stopped)?
             .retain(|ordinal, _| *ordinal < at);
-        for ordinal in self.ordinal_files() {
+        for ordinal in self.ordinal_files()? {
             let path = self.dir.join(ordinal.to_string());
             if ordinal > at {
                 fs::remove_file(&path).map_err(io(format!("removing {}", path.display())))?;
@@ -1448,8 +1500,8 @@ impl LayerStore {
         safe_below: u64,
     ) -> Result<bool, StoreError> {
         let dir = root.join(escaped(name));
-        let Some(state) = fs::read(dir.join("layer"))
-            .ok()
+        let Some(state) = read_unless_gone(&dir.join("layer"))
+            .map_err(io(format!("reading the record of {}", dir.display())))?
             .and_then(|record| LayerState::decode(&record).ok())
             .filter(|state| {
                 state.layer == name && state.segment == segment && state.chunk == chunk
@@ -1465,7 +1517,8 @@ impl LayerStore {
         // them: its writer may have written on there since.
         let unsure = (state.local_from != 0).then(|| (state.local_from - 1) / segment);
         let have = dir.join("have");
-        let fetched: Vec<u64> = fs::read(&have)
+        let fetched: Vec<u64> = read_unless_gone(&have)
+            .map_err(io(format!("reading {}", have.display())))?
             .unwrap_or_default()
             .as_chunks::<HAVE_BYTES>()
             .0
@@ -1474,8 +1527,11 @@ impl LayerStore {
             .filter(|kept| Some(kept * chunk / segment) != unsure)
             .collect();
         let first = state.local_from.div_ceil(chunk);
-        let own = (first..safe_below / chunk)
-            .filter(|chunk_at| dir.join((chunk_at * chunk / segment).to_string()).exists());
+        let own = (first..safe_below / chunk).filter(|chunk_at| {
+            dir.join((chunk_at * chunk / segment).to_string())
+                .try_exists()
+                .unwrap_or(true)
+        });
         let records: Vec<u8> = fetched
             .into_iter()
             .chain(own)
@@ -3095,6 +3151,45 @@ mod tests {
             "reading a segment that has no local file fails"
         );
         assert!(!store.dir().join("1").exists(), "a read makes no file");
+    }
+
+    /// A copy whose record cannot be read is not cleared by an open from
+    /// the pool: the open fails and the copy is as it was.
+    #[test]
+    fn a_copy_whose_record_cannot_be_read_is_not_cleared() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("a temporary dir");
+        let store = opened(root.path(), "v-0", Opening::Fresh { local_from: 0 });
+        store.write_local(0, &[7; 4096]).expect("a write");
+        store.sync(0).expect("a sync");
+        let dir = store.dir().to_path_buf();
+        drop(store);
+        let record = dir.join("layer");
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o000)).expect("a mode");
+        if fs::read(&record).is_ok() {
+            return;
+        }
+        let opening = LayerStore::open(
+            root.path(),
+            "v-0",
+            RECORDED_SEGMENT,
+            RECORDED_CHUNK,
+            Opening::Pooled {
+                end: RECORDED_SEGMENT,
+            },
+            chunk_writer(Arc::default()).chunks,
+        );
+        assert!(
+            opening.is_err(),
+            "the open fails while the record cannot be read"
+        );
+        assert!(dir.join("0").exists(), "the copy's part is kept");
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).expect("a mode");
+        assert_eq!(
+            opened(root.path(), "v-0", Opening::Recover).local_from(),
+            0,
+            "and opens again as it was"
+        );
     }
 }
 

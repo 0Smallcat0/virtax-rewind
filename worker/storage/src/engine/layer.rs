@@ -3379,7 +3379,15 @@ pub fn newest_checkpoint(
     let mut found = Vec::new();
     if let Some(dir) = dir {
         for slot in 0..2u8 {
-            let Ok(stream) = fs::read(local_slot(dir, slot)) else {
+            // A slot that cannot be read is said: an older checkpoint would
+            // have the log read back from parts given back since.
+            let path = local_slot(dir, slot);
+            let Some(stream) =
+                super::store::read_unless_gone(&path).map_err(|source| EngineError::Io {
+                    what: format!("reading checkpoint {}", path.display()),
+                    source,
+                })?
+            else {
                 continue;
             };
             found.extend(decoded(layer_tag, slot, |from, into| {
@@ -5567,12 +5575,17 @@ pub fn not_frozen(layer: &Layer, refused: u64) {
 
 /// Where frozen layer `name`'s freeze recorded it ends, in its `dir`, if it
 /// did.
-pub fn recorded_frozen_at(dir: &Path, name: &str) -> Option<u64> {
-    fs::read(dir.join(FROZEN))
-        .ok()
+/// A failure to read the record but its absence is said.
+pub fn recorded_frozen_at(dir: &Path, name: &str) -> Result<Option<u64>, EngineError> {
+    let path = dir.join(FROZEN);
+    let record = super::store::read_unless_gone(&path).map_err(|source| EngineError::Io {
+        what: format!("reading {}", path.display()),
+        source,
+    })?;
+    Ok(record
         .and_then(|record| Pushed::decode(&record).ok())
         .filter(|marker| marker.tag == tag(name))
-        .map(|marker| marker.through)
+        .map(|marker| marker.through))
 }
 
 fn record_safely(layer: &Layer, file: &str, end: u64) -> Result<(), EngineError> {
@@ -5813,5 +5826,22 @@ mod tests {
                 .expect("a read")
                 .is_none()
         );
+    }
+
+    /// A checkpoint kept on this worker's disk that cannot be read fails the
+    /// look for the newest, never taken as none.
+    #[test]
+    fn a_checkpoint_here_that_cannot_be_read_is_never_taken_as_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a temporary dir");
+        let slot = local_slot(dir.path(), 0);
+        fs::write(&slot, [0u8; 4096]).expect("a write");
+        fs::set_permissions(&slot, fs::Permissions::from_mode(0o000)).expect("a mode");
+        if fs::read(&slot).is_ok() {
+            return;
+        }
+        assert!(newest_checkpoint(Some(dir.path()), &BTreeMap::new(), 4 << 20, 1).is_err());
+        fs::set_permissions(&slot, fs::Permissions::from_mode(0o644)).expect("a mode");
+        assert!(newest_checkpoint(Some(dir.path()), &BTreeMap::new(), 4 << 20, 1).is_ok());
     }
 }
