@@ -3580,6 +3580,8 @@ fn settle_unplaced(state: &mut State) {
         .into_iter()
         .map(|machine| machine.id.clone())
         .collect();
+    let mut reckoned: std::collections::BTreeMap<(String, u32, u64), Option<String>> =
+        std::collections::BTreeMap::new();
     for machine in unsettled.iter().filter_map(|id| made.get(id)) {
         let id = machine.id.as_str();
         let stuck = machine.on.is_none()
@@ -3587,6 +3589,7 @@ fn settle_unplaced(state: &mut State) {
             || !matches!(machine.wanted(), Phase::Running | Phase::Paused);
         if machine.moving.is_some() && stuck {
             let _ = change_machine(state, id, |machine| machine.moving = None);
+            reckoned.clear();
         }
         if machine.on.is_some() || !matches!(machine.wanted(), Phase::Running | Phase::Paused) {
             continue;
@@ -3612,14 +3615,35 @@ fn settle_unplaced(state: &mut State) {
             Ok(placing) => {
                 if matches!(placing, place::Placing::On(_)) {
                     state.delete::<AskedOn>(&String::from(id));
+                    // What a worker is given changed: what each is short
+                    // of is reckoned again.
+                    reckoned.clear();
                 }
                 change_machine(state, id, |machine| placed(machine, placing))
             }
             Err(_) => {
-                let room = if named.is_empty() {
-                    String::from("no worker has room for it")
-                } else {
-                    format!("{named} has no room for it")
+                // From the thirteenth rules the machine's waiting says which
+                // workers are short and of what, from a refusal's reckoning,
+                // once for each size and worker named in this pass.
+                let short = match crate::rules::thirteenth(state) {
+                    true => reckoned
+                        .entry((named.clone(), need.cpus, need.memory))
+                        .or_insert_with(|| {
+                            place::short_of_whom(
+                                state,
+                                (!named.is_empty()).then_some(named.as_str()),
+                                None,
+                                need.cpus,
+                                need.memory,
+                            )
+                        })
+                        .clone(),
+                    false => None,
+                };
+                let room = match short {
+                    Some(short) => short,
+                    None if named.is_empty() => String::from("no worker has room for it"),
+                    None => format!("{named} has no room for it"),
                 };
                 let fabric = place::only_the_fabric_why(state, &named, need);
                 let why = match fabric {
@@ -3802,6 +3826,8 @@ mod machine_indexes_tests;
 #[cfg(test)]
 mod machines_tests;
 #[cfg(test)]
+mod no_room_tests;
+#[cfg(test)]
 mod settled_tests;
 
 #[cfg(test)]
@@ -3929,8 +3955,17 @@ fn move_machine(state: &mut State, change: proto::MoveMachine) -> Applied {
             let why: Option<model::NoRoom> = (refusal.detail_type == "virtax.machine.NoRoom")
                 .then(|| refusal.decode().ok())
                 .flatten();
+            // From the thirteenth rules a plain NoRoom says too why the
+            // machine stays: what each worker it could go to is short of.
+            let short = || {
+                crate::rules::thirteenth(state)
+                    .then(|| {
+                        place::short_of_whom(state, None, from.as_deref(), need.cpus, need.memory)
+                    })
+                    .flatten()
+            };
             let stays = why
-                .and_then(|why| why.why)
+                .and_then(|why| why.why.or_else(short))
                 .map(|why| format!("{DRAIN_STAYS}{why}"));
             return match stays {
                 Some(stays) => change_machine(state, &change.machine, |machine| {
@@ -6249,7 +6284,7 @@ mod order_tests;
 mod overlap_tests;
 mod place;
 /// What a worker is short of for a machine, as placement judges it: for the words a caller is told.
-pub use place::{Short, short_of};
+pub use place::{SHORTS_NAMED, Short, short_of, short_of_whom, why_short};
 
 pub mod fabric;
 

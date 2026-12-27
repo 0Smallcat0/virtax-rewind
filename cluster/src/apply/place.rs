@@ -257,6 +257,217 @@ pub fn short_of(
     })
 }
 
+/// How many workers the record's words ([`short_of_whom`]) name, before they
+/// say how many more there are: the words stay short however many workers a
+/// cluster has.
+pub const SHORTS_NAMED: usize = 3;
+
+/// What each worker a machine of `cpus` processors adding `more` bytes could
+/// have gone to is short of (the one `named`, or every worker taking
+/// machines but `not`), by [`short_of`], by name: the one reckoning a
+/// refusal's words and the record's are both made from. None when there is
+/// no such worker, or one of them is short of nothing weighed here
+/// (something else keeps the machine off).
+fn shorts<'a>(
+    state: &'a State,
+    named: Option<&str>,
+    not: Option<&str>,
+    cpus: u32,
+    more: u64,
+) -> Option<Vec<(&'a str, Short)>> {
+    let members = state.table::<Members>();
+    let mut workers: Vec<(&str, &proto::Member)> = match named {
+        Some(named) => members
+            .in_order()
+            .filter_map(|member| Some((member_name(member)?, member)))
+            .filter(|(name, _)| *name == named)
+            .collect(),
+        None => members
+            .on::<MemberTakingMachines>(&true)
+            .filter_map(|member| Some((member_name(member)?, member)))
+            .filter(|(name, _)| Some(*name) != not)
+            .collect(),
+    };
+    workers.sort_by_key(|(name, _)| *name);
+    workers.dedup_by(|(one, _), (other, _)| one == other);
+    if workers.is_empty() {
+        return None;
+    }
+    workers
+        .into_iter()
+        .map(|(name, member)| Some((name, short_of(state, name, member, cpus, more)?)))
+        .collect()
+}
+
+/// Why a machine has no room, as a refusal says it: what each worker it
+/// could have gone to is short of, with its figures, reckoned when it is
+/// asked. Every worker is named; these words are no agreed state.
+pub fn why_short(
+    state: &State,
+    named: Option<&str>,
+    not: Option<&str>,
+    cpus: u32,
+    more: u64,
+) -> Option<String> {
+    let shorts = shorts(state, named, not, cpus, more)?;
+    let kind = |short: &Short| match short {
+        Short::Processors { .. } => "processors",
+        Short::Memory { .. } => "free memory",
+        Short::MayGive { .. } => "memory it may still give",
+    };
+    let mut kinds: Vec<&str> = shorts.iter().map(|(_, short)| kind(short)).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let clauses: Vec<String> = shorts
+        .iter()
+        .map(|(name, short)| clause(name, short))
+        .collect();
+    let who = match named {
+        Some(named) => named.to_owned(),
+        None => String::from("every worker"),
+    };
+    Some(format!(
+        "{who} lacks {}: {}",
+        kinds.join(" or "),
+        clauses.join("; ")
+    ))
+}
+
+/// What a worker is short of, by kind alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Lacks {
+    Processors,
+    FreeMemory,
+    MayGive,
+}
+
+impl Lacks {
+    fn of(short: &Short) -> Self {
+        match short {
+            Short::Processors { .. } => Self::Processors,
+            Short::Memory { .. } => Self::FreeMemory,
+            Short::MayGive { .. } => Self::MayGive,
+        }
+    }
+
+    fn words(self, many: bool) -> &'static str {
+        match (self, many) {
+            (Self::Processors, false) => "lacks processors",
+            (Self::Processors, true) => "lack processors",
+            (Self::FreeMemory, false) => "lacks free memory",
+            (Self::FreeMemory, true) => "lack free memory",
+            (Self::MayGive, false) => "lacks memory it may still give",
+            (Self::MayGive, true) => "lack memory they may still give",
+        }
+    }
+}
+
+/// Why a machine has no room, as the record says it from the thirteenth
+/// rules: which workers are short and of what, from the reckoning a refusal
+/// is made from, and no figure that moves as machines run, so that the
+/// words change only when what a worker is short of does. The first
+/// [`SHORTS_NAMED`] workers by name, each kind once with the workers short of
+/// it, and how many more:
+/// "no worker has room for it: w1 and w2 lack memory they may still give,
+/// w3 lacks free memory, and 4 more"; of a worker named,
+/// "w2 has no room for it: it lacks free memory".
+pub fn short_of_whom(
+    state: &State,
+    named: Option<&str>,
+    not: Option<&str>,
+    cpus: u32,
+    more: u64,
+) -> Option<String> {
+    let shorts = shorts(state, named, not, cpus, more)?;
+    if let Some(named) = named {
+        let lacks: Vec<&str> = {
+            let mut kinds: Vec<Lacks> = shorts.iter().map(|(_, short)| Lacks::of(short)).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            kinds.into_iter().map(|kind| kind.words(false)).collect()
+        };
+        return Some(format!(
+            "{named} has no room for it: it {}",
+            lacks.join(" and ")
+        ));
+    }
+    let mut groups: Vec<(Lacks, Vec<&str>)> = Vec::new();
+    for (name, short) in shorts.iter().take(SHORTS_NAMED) {
+        let kind = Lacks::of(short);
+        match groups.iter_mut().find(|(seen, _)| *seen == kind) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((kind, vec![name])),
+        }
+    }
+    let mut said: Vec<String> = groups
+        .iter()
+        .map(|(kind, names)| format!("{} {}", listed(names), kind.words(names.len() > 1)))
+        .collect();
+    if let Some(more) = shorts
+        .len()
+        .checked_sub(SHORTS_NAMED)
+        .filter(|more| *more > 0)
+    {
+        said.push(format!("and {more} more"));
+    }
+    Some(format!("no worker has room for it: {}", said.join(", ")))
+}
+
+/// Names as a list: "a", "a and b", "a, b and c".
+fn listed(names: &[&str]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// One worker's short, with its figures.
+fn clause(name: &str, short: &Short) -> String {
+    match *short {
+        Short::Processors { has, needs } => {
+            format!("{name} has {has} processors and the machine needs {needs}")
+        }
+        Short::Memory { free, total, needs } => format!(
+            "{name} has {} free of {} and the machine needs {}",
+            gib(free),
+            gib(total),
+            gib(needs)
+        ),
+        Short::MayGive {
+            given,
+            total,
+            times,
+            needs,
+        } => {
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "bytes of memory are far below 2^53, and the most is never negative"
+            )]
+            let most = (total as f64 * times) as u64;
+            format!(
+                "{name} has given {} of the {} it may give ({} times {times}) and the machine needs {}",
+                gib(given),
+                gib(most),
+                gib(total),
+                gib(needs)
+            )
+        }
+    }
+}
+
+/// Bytes as GiB with one decimal.
+fn gib(bytes: u64) -> String {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "bytes of memory are far below 2^53"
+    )]
+    let gib = bytes as f64 / f64::from(1u32 << 30);
+    format!("{gib:.1} GiB")
+}
+
 fn room(state: &State, member: &proto::Member, need: Need) -> Option<Room> {
     let name = member_name(member)?;
     if !takes_machines(member) || !takes(state, name, member, need.cpus, need.memory) {
