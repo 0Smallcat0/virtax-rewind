@@ -57,11 +57,6 @@ struct State {
     mounted: Vec<Mount>,
     /// What init knows of each disk it mounted, by the path it is at.
     marks: BTreeMap<String, disks::Mark>,
-    /// The mount init made of each disk it mounted, by the path it is at, by
-    /// which the disk is made read-only at a stop however its way stands
-    /// (none for a disk mounted by an init before this one, whose library
-    /// was replaced since). Held apart while a begin changes the disks.
-    held: BTreeMap<String, OwnedFd>,
     stopping: bool,
     runs: u32,
     command: Option<Running>,
@@ -80,9 +75,6 @@ struct Changed {
     mounted: Vec<Mount>,
     marked: Vec<(String, disks::Mark)>,
     unmounted: Vec<Mount>,
-    /// The mounts init made, by path ([`State::held`]): one is closed before
-    /// its disk is let go, since it holds the mount.
-    held: BTreeMap<String, OwnedFd>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -147,7 +139,6 @@ impl Changed {
     /// Lets go of a disk whose mount is the one its path reaches: with its
     /// mark, only that mount.
     fn unmount(&mut self, mount: Mount, mark: Option<&disks::Mark>) -> Result<(), Unmade> {
-        self.held.remove(&mount.at);
         match disks::unmount(Path::new(&mount.at), mark.map(|mark| mark.id)) {
             Ok(how) => {
                 tracing::info!(block = %mount.block, at = %mount.at, ?how, "a disk is let go");
@@ -242,7 +233,6 @@ impl Changed {
                     // as init mounted it) leaves its file system shut down
                     // at its path: it is detached, with nothing synced, and
                     // mounted again when the disk is back.
-                    self.held.remove(&mount.at);
                     disks::detach(at, Some(mark.id))?;
                     let back = devices.number(&mount.block).is_some();
                     tracing::warn!(block = %mount.block, at = %mount.at, back, "a disk left the machine while mounted: it is let go");
@@ -277,8 +267,7 @@ impl Changed {
         // Parents first.
         wanted.sort_by_key(depth);
         for mount in wanted {
-            let (mark, mounted) = disks::mount_at(&devices, &mount.block, Path::new(&mount.at))?;
-            self.held.insert(mount.at.clone(), mounted);
+            let mark = disks::mount_at(&devices, &mount.block, Path::new(&mount.at))?;
             self.marked.push((mount.at.clone(), mark));
             self.mounted.push(mount);
         }
@@ -1048,9 +1037,6 @@ impl Machine {
                     })
                     .collect(),
                 mounted: handoff.mounted,
-                // A descriptor does not live through the replace: these
-                // disks are let go at a stop by their way alone.
-                held: BTreeMap::new(),
                 stopping: handoff.stopping,
                 runs: handoff.runs,
                 command: None,
@@ -1374,9 +1360,8 @@ impl Machine {
         request: BeginRequest,
         newer: Newer,
     ) -> Result<BeginAnswer, Status> {
-        let (dropped, mounted, marks, stopping, known, before, earlier, held) = {
-            let mut state = self.state();
-            let held = std::mem::take(&mut state.held);
+        let (dropped, mounted, marks, stopping, known, before, earlier) = {
+            let state = self.state();
             (
                 state.dropped,
                 state.mounted.clone(),
@@ -1391,11 +1376,9 @@ impl Machine {
                     .as_ref()
                     .map(|begun| begun.files.clone())
                     .unwrap_or_default(),
-                held,
             )
         };
         if stopping {
-            self.state().held = held;
             return Err(Status::unavailable("the machine is stopping"));
         }
         StopSignal::of(&request).map_err(|error| Status::invalid_argument(error.to_string()))?;
@@ -1425,7 +1408,6 @@ impl Machine {
                 mounted: Vec::new(),
                 marked: Vec::new(),
                 unmounted: Vec::new(),
-                held,
             };
             let mounts = Mounts {
                 kept,
@@ -1461,7 +1443,6 @@ impl Machine {
                 .retain(|at, _| !changed.unmounted.iter().any(|mount| mount.at == *at));
             state.mounted.extend(changed.mounted);
             state.marks.extend(changed.marked);
-            state.held = changed.held;
             done.map_err(|unmade| match unmade {
                 Unmade::Busy { block, at } => virtax_guest_program::failure(
                     tonic::Code::FailedPrecondition,
@@ -1742,27 +1723,20 @@ impl Machine {
             );
             self.log.write(Stream::Errors, said.as_bytes());
         }
-        let (mounted, marks, held) = {
+        let (mounted, marks) = {
             let mut state = self.state();
             state.stopping = true;
-            (
-                state.mounted.clone(),
-                state.marks.clone(),
-                std::mem::take(&mut state.held),
-            )
+            (state.mounted.clone(), state.marks.clone())
         };
         let dropped = self.state().dropped;
         let released = tokio::task::spawn_blocking(move || {
             nix::unistd::sync();
             for mount in mounted.iter().rev() {
                 let mark = marks.get(&mount.at).map(|mark| mark.id);
-                let Err(error) = disks::let_go(Path::new(&mount.at), mark) else {
-                    continue;
-                };
-                match held.get(&mount.at).map(disks::let_go_by) {
-                    Some(Ok(())) => tracing::warn!(at = %mount.at, %error, "a disk cannot be let go by its way: it is made read-only by the mount init made"),
-                    Some(Err(by)) => tracing::warn!(at = %mount.at, %error, %by, "cannot let go of a disk, by its way or by its mount"),
-                    None => tracing::warn!(at = %mount.at, %error, "cannot let go of a disk"),
+                if let Err(error) = disks::let_go(Path::new(&mount.at), mark) {
+                    // What was written before the stop is written out by the
+                    // sync above; the disk is not made read-only.
+                    tracing::warn!(at = %mount.at, %error, "a disk cannot be let go by its way: it stays writable until the machine ends");
                 }
             }
             if dropped && let Err(error) = disks::let_go(Path::new("/"), None) {

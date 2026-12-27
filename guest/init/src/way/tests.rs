@@ -21,7 +21,15 @@ fn is_root() -> bool {
 /// mode: a directory on it is never one that only root can change.
 #[test]
 fn a_directory_on_a_file_system_a_process_serves_is_not_trusted() {
-    assert!(!super::of_the_kernel(libc::FUSE_SUPER_MAGIC));
+    for served in [
+        libc::FUSE_SUPER_MAGIC,
+        libc::NFS_SUPER_MAGIC,
+        libc::SMB_SUPER_MAGIC,
+        0xFE53_4D42,
+        0xFF53_4D42,
+    ] {
+        assert!(!super::of_the_kernel(served), "{served:#x}");
+    }
     assert!(super::of_the_kernel(libc::TMPFS_MAGIC));
     assert!(super::of_the_kernel(libc::EXT4_SUPER_MAGIC));
     let here = tempfile::tempdir().expect("a directory");

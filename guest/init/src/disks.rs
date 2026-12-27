@@ -504,11 +504,10 @@ pub fn drop_into_image(devices: &Devices) -> io::Result<()> {
     Ok(())
 }
 
-/// Mounts the disk named `block` at `at`, answering its mark and the
-/// descriptor of the mount made, by which it can be made read-only later
-/// whatever becomes of its way ([`let_go_by`]); the descriptor holds the
-/// mount, so it is closed before the disk is unmounted.
-pub fn mount_at(devices: &Devices, block: &str, at: &Path) -> io::Result<(Mark, OwnedFd)> {
+/// Mounts the disk named `block` at `at`, answering its mark. No
+/// descriptor of the mount is kept: any one holds it, and root inside the
+/// machine could then not unmount it.
+pub fn mount_at(devices: &Devices, block: &str, at: &Path) -> io::Result<Mark> {
     let (mounted, disk) = devices.mount(block)?;
     let number = {
         let name = CString::new(disk.device.as_str())
@@ -517,9 +516,15 @@ pub fn mount_at(devices: &Devices, block: &str, at: &Path) -> io::Result<(Mark, 
             .metadata()?
             .rdev()
     };
-    let id = attach_in(&machine_root()?, mounted.as_fd(), at)?;
+    let id = mounted_in(&machine_root()?, mounted, at)?;
     devices.grow(&disk, at);
-    Ok((Mark { id, disk: number }, mounted))
+    Ok(Mark { id, disk: number })
+}
+
+/// Attaches the detached mount `mounted` at `at` ([`attach_in`]) and closes
+/// its descriptor, so that nothing of init holds the mount.
+fn mounted_in(root: &OwnedFd, mounted: OwnedFd, at: &Path) -> io::Result<u64> {
+    attach_in(root, mounted.as_fd(), at)
 }
 
 /// Attaches `mounted` at `at`, from `root`, by the way [`spot`] trusts, and
@@ -582,16 +587,6 @@ fn synced(mounted: BorrowedFd<'_>) -> io::Result<()> {
 /// that descriptor: no path is looked up.
 fn read_only(mounted: BorrowedFd<'_>) -> io::Result<()> {
     mount::Context::pick(mounted)?.flag("ro")?.reconfigure()
-}
-
-/// Writes out and makes read-only the disk whose mount `mounted` is (the
-/// descriptor [`mount_at`] answered), however its way stands.
-pub fn let_go_by(mounted: &OwnedFd) -> io::Result<()> {
-    // The mount's own descriptor is a path's: its root, opened through it,
-    // is what syncfs takes.
-    let root = mount::open_at(mounted.as_fd(), c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
-    synced(root.as_fd())?;
-    read_only(root.as_fd())
 }
 
 /// What became of the mount `mark` names once its path's name was let go:
@@ -1008,28 +1003,6 @@ mod way {
         assert!(said.contains("cannot be trusted"), "{said}");
         assert!(there(other).unwrap());
 
-        // At a stop, a disk whose way cannot be trusted is made read-only
-        // by the mount init made.
-        let held = disk();
-        let kept = attach_in(&root, held.as_fd(), Path::new("/x/y2/disk")).unwrap();
-        std::fs::rename(x.join("y2"), x.join("z2")).unwrap();
-        std::os::unix::fs::symlink("/elsewhere", x.join("y2")).unwrap();
-        let_go_in(&root, Path::new("/x/y2/disk"), Some(kept))
-            .expect_err("its way cannot be trusted");
-        let_go_by(&held).expect("let go by its own mount");
-        assert_eq!(
-            std::fs::write(x.join("z2/disk/after"), b"x")
-                .expect_err("read-only")
-                .raw_os_error(),
-            Some(libc::EROFS)
-        );
-        assert_eq!(
-            std::fs::write(place.path().join("elsewhere/disk/after"), b"x")
-                .map_err(|error| error.raw_os_error()),
-            Ok(()),
-            "what the link points to is left as it was"
-        );
-
         assert!(matches!(
             unmount_in(&root, Path::new("/x/z/disk"), Some(made)),
             Ok(Unmounted::Gone)
@@ -1041,6 +1014,15 @@ mod way {
             .to_string();
         assert!(said.contains("still mounted"), "{said}");
         went(Path::new("/x/z/disk"), Some(made)).expect("a mount gone is gone");
+    }
+
+    #[test]
+    #[ignore = "run inside a mount namespace of its own by disks_are_mounted_and_let_go_by_their_trusted_way_in_a_namespace_of_their_own"]
+    fn inside_a_disk_init_mounted_can_be_unmounted_by_root_inside_the_machine() {
+        let (place, root) = machine();
+        mounted_in(&root, disk(), Path::new("/data")).unwrap();
+        nix::mount::umount2(&place.path().join("data"), nix::mount::MntFlags::empty())
+            .expect("nothing of init holds the mount");
     }
 
     #[test]
@@ -1060,7 +1042,7 @@ mod way {
         .expect("the child's output is read");
         let _ = child.wait();
         assert!(
-            said.contains("test result: ok. 2 passed") && !said.contains("FAILED"),
+            said.contains("test result: ok. 3 passed") && !said.contains("FAILED"),
             "{said}"
         );
     }

@@ -18,8 +18,9 @@ const MADE: u32 = 0o755;
 
 /// Whether only root can change what is in the directory: it is root's,
 /// neither its group nor anyone else may write to it, and the kernel itself
-/// says so, not a file system that a user serves (FUSE, fuseblk among it),
-/// whose owner and mode are whatever that user answers.
+/// says so, not a file system whose owner and mode are whatever a server
+/// answers: FUSE (fuseblk among it), which a user can serve, and NFS and
+/// SMB, which root mounts from a server that a user may run.
 fn only_root_changes(directory: &OwnedFd) -> io::Result<bool> {
     let seen = fstat(directory)?;
     Ok(seen.st_uid == 0 && seen.st_mode & 0o022 == 0 && kept_by_the_kernel(directory)?)
@@ -38,9 +39,17 @@ fn kept_by_the_kernel(directory: &OwnedFd) -> io::Result<bool> {
 }
 
 /// Whether a file system of the type `kind` (statfs's f_type) is kept by the
-/// kernel: every type but FUSE's, which a process serves.
+/// kernel: every type but those a server answers for (FUSE, NFS, SMB and
+/// CIFS).
 pub(crate) fn of_the_kernel(kind: i64) -> bool {
-    kind != libc::FUSE_SUPER_MAGIC
+    const SERVED: [i64; 5] = [
+        libc::FUSE_SUPER_MAGIC,
+        libc::NFS_SUPER_MAGIC,
+        libc::SMB_SUPER_MAGIC,
+        0xFE53_4D42, // SMB2_MAGIC_NUMBER
+        0xFF53_4D42, // CIFS_MAGIC_NUMBER
+    ];
+    !SERVED.contains(&kind)
 }
 
 fn parts(path: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
