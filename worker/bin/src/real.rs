@@ -2127,6 +2127,23 @@ impl Cluster for Real {
         self.report_and_wait(self.said(reported)).await
     }
 
+    async fn seen_agreed(&self) -> bool {
+        // What the storage keeps, said as changed with nothing it no longer
+        // keeps: the cluster lets nothing go of it. Never `said`, which would
+        // name every layer held here as no longer kept.
+        let nothing = cluster::Reported {
+            reported: Some(cluster::reported::Reported::Local(
+                cluster::reported::Local {
+                    changed: true,
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        };
+        let (_, outcome) = self.report_and_wait_answered(nothing).await;
+        outcome.is_some()
+    }
+
     fn pinned_here(&self) -> std::collections::BTreeSet<AnyLayer> {
         let (_, agreed) = self.cluster.repository().agreed();
         let Some(member) = agreed
