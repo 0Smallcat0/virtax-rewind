@@ -368,10 +368,12 @@ fn replies(
                 },
                 port: u16::try_from(to.port).ok()?,
                 ingress,
-                public: SocketAddrV4::new(
-                    public.address.parse().ok()?,
-                    u16::try_from(public.port).ok()?,
-                ),
+                public: public
+                    .address
+                    .parse()
+                    .ok()
+                    .zip(u16::try_from(public.port).ok())
+                    .map(|(address, port)| SocketAddrV4::new(address, port)),
             })
         })
         .collect()
@@ -1007,7 +1009,7 @@ mod tests {
                 protocol: Transport::Tcp,
                 port: 8443,
                 ingress: Ipv4Addr::new(10, 1, 0, 9),
-                public: SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 443),
+                public: Some(SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 443)),
             }]
         );
     }

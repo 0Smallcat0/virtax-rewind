@@ -145,7 +145,8 @@ struct Reply {
     protocol: Carried,
     port: u16,
     ingress: Ipv4Addr,
-    public: std::net::SocketAddrV4,
+    #[serde(default)]
+    public: Option<std::net::SocketAddrV4>,
 }
 
 fn settings(host: &Host) -> anyhow::Result<Settings> {

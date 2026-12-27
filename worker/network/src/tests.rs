@@ -692,7 +692,10 @@ fn routes(first: &TapName) -> Routes {
             protocol: Transport::Tcp,
             port: 8080,
             ingress: INGRESS,
-            public: std::net::SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 10), 443),
+            public: Some(std::net::SocketAddrV4::new(
+                Ipv4Addr::new(203, 0, 113, 10),
+                443,
+            )),
         }],
         public: vec![],
         connected: Vec::new(),
@@ -2318,6 +2321,9 @@ fn a_public_flow_carried_keeps_its_answers_leaving_from_the_worker_when_they_are
         };
         let ours = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 10), 443);
         let theirs = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 10), 443);
+        for under in [ours, theirs] {
+            in_the_view(&mut network, (machine, 80), under, Transport::Tcp);
+        }
         let given = Connections {
             public: vec![
                 public(40000, Some(ours)),
@@ -2365,6 +2371,32 @@ fn a_public_flow_carried_keeps_its_answers_leaving_from_the_worker_when_they_are
     });
 }
 
+/// Has the worker's view of the ports, where its programs read it, have
+/// the public port `under` point at `machine`, as an apply that follows
+/// the cluster writes it.
+pub(super) fn in_the_view(
+    network: &mut Network,
+    machine: (Ipv4Addr, u16),
+    under: std::net::SocketAddrV4,
+    transport: Transport,
+) {
+    table::<maps::Pointed, u8>(&mut network.ebpf, names::POINTED)
+        .expect("the worker's view of the ports")
+        .insert(
+            &maps::Pointed {
+                machine: machine.0.octets(),
+                public: under.ip().octets(),
+                machine_port: machine.1.to_be_bytes(),
+                public_port: under.port().to_be_bytes(),
+                protocol: crate::entries::protocol(transport),
+                _pad: [0; 3],
+            },
+            &1,
+            0,
+        )
+        .expect("a port in the view");
+}
+
 /// The answers kept under a public port go once the port no longer points
 /// at their machine's port: the port moved to another machine here, or
 /// taken away. Those of a machine it points at stay, and so do none of
@@ -2406,7 +2438,7 @@ fn a_public_port_no_longer_a_machines_keeps_none_of_its_answers() {
             protocol: Transport::Tcp,
             port: 8080,
             ingress: INGRESS,
-            public: port,
+            public: Some(port),
         };
         let flow = |machine: Ipv4Addr, caller_port: u16, protocol: u8| maps::FlowKey {
             machine: machine.octets(),
@@ -2479,10 +2511,45 @@ fn a_public_port_no_longer_a_machines_keeps_none_of_its_answers() {
             [(b.octets(), 40003, tcp)],
             "the machine the port now points at keeps its answers"
         );
+        let carried = |machine: Ipv4Addr, other_port: u16| crate::Connections {
+            public: vec![crate::PublicFlow {
+                flow: crate::Flow {
+                    machine,
+                    machine_port: 8080,
+                    other: Ipv4Addr::new(198, 51, 100, 7),
+                    other_port,
+                    transport: Transport::Tcp,
+                },
+                ingress: INGRESS,
+                answers: Some(port),
+            }],
+            outside: Vec::new(),
+        };
+        network
+            .carry(&carried(a, 40009), Duration::from_secs(3600))
+            .expect("carried");
+        network
+            .carry(&carried(b, 40010), Duration::from_secs(3600))
+            .expect("carried");
+        assert_eq!(
+            kept(&mut network),
+            [(b.octets(), 40003, tcp), (b.octets(), 40010, tcp)],
+            "a carry that brings the first machine's answers under the port gives it none"
+        );
 
         given.replies = Vec::new();
         let _ = network.apply(&given);
         assert_eq!(kept(&mut network), [], "a port taken away keeps none");
+        network
+            .carry(&carried(b, 40011), Duration::from_secs(3600))
+            .expect("carried");
+        let _ = network.apply(&given);
+        let _ = network.apply(&given);
+        assert_eq!(
+            kept(&mut network),
+            [],
+            "nor does a carry under a port taken away, at any apply after"
+        );
     });
 }
 
@@ -2515,6 +2582,9 @@ fn opening_with_fewer_ranges_forgets_the_answers_under_the_addresses_taken_out()
         let stays = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 10), 443);
         let goes = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 10), 443);
         let mut network = Network::open(settings.clone()).expect("the network opens");
+        for under in [stays, goes] {
+            in_the_view(&mut network, (machine, 80), under, Transport::Udp);
+        }
         network
             .carry(
                 &Connections {
