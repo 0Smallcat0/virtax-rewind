@@ -20,6 +20,34 @@ fn stream_head(place: &Place, layer: &AnyLayer, kind: SegmentKind) -> u64 {
         .expect("the stream's first segment")
 }
 
+/// Writes `bytes` at `from` of `layer`'s stream of `kind`, segment by
+/// segment as the stream lies in the pool's file.
+fn stream_written(place: &Place, layer: &AnyLayer, kind: SegmentKind, from: u64, bytes: &[u8]) {
+    let room = place.segment - BLOCK as u64;
+    let mut at_of = std::collections::BTreeMap::new();
+    for (_, at) in place.record.places_of(layer) {
+        let mut block = vec![0; BLOCK];
+        place.pool_read(at, &mut block);
+        if let Ok(header) = SegmentHeader::decode(&block)
+            && header.kind == kind
+        {
+            at_of.insert(header.ordinal, at);
+        }
+    }
+    let mut done = 0;
+    while done < bytes.len() {
+        let at = from + done as u64;
+        let ordinal = u32::try_from(at / room).expect("an ordinal");
+        let step =
+            usize::try_from((room - at % room).min((bytes.len() - done) as u64)).expect("a length");
+        place.pool_write(
+            at_of[&ordinal] + BLOCK as u64 + at % room,
+            &bytes[done..done + step],
+        );
+        done += step;
+    }
+}
+
 /// Writes the stream's header at `at` over, as `claim` has it, sealed again
 /// as a storage server seals it.
 fn claimed(place: &Place, at: u64, claim: impl FnOnce(&mut [u8])) {
@@ -62,9 +90,11 @@ fn a_frozen_layers_map_is_read_only_as_far_as_its_places_hold() {
     });
     let again = place.worker("worker-1");
     place.record.put("c", SIZE, &["v-0"], Some("c-0"), None);
+    let refused = again.warm(&VolumeName::from("c"));
     assert!(
-        again.warm(&VolumeName::from("c")).is_err(),
-        "a disk over a map that claims more than its places hold is not opened"
+        matches!(refused, Err(EngineError::NotWhole(_))),
+        "a disk over a map that claims more than its places hold waits, said not whole: {:?}",
+        refused.err()
     );
     place.record.put("n", SIZE, &[], Some("n-0"), None);
     let other = again
@@ -129,4 +159,49 @@ fn a_memory_index_is_read_only_within_what_an_index_holds() {
         "nothing is brought of it"
     );
     brought_whole(&other, &whole, &memory);
+}
+
+/// A memory index, sealed and whole, whose one run claims 2^40 bytes of
+/// data (4 MiB of piece checksums) over places that hold the index and
+/// little more: the layer is not whole in the pool, and its claimed data is
+/// held against those places before anything is made for it.
+#[test]
+fn a_memory_index_s_data_is_held_against_the_places_it_has() {
+    let place = Place::small();
+    let engine = place.worker("worker-0");
+    let claiming = MemoryLayerName::try_from("claiming").expect("a name");
+    let memory = pattern(9, (8 * MIB) as usize);
+    saved(&engine, &claiming, &memory);
+    let layer = AnyLayer::Memory(claiming.clone());
+    let data: u64 = 1 << 40;
+    let pieces = data.div_ceil(MIB);
+    let mut body = Vec::new();
+    body.extend_from_slice(&0u64.to_le_bytes());
+    body.extend_from_slice(&data.to_le_bytes());
+    body.resize(16 + usize::try_from(pieces * 4).expect("a length"), 0);
+    let block = BLOCK as u64;
+    let data_at = block + (body.len() as u64).next_multiple_of(block);
+    let at = stream_head(&place, &layer, SegmentKind::Memory);
+    claimed(&place, at, |head| {
+        head[16..24].copy_from_slice(&1u64.to_le_bytes());
+        head[24..32].copy_from_slice(&data.to_le_bytes());
+        head[40..48].copy_from_slice(&data_at.to_le_bytes());
+        head[48..52].copy_from_slice(&crc32c::crc32c(&body).to_le_bytes());
+    });
+    stream_written(&place, &layer, SegmentKind::Memory, block, &body);
+    let other = place.worker("worker-1");
+    let sink = Sink {
+        memory: Mutex::new(vec![0; memory.len()]),
+        written: Mutex::new(Vec::new()),
+        finished: AtomicBool::new(false),
+    };
+    let brought = other.bring_memory(&claiming, &sink);
+    assert!(
+        matches!(brought, Err(EngineError::NotWhole(_))),
+        "not whole: {brought:?}"
+    );
+    assert!(
+        sink.written.lock().expect("sink").is_empty(),
+        "nothing is brought of it"
+    );
 }

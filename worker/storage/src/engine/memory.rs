@@ -410,14 +410,18 @@ impl Engine {
         let total = Runs::new(index.pages.clone())
             .ok_or_else(|| damaged("its index's runs add up to more than any memory".to_owned()))?
             .total;
-        let last = layout
-            .spans(header.data_at, total)
-            .last()
-            .map(|span| span.0);
-        if let Some(last) = last
-            && (0..=last).any(|ordinal| !places.contains_key(&ordinal))
-        {
+        let end = header
+            .data_at
+            .checked_add(total)
+            .ok_or_else(|| damaged("its index's runs end past any stream".to_owned()))?;
+        if end > layout.held(places) {
             return Err(not_whole());
+        }
+        if total > 0 {
+            let last = u32::try_from((end - 1) / layout.room()).map_err(|_| not_whole())?;
+            if (0..=last).any(|ordinal| !places.contains_key(&ordinal)) {
+                return Err(not_whole());
+            }
         }
         Ok((header, index))
     }
