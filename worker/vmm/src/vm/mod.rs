@@ -1727,6 +1727,16 @@ impl Vm {
             String::from("pause"),
             u128::from(self.paused_us.load(std::sync::atomic::Ordering::Relaxed)),
         )];
+        // A state taken while the machine is held still carries its clocks as
+        // they were at the hold, not as they ran on since: so a machine paused
+        // a while and then captured, hibernated or moved counts the pause no
+        // more than one resumed. They stay held for the resume.
+        if let Some(still) = lock(&self.still).as_ref() {
+            let started = std::time::Instant::now();
+            self.with_vcpus(|vm, vcpus| arch::run_on(vm, vcpus, still))
+                .context("cannot set the machine's clocks back before its state is taken")?;
+            steps.push((String::from("clocks"), started.elapsed().as_micros()));
+        }
         let (devices, pci_address, owed) = {
             let mut root = lock(&self.root);
             (root.save_timed(&mut steps)?, root.address(), root.owed())

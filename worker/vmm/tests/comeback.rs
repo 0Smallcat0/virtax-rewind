@@ -205,11 +205,30 @@ impl Try {
         state: Option<virtax_vmm::proto::saved::State>,
         paused: bool,
     ) -> (Vm, Console) {
+        self.start_on(self.backing.clone(), state, paused).await
+    }
+
+    /// A copy of the machine's memory as it is now: to start a machine from a
+    /// point while the one it was taken from runs on in its own memory.
+    fn copy_of_memory(&self) -> Backing {
+        let Backing::File(file) = &self.backing else {
+            panic!("the try's memory is a file")
+        };
+        let copy = memory::plain(file.metadata().expect("its size").len()).expect("memory is made");
+        std::io::copy(&mut &**file, &mut &copy).expect("the memory is copied");
+        Backing::File(Arc::new(copy))
+    }
+
+    async fn start_on(
+        &self,
+        backing: Backing,
+        state: Option<virtax_vmm::proto::saved::State>,
+        paused: bool,
+    ) -> (Vm, Console) {
         let (console, out) = Console::open();
-        let (machine, fittings, backing, storage) = (
+        let (machine, fittings, storage) = (
             self.machine.clone(),
             self.fittings.clone(),
-            self.backing.clone(),
             self.storage.clone(),
         );
         let vm = tokio::task::spawn_blocking(move || {
@@ -576,6 +595,102 @@ async fn a_pause_is_left_out_of_what_the_machine_counts_and_its_hour_is_put_righ
     assert!(
         hour >= host && hour <= host + 2,
         "the clock is not the host's"
+    );
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+}
+
+fn uptime(line: &str) -> f64 {
+    line.split_whitespace()
+        .nth(2)
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or_else(|| panic!("no uptime in {line:?}"))
+}
+
+/// The time since the machine booted, and its hour against the host's.
+async fn counted(vm: &Vm, console: &mut Console, mark: &str) -> (f64, u64, u64) {
+    let since = uptime(&console.run(vm, "cut -d' ' -f1 /proc/uptime", mark).await);
+    let host = host_seconds();
+    let hour = seconds(&console.run(vm, "date +%s", &format!("{mark}-hour")).await);
+    (since, hour, host)
+}
+
+fn left_out(what: &str, before: f64, (after, hour, host): (f64, u64, u64)) {
+    println!(
+        "virtax-try: {what}: the time since boot went from {before} to {after}; the clock says {hour}, the host {host}"
+    );
+    assert!(
+        after - before < 2.0,
+        "{what}: the pause is counted in the time since the machine booted"
+    );
+    assert!(
+        hour >= host && hour <= host + 2,
+        "{what}: the clock is not the host's"
+    );
+}
+
+/// A machine paused a while and then hibernated carries its clocks as they
+/// were at the pause: woken, the time since it booted has moved by what it
+/// ran, not by the pause, and its hour is the host's.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn a_pause_before_a_hibernation_is_left_out_of_what_the_woken_machine_counts() {
+    virtax_program::logs();
+    let asleep = Duration::from_secs(wanted("VIRTAX_TRY_ASLEEP").parse().unwrap());
+    let machine = Try::new();
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    let before = uptime(
+        &console
+            .run(&vm, "cut -d' ' -f1 /proc/uptime", "before")
+            .await,
+    );
+    let _ = vm.pause();
+    tokio::time::sleep(asleep).await;
+    let state = saved(&vm);
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    let (vm, mut console) = machine.start(Some(state), false).await;
+    console.wait(TOLD).await;
+    left_out(
+        "paused, hibernated and woken",
+        before,
+        counted(&vm, &mut console, "woken").await,
+    );
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+}
+
+/// A machine paused a while and then captured carries its clocks as they
+/// were at the pause into the point: resumed, it counts no pause, and nor
+/// does a machine started from the point.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn a_pause_before_a_capture_is_left_out_of_the_point_and_of_the_machine_resumed() {
+    virtax_program::logs();
+    let asleep = Duration::from_secs(wanted("VIRTAX_TRY_ASLEEP").parse().unwrap());
+    let machine = Try::new();
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    let before = uptime(
+        &console
+            .run(&vm, "cut -d' ' -f1 /proc/uptime", "before")
+            .await,
+    );
+    let _ = vm.pause();
+    tokio::time::sleep(asleep).await;
+    let state = saved(&vm);
+    let point = machine.copy_of_memory();
+    vm.resume().expect("the machine resumes");
+    left_out(
+        "paused, captured and resumed",
+        before,
+        counted(&vm, &mut console, "resumed").await,
+    );
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    let (vm, mut console) = machine.start_on(point, Some(state), false).await;
+    console.wait(TOLD).await;
+    left_out(
+        "started from the point",
+        before,
+        counted(&vm, &mut console, "started").await,
     );
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
 }

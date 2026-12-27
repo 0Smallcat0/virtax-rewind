@@ -344,18 +344,20 @@ pub fn restore_processor(
 /// offset KVM adds to the host's to make it, and its TSC deadline. The
 /// guest's clock and timers are made of these, whichever of kvm-clock and
 /// the TSC its kernel reads. Put back at the resume (`run_on`), they leave
-/// the time it was held out, as a restore does for a hibernation.
+/// the time it was held out, as a restore does for a hibernation; put back
+/// before a save while held, they leave it out of the state saved too.
 pub struct Still {
     clock: kvm_clock_data,
     processors: Vec<Held>,
 }
 
+/// KVM_VCPU_TSC_OFFSET is in every KVM since Linux 5.16, and the host
+/// module takes no kernel before 6.17, so a host virtax runs on has it: a
+/// processor without it is an error, and the machine counts the pause.
 struct Held {
     tsc: u64,
     deadline: u64,
-    /// None where KVM has no KVM_VCPU_TSC_OFFSET (before Linux 5.16): the
-    /// TSC then runs on through the hold, and kvm-clock alone is set back.
-    offset: Option<u64>,
+    offset: u64,
 }
 
 /// KVM_SET_DEVICE_ATTR and KVM_GET_DEVICE_ATTR, each _IOW(KVMIO, 0xe1 and
@@ -415,9 +417,8 @@ pub fn still(vm: &VmFd, vcpus: &[&VcpuFd]) -> anyhow::Result<Still> {
         .iter()
         .map(|vcpu| {
             let mut offset = 0;
-            let offset = tsc_offset(vcpu, GET_DEVICE_ATTR, &mut offset)
-                .ok()
-                .map(|()| offset);
+            tsc_offset(vcpu, GET_DEVICE_ATTR, &mut offset)
+                .context("cannot read a processor's TSC offset")?;
             let (tsc, deadline) = tsc_and_deadline(vcpu)?;
             Ok(Held {
                 tsc,
@@ -435,19 +436,20 @@ pub fn still(vm: &VmFd, vcpus: &[&VcpuFd]) -> anyhow::Result<Still> {
 /// then each one's deadline, which KVM arms again from the TSC as it is
 /// now, then the clock KVM gives the machine, as a restore sets it.
 pub fn run_on(vm: &VmFd, vcpus: &[&VcpuFd], still: &Still) -> anyhow::Result<()> {
-    if let (Some(first), Some(held)) = (vcpus.first(), still.processors.first())
-        && held.offset.is_some()
-    {
+    if let (Some(first), Some(held)) = (vcpus.first(), still.processors.first()) {
         let (now, _) = tsc_and_deadline(first)?;
         let ran = now.wrapping_sub(held.tsc);
         for (vcpu, held) in vcpus.iter().zip(&still.processors) {
-            if let Some(offset) = held.offset {
-                let mut offset = offset.wrapping_sub(ran);
-                tsc_offset(vcpu, SET_DEVICE_ATTR, &mut offset)
-                    .context("cannot set a processor's TSC back")?;
-            }
+            let mut offset = held.offset.wrapping_sub(ran);
+            tsc_offset(vcpu, SET_DEVICE_ATTR, &mut offset)
+                .context("cannot set a processor's TSC back")?;
         }
     }
+    // Only a TSC-deadline timer is carried so: its deadline is a TSC value,
+    // which goes back with the TSC. A guest on the local APIC's one-shot or
+    // periodic mode has its timer counted in the host's time by KVM: it runs
+    // on through the pause and fires at the resume. Our guest's kernel takes
+    // the deadline mode, which the vmm offers every machine (`cpu::place`).
     for (vcpu, held) in vcpus.iter().zip(&still.processors) {
         let msrs = Msrs::from_entries(&[kvm_msr_entry {
             index: TSC_DEADLINE,
