@@ -1406,3 +1406,39 @@ fn compressed_layers_are_read_by_klauspost_compress_v1_21_or_later() {
         .collect();
     assert!(numbers >= vec![1, 21, 0], "klauspost/compress v{version}");
 }
+
+/// A registry password or a URL that cannot be handed on, as it holds a NUL
+/// byte, is refused in words that name what it is and never what it holds.
+#[test]
+fn a_word_that_holds_a_nul_byte_is_named_by_what_it_is_never_by_its_value() {
+    let password = "hunter2\0secret-of-the-registry";
+    let credentials = Credentials {
+        username: String::from("someone"),
+        password: String::from(password),
+    };
+    let resolved = resolve_for(
+        &ImageName::new("registry.example/app:1"),
+        Some(&credentials),
+        &public(),
+        Architecture::X86_64,
+    );
+    let said = format!("{:?}", resolved.err());
+    assert!(
+        said.contains("the registry's password holds a NUL byte"),
+        "{said}"
+    );
+    assert!(
+        !said.contains("secret-of-the-registry") && !said.contains("hunter2"),
+        "{said}"
+    );
+    let url = "https://bucket.example/disk.raw?X-Amz-Signature=signature-of-the-url\0";
+    let failed = from_url(url, &here(), &mut Memory(Vec::new()));
+    match failed {
+        Err(UrlError::Unreadable { reason, url: shown }) => {
+            assert!(reason.contains("the URL holds a NUL byte"), "{reason}");
+            assert!(!reason.contains("signature-of-the-url"), "{reason}");
+            assert!(!shown.contains("signature-of-the-url"), "{shown}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
