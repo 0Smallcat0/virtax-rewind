@@ -257,6 +257,125 @@ pub fn short_of(
     })
 }
 
+/// How many workers' shorts the words of [`why_short`] name, before they
+/// say how many more there are: the words stay short however many workers a
+/// cluster has.
+pub const SHORTS_NAMED: usize = 3;
+
+/// Why a machine of `cpus` processors adding `more` bytes has no room, as a
+/// refusal says it and, from the thirteenth rules, as the record does: what
+/// each worker it could have gone to is short of (the one `named`, or every
+/// worker taking machines but `not`), by [`short_of`]. The kinds are those of
+/// all of them; the figures those of the first [`SHORTS_NAMED`] by name, and
+/// how many more. None when there is no such worker, or one of them is short
+/// of nothing weighed here (something else keeps the machine off). The same
+/// words on every node from the same state: workers by name, no clock.
+pub fn why_short(
+    state: &State,
+    named: Option<&str>,
+    not: Option<&str>,
+    cpus: u32,
+    more: u64,
+) -> Option<String> {
+    let members = state.table::<Members>();
+    let mut workers: Vec<(&str, &proto::Member)> = match named {
+        Some(named) => members
+            .in_order()
+            .filter_map(|member| Some((member_name(member)?, member)))
+            .filter(|(name, _)| *name == named)
+            .collect(),
+        None => members
+            .on::<MemberTakingMachines>(&true)
+            .filter_map(|member| Some((member_name(member)?, member)))
+            .filter(|(name, _)| Some(*name) != not)
+            .collect(),
+    };
+    workers.sort_by_key(|(name, _)| *name);
+    workers.dedup_by(|(one, _), (other, _)| one == other);
+    if workers.is_empty() {
+        return None;
+    }
+    let mut shorts = Vec::with_capacity(workers.len());
+    for (name, member) in workers {
+        shorts.push((name, short_of(state, name, member, cpus, more)?));
+    }
+    let kind = |short: &Short| match short {
+        Short::Processors { .. } => "processors",
+        Short::Memory { .. } => "free memory",
+        Short::MayGive { .. } => "memory it may still give",
+    };
+    let mut kinds: Vec<&str> = shorts.iter().map(|(_, short)| kind(short)).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let mut clauses: Vec<String> = shorts
+        .iter()
+        .take(SHORTS_NAMED)
+        .map(|(name, short)| clause(name, short))
+        .collect();
+    if let Some(more) = shorts
+        .len()
+        .checked_sub(SHORTS_NAMED)
+        .filter(|more| *more > 0)
+    {
+        clauses.push(format!("and {more} more"));
+    }
+    let who = match named {
+        Some(named) => named.to_owned(),
+        None => String::from("every worker"),
+    };
+    Some(format!(
+        "{who} lacks {}: {}",
+        kinds.join(" or "),
+        clauses.join("; ")
+    ))
+}
+
+/// One worker's short, with its figures.
+fn clause(name: &str, short: &Short) -> String {
+    match *short {
+        Short::Processors { has, needs } => {
+            format!("{name} has {has} processors and the machine needs {needs}")
+        }
+        Short::Memory { free, total, needs } => format!(
+            "{name} has {} free of {} and the machine needs {}",
+            gib(free),
+            gib(total),
+            gib(needs)
+        ),
+        Short::MayGive {
+            given,
+            total,
+            times,
+            needs,
+        } => {
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "bytes of memory are far below 2^53, and the most is never negative"
+            )]
+            let most = (total as f64 * times) as u64;
+            format!(
+                "{name} has given {} of the {} it may give ({} times {times}) and the machine needs {}",
+                gib(given),
+                gib(most),
+                gib(total),
+                gib(needs)
+            )
+        }
+    }
+}
+
+/// Bytes as GiB with one decimal.
+fn gib(bytes: u64) -> String {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "bytes of memory are far below 2^53"
+    )]
+    let gib = bytes as f64 / f64::from(1u32 << 30);
+    format!("{gib:.1} GiB")
+}
+
 fn room(state: &State, member: &proto::Member, need: Need) -> Option<Room> {
     let name = member_name(member)?;
     if !takes_machines(member) || !takes(state, name, member, need.cpus, need.memory) {

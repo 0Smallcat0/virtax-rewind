@@ -3616,10 +3616,23 @@ fn settle_unplaced(state: &mut State) {
                 change_machine(state, id, |machine| placed(machine, placing))
             }
             Err(_) => {
-                let room = if named.is_empty() {
-                    String::from("no worker has room for it")
-                } else {
-                    format!("{named} has no room for it")
+                // From the thirteenth rules the machine's waiting says what
+                // each worker is short of, as a refusal says it.
+                let short = crate::rules::thirteenth(state)
+                    .then(|| {
+                        place::why_short(
+                            state,
+                            (!named.is_empty()).then_some(named.as_str()),
+                            None,
+                            need.cpus,
+                            need.memory,
+                        )
+                    })
+                    .flatten();
+                let room = match short {
+                    Some(short) => short,
+                    None if named.is_empty() => String::from("no worker has room for it"),
+                    None => format!("{named} has no room for it"),
                 };
                 let fabric = place::only_the_fabric_why(state, &named, need);
                 let why = match fabric {
@@ -3802,6 +3815,8 @@ mod machine_indexes_tests;
 #[cfg(test)]
 mod machines_tests;
 #[cfg(test)]
+mod no_room_tests;
+#[cfg(test)]
 mod settled_tests;
 
 #[cfg(test)]
@@ -3929,8 +3944,15 @@ fn move_machine(state: &mut State, change: proto::MoveMachine) -> Applied {
             let why: Option<model::NoRoom> = (refusal.detail_type == "virtax.machine.NoRoom")
                 .then(|| refusal.decode().ok())
                 .flatten();
+            // From the thirteenth rules a plain NoRoom says too why the
+            // machine stays: what each worker it could go to is short of.
+            let short = || {
+                crate::rules::thirteenth(state)
+                    .then(|| place::why_short(state, None, from.as_deref(), need.cpus, need.memory))
+                    .flatten()
+            };
             let stays = why
-                .and_then(|why| why.why)
+                .and_then(|why| why.why.or_else(short))
                 .map(|why| format!("{DRAIN_STAYS}{why}"));
             return match stays {
                 Some(stays) => change_machine(state, &change.machine, |machine| {
@@ -6249,7 +6271,7 @@ mod order_tests;
 mod overlap_tests;
 mod place;
 /// What a worker is short of for a machine, as placement judges it: for the words a caller is told.
-pub use place::{Short, short_of};
+pub use place::{SHORTS_NAMED, Short, short_of, why_short};
 
 pub mod fabric;
 

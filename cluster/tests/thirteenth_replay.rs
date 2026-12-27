@@ -327,3 +327,69 @@ fn at_the_thirteenth_each_run_ended_unseen_fails_the_points_not_taken() {
         );
     }
 }
+
+/// At the thirteenth a machine the generator's log leaves waiting for room
+/// says, in its waiting, what each worker is short of, in a refusal's words
+/// (`why_short`), and a drain that cannot move a machine says the same;
+/// at the twelfth the same log says only that no worker has room.
+#[test]
+fn at_the_thirteenth_a_machine_waiting_for_room_says_what_each_worker_is_short_of() {
+    use virtax_cluster::apply::{DRAIN_STAYS, why_short};
+    use virtax_cluster::state::{AskedOn, Machines};
+    for seed in SEEDS {
+        for rules in [12, 13] {
+            let mut state = adapter::hold_whole(&generator::start(rules, seed));
+            let (mut short, mut plain) = (0, 0);
+            for change in generator::generated(seed, STEPS, rules) {
+                adapter::apply(&mut state, change);
+                for machine in state.table::<Machines>().in_order() {
+                    let Some(waiting) = machine.waiting.as_deref() else {
+                        continue;
+                    };
+                    let shape = machine.shape.clone().unwrap_or_default();
+                    let draining = waiting.strip_prefix(DRAIN_STAYS);
+                    let named = state
+                        .table::<AskedOn>()
+                        .get(&machine.id)
+                        .map(|asked| asked.worker.clone());
+                    let (said, named, not) = match draining {
+                        Some(said) => (said, None, machine.on.as_deref()),
+                        None if machine.on.is_none() => (waiting, named.as_deref(), None),
+                        None => continue,
+                    };
+                    let words = why_short(&state, named, not, shape.cpus, shape.memory);
+                    let lacks = said.contains(" lacks ");
+                    if rules == 12 {
+                        assert!(
+                            !lacks,
+                            "seed {seed}: at the twelfth {} says {said:?}",
+                            machine.id
+                        );
+                        continue;
+                    }
+                    match (lacks, &words) {
+                        (true, Some(words)) => {
+                            assert!(
+                                said.starts_with(words.as_str()),
+                                "seed {seed}: {} says {said:?}, a refusal {words:?}",
+                                machine.id
+                            );
+                            short += 1;
+                        }
+                        (false, Some(words)) if said.contains("has room") => panic!(
+                            "seed {seed}: {} says {said:?} where a refusal says {words:?}",
+                            machine.id
+                        ),
+                        _ => plain += 1,
+                    }
+                }
+            }
+            if rules == 13 {
+                assert!(
+                    short > 0,
+                    "seed {seed}: the log leaves a machine waiting for room ({plain} other waitings)"
+                );
+            }
+        }
+    }
+}
