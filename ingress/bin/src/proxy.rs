@@ -161,7 +161,7 @@ async fn listen(
 }
 
 async fn handle(
-    _admitted: bounds::Admitted,
+    admitted: bounds::Admitted,
     stream: TcpStream,
     caller: SocketAddr,
     port: Port,
@@ -178,8 +178,11 @@ async fn handle(
     };
     let ends = Ends { caller, local };
     match port {
-        Port::Https => secure::connection(stream, ends, learned, controls, wakes).await,
-        Port::Http => plain::connection(stream, ends, learned).await,
+        Port::Https => secure::connection(stream, ends, learned, controls, wakes, admitted).await,
+        Port::Http => {
+            plain::connection(stream, ends, learned).await;
+            drop(admitted);
+        }
     }
 }
 

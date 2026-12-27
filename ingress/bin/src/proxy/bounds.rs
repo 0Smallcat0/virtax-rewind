@@ -88,8 +88,15 @@ pub struct Bounds {
     from_one: usize,
 }
 
-/// One connection the node holds, counted until it is dropped.
+/// One connection the node holds, counted until its last clone is dropped:
+/// a stream the connection is upgraded to holds one for as long as it is
+/// open.
+#[derive(Clone)]
 pub struct Admitted {
+    _place: Arc<Place>,
+}
+
+struct Place {
     counts: Arc<Mutex<Counts>>,
     from: Source,
 }
@@ -127,13 +134,15 @@ impl Bounds {
         counts.from.insert(from, theirs + 1);
         drop(counts);
         Some(Admitted {
-            counts: Arc::clone(&self.counts),
-            from,
+            _place: Arc::new(Place {
+                counts: Arc::clone(&self.counts),
+                from,
+            }),
         })
     }
 }
 
-impl Drop for Admitted {
+impl Drop for Place {
     fn drop(&mut self) {
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
         counts.all = counts.all.saturating_sub(1);

@@ -124,3 +124,91 @@ async fn one_address_cannot_take_the_nodes_whole_count() {
     drop(taken);
     ingress.stop().await;
 }
+
+/// An upgraded stream from `from` through the http host of `name`, open
+/// and answering.
+async fn upgraded_from(
+    from_address: Ipv4Addr,
+    at: Ipv4Addr,
+    name: &str,
+) -> TokioIo<hyper::upgrade::Upgraded> {
+    let config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Anything))
+        .with_no_client_auth();
+    let stream = from(from_address, SocketAddr::new(IpAddr::V4(at), 443)).await;
+    let stream = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from(name.to_owned()).unwrap(), stream)
+        .await
+        .unwrap();
+    let (mut send, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    tokio::spawn(connection.with_upgrades());
+    let request = Request::get("/socket")
+        .header("host", name)
+        .header("connection", "upgrade")
+        .header("upgrade", "echo")
+        .body(Empty::<Bytes>::new())
+        .unwrap();
+    let response = send.send_request(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let mut upgraded = TokioIo::new(hyper::upgrade::on(response).await.unwrap());
+    upgraded.write_all(b"open").await.unwrap();
+    let mut back = [0u8; 4];
+    upgraded.read_exact(&mut back).await.unwrap();
+    upgraded
+}
+
+/// A stream a connection is upgraded to keeps the connection's place in
+/// the count for as long as it is open, and gives it back when it ends.
+#[tokio::test]
+async fn an_upgraded_stream_keeps_its_place_in_the_count_while_it_is_open() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a live rlimit the call fills, then reads.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit), 0);
+        limit.rlim_cur = limit.rlim_max;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit), 0);
+    }
+    let at = address(105);
+    let made = certificate(&["a.example.test"]);
+    let port = echo_upgraded(at).await;
+    let state = [
+        host("a", "a.example.test", Mode::Http, "running", port, ""),
+        certificate_entry(&made),
+    ]
+    .concat();
+    let ingress = Ingress::start(at, &state).await;
+    let [a, b, c, _] = at.octets();
+    let one = Ipv4Addr::new(a, b, c, 203);
+    let mut streams = Vec::new();
+    for _ in 0..10 {
+        streams.push(upgraded_from(one, at, "a.example.test").await);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let to = SocketAddr::new(IpAddr::V4(at), 80);
+    let mut taken = Vec::new();
+    for _ in 0..(4096 - 10) {
+        taken.push(from(one, to).await);
+    }
+    let mut more = from(one, to).await;
+    assert!(
+        closed_within(&mut more, Duration::from_secs(1)).await,
+        "the ten upgraded streams hold ten of the address's places"
+    );
+    drop(streams);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut after = from(one, to).await;
+    assert!(
+        !closed_within(&mut after, Duration::from_secs(1)).await,
+        "an upgraded stream that ended gave its place back"
+    );
+    drop(taken);
+    ingress.stop().await;
+}

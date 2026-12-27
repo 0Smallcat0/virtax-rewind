@@ -79,8 +79,9 @@ pub async fn connection(
     learned: Learned,
     controls: Controls,
     wakes: Wakes,
+    admitted: super::bounds::Admitted,
 ) {
-    if let Err(refused) = handle(stream, ends, learned, controls, wakes).await {
+    if let Err(refused) = handle(stream, ends, learned, controls, wakes, admitted).await {
         tracing::debug!(caller = %ends.caller, error = ?anyhow::Error::from(refused), "a connection to port 443 ended");
     }
 }
@@ -91,6 +92,7 @@ async fn handle(
     learned: Learned,
     controls: Controls,
     wakes: Wakes,
+    admitted: super::bounds::Admitted,
 ) -> Result<(), Refused> {
     // From the connection's first moment: its ClientHello and its whole
     // handshake within the bound, or it is closed.
@@ -128,12 +130,15 @@ async fn handle(
                 },
             )?;
             drop(view);
-            own_name(stream, accepted, config, by, ends, own, learned, controls).await
+            own_name(
+                stream, accepted, config, by, ends, own, learned, controls, admitted,
+            )
+            .await
         }
         Served::Host(host) => {
             let host = host.clone();
             let res = hosted(
-                stream, accepted, seen, by, ends, view, host, learned, name, wakes,
+                stream, accepted, seen, by, ends, view, host, learned, name, wakes, admitted,
             )
             .await;
             crate::metered::connected(crate::metered::Kind::Host, res.is_ok());
@@ -155,6 +160,7 @@ async fn own_name(
     own: OwnName,
     learned: Learned,
     controls: Controls,
+    admitted: super::bounds::Admitted,
 ) -> Result<(), Refused> {
     match own.program {
         Program::Api => {
@@ -186,6 +192,7 @@ async fn own_name(
                     Preface::Nothing,
                     ends.caller.ip(),
                     own.hostname,
+                    admitted,
                 ),
             )
             .await;
@@ -209,6 +216,7 @@ async fn hosted(
     learned: Learned,
     name: DnsName,
     wakes: Wakes,
+    admitted: super::bounds::Admitted,
 ) -> Result<(), Refused> {
     let _active = crate::metered::Active::enter(crate::metered::Kind::Host);
     let preface = Preface::of(host.proxy_protocol, ends);
@@ -261,6 +269,7 @@ async fn hosted(
                     preface,
                     ends.caller.ip(),
                     name,
+                    admitted,
                 ),
             )
             .await;

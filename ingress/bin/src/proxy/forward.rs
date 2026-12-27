@@ -76,6 +76,9 @@ pub struct Forwarding {
     caller: IpAddr,
     name: DnsName,
     client: Client<Connector, Incoming>,
+    /// The connection's place in the node's count, which a stream it is
+    /// upgraded to keeps.
+    admitted: super::bounds::Admitted,
 }
 
 #[derive(Clone)]
@@ -97,6 +100,7 @@ impl Forwarding {
         preface: Preface,
         caller: IpAddr,
         name: DnsName,
+        admitted: super::bounds::Admitted,
     ) -> Self {
         let controls = match &to {
             Upstream::Machine { .. } => None,
@@ -111,6 +115,7 @@ impl Forwarding {
             caller: caller.to_canonical(),
             name,
             client,
+            admitted,
         }
     }
 
@@ -237,7 +242,13 @@ impl Forwarding {
         match (downstream, response.status(), held) {
             (Some(downstream), StatusCode::SWITCHING_PROTOCOLS, held) => {
                 let upstream = hyper::upgrade::on(&mut response);
-                tokio::spawn(join(downstream, upstream, held));
+                // The stream holds the connection's place in the node's
+                // count for as long as it is open.
+                let admitted = self.admitted.clone();
+                tokio::spawn(async move {
+                    join(downstream, upstream, held).await;
+                    drop(admitted);
+                });
             }
             (_, _, Some(watch)) if for_another => {
                 strip(response.headers_mut(), Upgrading::No);
