@@ -338,3 +338,68 @@ fn a_change_costs_the_same_on_a_cluster_ten_times_larger_but_where_held() {
         );
     }
 }
+
+/// A cluster of five thousand machines on twenty workers.
+const THOUSANDS: Shape = Shape {
+    workers: 20,
+    networks: 40,
+    machines: 5000,
+};
+
+/// From the thirteenth rules a pick counts the memory under the machines of
+/// every worker that puts no memory away: it reads each machine counted on
+/// a worker and its regions once, so a pick grows with the machines, and
+/// with nothing more. Held here, as counted on a run.
+#[test]
+fn from_the_thirteenth_rules_a_pick_reads_each_machine_counted_on_a_worker_once() {
+    let state = made(THOUSANDS);
+    assert!(crate::rules::thirteenth(&state));
+    let need = place::Need {
+        cpus: 1,
+        memory: 1 << 30,
+        reach: place::Reach::Anywhere,
+        needs: None,
+        under: place::Under::Point(String::from("pnt-0000")),
+    };
+    let started = std::time::Instant::now();
+    let cost = cost_of(|| {
+        place::pick(&state, &need, None, place::MadeFrom::NOTHING).expect("a worker is picked");
+    });
+    let took = started.elapsed();
+    eprintln!(
+        "a pick over {} machines on {} workers: {} reads, {} walks, {} rows walked, in {took:?}",
+        THOUSANDS.machines, THOUSANDS.workers, cost.read, cost.walks, cost.walked
+    );
+    let machines = u64::try_from(THOUSANDS.machines).expect("few");
+
+    // The same pick where every worker puts memory away, counted as before.
+    let mut away = state.clone();
+    for at in 0..THOUSANDS.workers {
+        let _ = away.update::<crate::state::Members, _>(&worker_name(at), |member| {
+            member.put_away_room = Some(1 << 30);
+        });
+    }
+    let started = std::time::Instant::now();
+    let before = cost_of(|| {
+        place::pick(&away, &need, None, place::MadeFrom::NOTHING).expect("a worker is picked");
+    });
+    eprintln!(
+        "the same pick counted as before: {} reads, {} walks, {} rows walked, in {:?}",
+        before.read,
+        before.walks,
+        before.walked,
+        started.elapsed()
+    );
+    assert_eq!(
+        (cost.walks, cost.walked),
+        (before.walks, before.walked),
+        "counting what is under the machines walks nothing more"
+    );
+    assert_eq!(
+        (before.read, cost.read),
+        (80, 5220),
+        "it reads each machine counted on a worker and its regions once more: \
+         as counted on a run of this test"
+    );
+    assert!(cost.read - before.read <= machines + 7 * 20, "{cost:?}");
+}

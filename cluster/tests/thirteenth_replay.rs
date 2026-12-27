@@ -327,3 +327,146 @@ fn at_the_thirteenth_each_run_ended_unseen_fails_the_points_not_taken() {
         );
     }
 }
+
+/// What placement counts under the machines of each worker of the
+/// generator's state, at `rules`: for every machine counted on a worker
+/// that puts no memory away, what a second machine over what is under it
+/// would add of it there, and what the worker was given of layers.
+/// Of each machine counted on a worker with memory under it: the worker,
+/// the machine, and what a second machine over that memory adds there.
+type Forks = Vec<(String, String, u64)>;
+/// Of each worker that puts no memory away: its name, what it was given of
+/// the layers under its machines, and of its machines' own memory.
+type Given = Vec<(String, u64, u64)>;
+
+fn under_counted(rules: u32, seed: u64) -> (Forks, Given) {
+    use virtax_cluster::apply::{Under, reckon, under_machine};
+    use virtax_cluster::proto::reported::Reported;
+    use virtax_cluster::state::{Machines, Members, member_name};
+    let mut state = adapter::hold_whole(&generator::start(rules, seed));
+    for change in generator::generated(seed, STEPS, rules) {
+        adapter::apply(&mut state, change);
+    }
+    // The pool's places for every layer under a machine counted on its
+    // worker, granted by that worker as the generator grants them, past
+    // every place it drew.
+    let under: Vec<(String, String)> = state
+        .table::<Machines>()
+        .in_order()
+        .filter(|machine| {
+            matches!(
+                machine.wanted(),
+                model::Phase::Running | model::Phase::Paused
+            )
+        })
+        .filter_map(|machine| Some((machine.on.clone()?, under_machine(&state, machine))))
+        .flat_map(|(on, layers)| layers.into_iter().map(move |layer| (on.clone(), layer)))
+        .collect();
+    let mut at = 1 << 40;
+    let mut granted = 0;
+    for (on, layer) in under {
+        let places: Vec<proto::Segment> = (0..2)
+            .map(|_| {
+                at += 64 << 20;
+                proto::Segment {
+                    on: String::from("storage-1"),
+                    at,
+                    r#use: None,
+                }
+            })
+            .collect();
+        let outcome = adapter::apply(
+            &mut state,
+            proto::Change {
+                change: Some(Change::Reported(proto::Reported {
+                    reported: Some(Reported::Granted(proto::reported::Granted {
+                        granted: Some(places[0].clone()),
+                        to: Some(proto::StoredLayerName {
+                            name: Some(proto::stored_layer_name::Name::Memory(layer)),
+                        }),
+                        by: on,
+                        also: places[1..].to_vec(),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                })),
+            },
+        );
+        if matches!(outcome, virtax_cluster::apply::Outcome::Done(_)) {
+            granted += 1;
+        }
+    }
+    assert!(
+        granted > 0,
+        "seed {seed} at {rules}: places are granted under machines"
+    );
+    let mut forks = Vec::new();
+    let mut workers = Vec::new();
+    for member in state.table::<Members>().in_order() {
+        let Some(worker) = member_name(member) else {
+            continue;
+        };
+        if member.put_away_room.is_some() || member.memory_total.is_none() {
+            continue;
+        }
+        let Some(counted) = reckon(&state, worker, 0, &Under::Nothing) else {
+            continue;
+        };
+        workers.push((
+            worker.to_owned(),
+            counted.under_given,
+            counted.given - counted.under_given,
+        ));
+        for machine in state.table::<Machines>().in_order().filter(|machine| {
+            machine.on.as_deref() == Some(worker)
+                && matches!(
+                    machine.wanted(),
+                    model::Phase::Running | model::Phase::Paused
+                )
+        }) {
+            if under_machine(&state, machine).is_empty() {
+                continue;
+            }
+            let again =
+                reckon(&state, worker, 0, &Under::Machine(machine.id.clone())).expect("a worker");
+            forks.push((worker.to_owned(), machine.id.clone(), again.point_given));
+        }
+    }
+    (forks, workers)
+}
+
+/// At the thirteenth a worker that puts no memory away is given the layers
+/// under its machines, each once: a machine over what another there has
+/// under it adds nothing of it; at the twelfth nothing under a machine is
+/// counted; and the same state counts the same however often it is made.
+#[test]
+fn at_the_thirteenth_what_is_under_a_worker_s_machines_is_counted_once_and_at_the_twelfth_not_at_all()
+ {
+    for seed in SEEDS {
+        let (forks, workers) = under_counted(13, seed);
+        assert!(
+            !forks.is_empty(),
+            "seed {seed}: the generator leaves machines with memory under them"
+        );
+        assert!(
+            workers.iter().any(|(_, under, _)| *under > 0),
+            "seed {seed}: some worker is given layers under its machines: {workers:?}"
+        );
+        for (worker, machine, added) in &forks {
+            assert_eq!(
+                *added, 0,
+                "seed {seed}: {machine} on {worker}: what is under it is counted there already"
+            );
+        }
+        assert_eq!(
+            (forks.clone(), workers.clone()),
+            under_counted(13, seed),
+            "seed {seed}: the same log counts the same"
+        );
+        let (_, twelfth) = under_counted(12, seed);
+        assert!(
+            twelfth.iter().all(|(_, under, _)| *under == 0),
+            "seed {seed}: at the twelfth nothing under a machine counts: {twelfth:?}"
+        );
+    }
+}

@@ -3319,6 +3319,9 @@ fn lines_up(point: &model::Point, ours: &[model::device::Kind]) -> Result<(), Re
 mod placement_tests;
 
 #[cfg(test)]
+mod placement_point_tests;
+
+#[cfg(test)]
 mod fifth_tests;
 
 /// From the eleventh rules: a net of a machine made from `point` that leaves
@@ -3430,6 +3433,10 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         memory: start.memory,
         reach: place::Reach::of(&devices),
         needs,
+        under: match &start.from {
+            Some(point) => place::Under::Point(point.id.clone()),
+            None => place::Under::Nothing,
+        },
     };
     let unready = start
         .from
@@ -3462,8 +3469,8 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         disks: &made_with,
     };
     let on = match unready {
-        Some(theirs) if change.on.is_empty() => place::on(state, &theirs, need, None, from)?,
-        _ => place::near(state, &change.on, need, open, from)?,
+        Some(theirs) if change.on.is_empty() => place::on(state, &theirs, &need, None, from)?,
+        _ => place::near(state, &change.on, &need, open, from)?,
     };
     let boot = model::device::Kind::Block(model::BlockDevice {
         name: String::from(BOOT_BLOCK),
@@ -3607,7 +3614,7 @@ fn settle_unplaced(state: &mut State) {
                 })
         };
         let from = machine.from.clone();
-        let _ = match place::to_start(state, &named, need, &disks, from.as_deref()) {
+        let _ = match place::to_start(state, &named, &need, &disks, from.as_deref()) {
             Ok(place::Placing::Waits(why)) if says(state, &why) => Ok(()),
             Ok(placing) => {
                 if matches!(placing, place::Placing::On(_)) {
@@ -3621,7 +3628,7 @@ fn settle_unplaced(state: &mut State) {
                 } else {
                     format!("{named} has no room for it")
                 };
-                let fabric = place::only_the_fabric_why(state, &named, need);
+                let fabric = place::only_the_fabric_why(state, &named, &need);
                 let why = match fabric {
                     Some(fabric) => format!("{room}: {fabric}"),
                     None => room,
@@ -3695,7 +3702,7 @@ fn start(state: &mut State, change: proto::StartMachine) -> Applied {
         _ => place::to_start(
             state,
             &change.on,
-            need,
+            &need,
             &disks_of(machine),
             machine.from.as_deref(),
         )?,
@@ -3859,7 +3866,7 @@ fn wake(state: &mut State, change: proto::WakeMachine) -> Applied {
     let placing = place::to_start(
         state,
         &change.on,
-        need,
+        &need,
         &disks_of(machine),
         machine.from.as_deref(),
     )?;
@@ -3920,7 +3927,7 @@ fn move_machine(state: &mut State, change: proto::MoveMachine) -> Applied {
     let to = match place::on(
         state,
         &change.to,
-        need,
+        &need,
         from.as_deref(),
         place::MadeFrom::NOTHING,
     ) {
@@ -6249,7 +6256,7 @@ mod order_tests;
 mod overlap_tests;
 mod place;
 /// What a worker is short of for a machine, as placement judges it: for the words a caller is told.
-pub use place::{Short, short_of};
+pub use place::{Reckoned, Short, Under, reckon, short_of, under_machine};
 
 pub mod fabric;
 

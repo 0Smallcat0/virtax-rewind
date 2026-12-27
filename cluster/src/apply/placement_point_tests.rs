@@ -1,0 +1,318 @@
+//! From the thirteenth rules placement counts what is under a machine: on a
+//! worker that puts no memory away a machine is given its own memory and
+//! beside it every layer of memory under it; a layer several machines
+//! counted on that worker have under them is counted once; both of
+//! placement's sizes count it; a worker that puts memory away is counted as
+//! before. Below the thirteenth nothing of it is counted.
+
+#![allow(deprecated, reason = "tests build agreed states whole")]
+
+use super::place::{self, Need, Reach, Short, Under};
+use super::*;
+use crate::proto::stored_layer_name::Name;
+use crate::state::maps::Pool;
+
+const GIB: u64 = 1 << 30;
+const SEGMENT: u64 = 64 << 20;
+const W: &str = "w1";
+
+fn at(rules: u32) -> State {
+    State::from(proto::State {
+        rules,
+        ..Default::default()
+    })
+}
+
+/// A worker of `total` bytes, `in_use` of them in use, that may give its
+/// memory once over, putting memory away when `away`.
+fn worker(state: &mut State, total: u64, in_use: u64, away: bool) {
+    let joined = apply_to(
+        state,
+        proto::Change {
+            change: Some(proto::change::Change::Join(proto::JoinNode {
+                name: String::from(W),
+                at: String::from("10.0.0.9"),
+                kind: proto::NodeKind::Worker as i32,
+                applies: Some(crate::APPLIES),
+                has: Some(virtax_machine::proto::Has {
+                    architecture: virtax_machine::proto::Architecture::X8664 as i32,
+                    interrupt_controllers: Vec::new(),
+                }),
+            })),
+        },
+    );
+    assert!(matches!(joined, Outcome::Done(_)), "{joined:?}");
+    let _ = state.update::<Members, _>(&String::from(W), |member| {
+        member.cpus = Some(8);
+        member.memory_total = Some(total);
+        member.memory_in_use = Some(in_use);
+        member.overcommit = Some(proto::Overcommit {
+            most: Some(proto::overcommit::Most::Times(1.0)),
+        });
+        member.put_away_room = away.then_some(GIB);
+        member.memory_put_away = away.then_some(0);
+    });
+    let Ok(_) = state.put::<Pools>(Pool::new(
+        String::from(W),
+        proto::WorkerPool {
+            stretches: Vec::new(),
+            segment: SEGMENT,
+        },
+    ));
+}
+
+fn memory(name: &str) -> proto::StoredLayerName {
+    proto::StoredLayerName {
+        name: Some(Name::Memory(String::from(name))),
+    }
+}
+
+/// The pool's places for each of `layers`, of `bytes` each.
+fn places(state: &mut State, layers: &[(&str, u64)]) {
+    let mut at = 0;
+    let mut listed = Vec::new();
+    for (name, bytes) in layers {
+        for _ in 0..bytes / SEGMENT {
+            listed.push(proto::Segment {
+                on: String::from("pool"),
+                at,
+                r#use: Some(proto::segment::Use::Sealed(proto::segment::Sealed {
+                    layer: Some(memory(name)),
+                })),
+            });
+            at += SEGMENT;
+        }
+    }
+    state.list_places_anew(listed);
+}
+
+/// A point taken whose memory is one region over `layers`.
+fn point(state: &mut State, id: &str, layers: &[&str]) {
+    let Ok(_) = state.put::<Taken>(proto::PointTaken {
+        point: String::from(id),
+        taken: Some(proto::Taken {
+            memory: vec![proto::MemoryRegion {
+                at: 0,
+                size: 8 * GIB,
+                layers: layers.iter().map(|layer| String::from(*layer)).collect(),
+            }],
+            disks: Vec::new(),
+        }),
+        kept: true,
+        machine: String::new(),
+    });
+}
+
+/// A machine of `memory` bytes on the worker, wanted running, carried on
+/// from `from` when it names a point.
+fn machine(state: &mut State, id: &str, memory: u64, from: Option<&str>) {
+    let mut placed = proto::Placed {
+        id: String::from(id),
+        shape: Some(model::Shape {
+            cpus: 1,
+            memory,
+            ..Default::default()
+        }),
+        on: Some(String::from(W)),
+        from: from.map(String::from),
+        ..Default::default()
+    };
+    placed.set_wanted(Phase::Running);
+    placed.set_phase(Phase::Running);
+    let Ok(_) = state.put::<Machines>(placed);
+}
+
+fn need(memory: u64, under: Under) -> Need {
+    Need {
+        cpus: 1,
+        memory,
+        reach: Reach::Anywhere,
+        needs: None,
+        under,
+    }
+}
+
+fn takes(state: &State, memory: u64, under: Under) -> bool {
+    place::check(state, W, &need(memory, under)).is_ok()
+}
+
+fn short(state: &State, memory: u64, under: Under) -> Option<Short> {
+    let member = state
+        .table::<Members>()
+        .get(&String::from(W))
+        .cloned()
+        .expect("the worker is there");
+    place::short_of(state, W, &member, 1, memory, &under)
+}
+
+/// A worker of 8 GiB with a machine of 2 GiB on it, carried on from a point
+/// of 2 GiB; a point of 3 GiB beside, and a third of 1 GiB taken of the
+/// first machine over the first point's layer.
+fn bench(rules: u32, away: bool) -> State {
+    let mut state = at(rules);
+    worker(&mut state, 8 * GIB, 0, away);
+    places(
+        &mut state,
+        &[("lyr-p", 2 * GIB), ("lyr-q", 3 * GIB), ("lyr-r", GIB)],
+    );
+    point(&mut state, "pnt-p", &["lyr-p"]);
+    point(&mut state, "pnt-q", &["lyr-q"]);
+    point(&mut state, "pnt-r", &["lyr-p", "lyr-r"]);
+    machine(&mut state, "mch-1", 2 * GIB, Some("pnt-p"));
+    state
+}
+
+#[test]
+fn from_the_thirteenth_rules_the_point_under_a_machine_counts_beside_its_own_memory() {
+    let twelfth = bench(12, false);
+    assert!(
+        takes(&twelfth, 2 * GIB, Under::Point(String::from("pnt-q"))),
+        "below the thirteenth only machines' own memory counts: 2 + 2 of 8"
+    );
+    let thirteenth = bench(13, false);
+    assert!(
+        !takes(&thirteenth, 2 * GIB, Under::Point(String::from("pnt-q"))),
+        "2 + 2 under it, and 2 + 3 under the new one: 9 of 8"
+    );
+    assert_eq!(
+        short(&thirteenth, 2 * GIB, Under::Point(String::from("pnt-q"))),
+        Some(Short::MayGive {
+            given: 4 * GIB,
+            total: 8 * GIB,
+            times: 1.0,
+            needs: 5 * GIB,
+            point: 3 * GIB,
+            under: 2 * GIB,
+        }),
+        "the words say what the point needs there, through the one reckoning"
+    );
+    assert!(
+        takes(&thirteenth, 2 * GIB, Under::Nothing),
+        "a machine started from nothing: 4 + 2 of 8"
+    );
+}
+
+#[test]
+fn a_layer_several_machines_have_under_them_on_one_worker_is_counted_once() {
+    let state = bench(13, false);
+    assert!(
+        takes(&state, 4 * GIB, Under::Point(String::from("pnt-p"))),
+        "a second fork of the same point shares its layer: 4 + 4 of 8"
+    );
+    assert_eq!(
+        short(&state, 4 * GIB, Under::Point(String::from("pnt-r"))),
+        Some(Short::MayGive {
+            given: 4 * GIB,
+            total: 8 * GIB,
+            times: 1.0,
+            needs: 5 * GIB,
+            point: GIB,
+            under: 2 * GIB,
+        }),
+        "a point taken over the first: only its own layer is more"
+    );
+}
+
+#[test]
+fn a_worker_that_puts_memory_away_is_counted_as_before() {
+    let state = bench(13, true);
+    assert!(takes(&state, 2 * GIB, Under::Point(String::from("pnt-q"))));
+    assert_eq!(
+        short(&state, 7 * GIB, Under::Point(String::from("pnt-q"))),
+        Some(Short::MayGive {
+            given: 2 * GIB,
+            total: 8 * GIB,
+            times: 1.0,
+            needs: 7 * GIB,
+            point: 0,
+            under: 0,
+        })
+    );
+}
+
+#[test]
+fn a_layer_the_worker_already_has_is_not_counted_again_against_its_free_memory() {
+    let mut state = at(13);
+    worker(&mut state, 8 * GIB, 5 * GIB, false);
+    places(&mut state, &[("lyr-q", 2 * GIB)]);
+    point(&mut state, "pnt-q", &["lyr-q"]);
+    assert_eq!(
+        short(&state, 2 * GIB, Under::Point(String::from("pnt-q"))),
+        Some(Short::Memory {
+            free: 3 * GIB,
+            total: 8 * GIB,
+            needs: 4 * GIB,
+            point: 2 * GIB,
+        }),
+        "the layer is not here: 2 + 2 of the 3 free"
+    );
+    let Ok(_) = state.put::<Layers>(proto::StoredLayer {
+        layer: Some(memory("lyr-q")),
+        whole: true,
+        here: vec![String::from(W)],
+    });
+    assert!(
+        takes(&state, 2 * GIB, Under::Point(String::from("pnt-q"))),
+        "the layer is here, in the memory in use already: 2 of the 3 free, and 4 of 8 given"
+    );
+}
+
+#[test]
+fn a_running_machine_s_regions_name_what_is_under_it_and_their_top_is_its_own() {
+    let mut state = at(13);
+    worker(&mut state, 8 * GIB, 0, false);
+    places(&mut state, &[("lyr-p", 2 * GIB), ("lyr-top", 4 * GIB)]);
+    machine(&mut state, "mch-1", 2 * GIB, None);
+    state.put_regions([proto::MachineRegion {
+        machine: String::from("mch-1"),
+        at: 0,
+        size: 2 * GIB,
+        layers: vec![String::from("lyr-p"), String::from("lyr-top")],
+    }]);
+    assert_eq!(
+        short(&state, 5 * GIB, Under::Nothing),
+        Some(Short::MayGive {
+            given: 4 * GIB,
+            total: 8 * GIB,
+            times: 1.0,
+            needs: 5 * GIB,
+            point: 0,
+            under: 2 * GIB,
+        }),
+        "its own 2 and the 2 under it; its top is its own memory"
+    );
+}
+
+#[test]
+fn a_layer_the_pool_holds_no_place_for_counts_nothing() {
+    let mut state = at(13);
+    worker(&mut state, 8 * GIB, 0, false);
+    point(&mut state, "pnt-unready", &["lyr-unready"]);
+    assert!(
+        takes(&state, 8 * GIB, Under::Point(String::from("pnt-unready"))),
+        "placed as below the thirteenth: the worker's own check is the guard"
+    );
+}
+
+#[test]
+fn a_growth_the_twelfth_rules_allowed_is_refused_once_the_point_under_it_counts() {
+    let twelfth = bench(12, false);
+    assert!(place::grows(&twelfth, W, 1, 5 * GIB).is_ok(), "2 + 5 of 8");
+    let thirteenth = bench(13, false);
+    assert!(
+        place::grows(&thirteenth, W, 1, 5 * GIB).is_err(),
+        "2 + 2 under it + 5 of 8"
+    );
+    assert_eq!(
+        short(&thirteenth, 5 * GIB, Under::Nothing),
+        Some(Short::MayGive {
+            given: 4 * GIB,
+            total: 8 * GIB,
+            times: 1.0,
+            needs: 5 * GIB,
+            point: 0,
+            under: 2 * GIB,
+        }),
+        "its words say what the point under it takes of what was given"
+    );
+}

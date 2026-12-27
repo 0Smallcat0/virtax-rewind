@@ -48,12 +48,15 @@ pub fn said(state: &State, status: Status) -> Status {
 /// What a refused machine asked of placement: its processors, the memory
 /// it adds to a worker's, the worker it named if it named one, and the
 /// worker it is kept off (a move's own).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Asked<'a> {
     pub cpus: u32,
     pub more: u64,
     pub named: Option<&'a str>,
     pub not: Option<&'a str>,
+    /// Where the memory under the machine is found, which placement counts
+    /// from the thirteenth rules.
+    pub under: virtax_cluster::apply::Under,
 }
 
 impl<'a> Asked<'a> {
@@ -70,6 +73,7 @@ impl<'a> Asked<'a> {
             more: shape.memory,
             named: None,
             not: None,
+            under: virtax_cluster::apply::Under::Machine(machine.to_owned()),
         }
     }
 
@@ -88,11 +92,16 @@ impl<'a> Asked<'a> {
                 .map_or((0, 0), |shape| (shape.cpus, shape.memory)),
             None => (0, 0),
         };
+        let under = match start.and_then(|start| start.from.as_ref()) {
+            Some(From::Point(from)) => virtax_cluster::apply::Under::Point(from.point.clone()),
+            _ => virtax_cluster::apply::Under::Nothing,
+        };
         Self {
             cpus,
             more,
             named,
             not: None,
+            under,
         }
     }
 }
@@ -159,7 +168,10 @@ fn room_why(state: &State, asked: Asked<'_>) -> Option<String> {
     }
     let mut shorts = Vec::with_capacity(workers.len());
     for (name, member) in workers {
-        shorts.push((name, short_of(state, name, member, asked.cpus, asked.more)?));
+        shorts.push((
+            name,
+            short_of(state, name, member, asked.cpus, asked.more, &asked.under)?,
+        ));
     }
     let kind = |short: &Short| match short {
         Short::Processors { .. } => "processors",
@@ -191,17 +203,25 @@ fn clause(name: &str, short: &virtax_cluster::apply::Short) -> String {
         Short::Processors { has, needs } => {
             format!("{name} has {has} processors and the machine needs {needs}")
         }
-        Short::Memory { free, total, needs } => format!(
-            "{name} has {} free of {} and the machine needs {}",
+        Short::Memory {
+            free,
+            total,
+            needs,
+            point,
+        } => format!(
+            "{name} has {} free of {} and the machine needs {}{}",
             gib(free),
             gib(total),
-            gib(needs)
+            gib(needs),
+            of_the_point(point)
         ),
         Short::MayGive {
             given,
             total,
             times,
             needs,
+            point,
+            under,
         } => {
             #[expect(
                 clippy::cast_precision_loss,
@@ -211,13 +231,39 @@ fn clause(name: &str, short: &virtax_cluster::apply::Short) -> String {
             )]
             let most = (total as f64 * times) as u64;
             format!(
-                "{name} has given {} of the {} it may give ({} times {times}) and the machine needs {}",
+                "{name} has given {}{} of the {} it may give ({} times {times}) and the machine needs {}{}",
                 gib(given),
+                of_its_points(under),
                 gib(most),
                 gib(total),
-                gib(needs)
+                gib(needs),
+                of_the_point(point)
             )
         }
+    }
+}
+
+/// What of a machine's need its point's memory is, from the thirteenth
+/// rules, said after it: nothing when the point needs nothing more there.
+fn of_the_point(point: u64) -> String {
+    match point {
+        0 => String::new(),
+        point => format!(
+            ", and the point it starts from needs {} more there",
+            gib(point)
+        ),
+    }
+}
+
+/// What of a worker's given is the memory under its machines, from the
+/// thirteenth rules, said after it: nothing when there is none.
+fn of_its_points(under: u64) -> String {
+    match under {
+        0 => String::new(),
+        under => format!(
+            " ({} of it the memory of the points its machines start from)",
+            gib(under)
+        ),
     }
 }
 
