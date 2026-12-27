@@ -267,8 +267,8 @@ pub struct Named {
     /// The sockets of the vmms that listen but did not say in time: a vmm in
     /// the middle of a capture, a hibernation or a resize holds what it
     /// would say with, and the file it names may be read next. While any is
-    /// here, nothing is removed.
-    pub unanswered: BTreeSet<PathBuf>,
+    /// here, nothing is removed. Each with what it answered instead.
+    pub unanswered: std::collections::BTreeMap<PathBuf, String>,
 }
 
 /// What the vmm on `socket` says its machine sees.
@@ -276,13 +276,18 @@ enum Said {
     File(PathBuf),
     /// It answered, and names no file: a spare, or a machine with no assets.
     Nothing,
-    /// It listens and did not say in time, or failed to.
-    Unanswered,
+    /// It listens and did not say in time, or failed to: why.
+    Unanswered(String),
     /// Nothing listens there: what is left of a vmm that ended.
     Gone,
 }
 
 async fn ask(socket: PathBuf) -> (PathBuf, Said) {
+    #[cfg(test)]
+    assert!(
+        !socket.ends_with("vmm.panics.sock"),
+        "an ask that panics, for a test"
+    );
     let mut orders = crate::vmm::orders(&socket);
     let said = match tokio::time::timeout(ASKING, orders.seen(virtax_vmm::SeenRequest {})).await {
         Ok(Ok(seen)) => {
@@ -293,7 +298,14 @@ async fn ask(socket: PathBuf) -> (PathBuf, Said) {
             }
         }
         Ok(Err(status)) if status.code() == tonic::Code::FailedPrecondition => Said::Nothing,
-        _ if crate::vmm::listened(&socket) => Said::Unanswered,
+        Ok(Err(status)) if crate::vmm::listened(&socket) => Said::Unanswered(format!(
+            "it answered {:?}: {}",
+            status.code(),
+            status.message()
+        )),
+        Err(_) if crate::vmm::listened(&socket) => {
+            Said::Unanswered(format!("it did not answer within {} s", ASKING.as_secs()))
+        }
         _ => Said::Gone,
     };
     (socket, said)
@@ -319,26 +331,37 @@ pub async fn named_by_vmms(vmms: &Path) -> Named {
         })
         .collect();
     let mut asking = tokio::task::JoinSet::new();
+    // Which socket each ask is of: one whose task panicked is unanswered,
+    // as one that did not say in time is.
+    let mut asked_of = std::collections::HashMap::new();
     let mut sockets = sockets.into_iter();
     loop {
         while asking.len() < ASKED_AT_ONCE {
             let Some(socket) = sockets.next() else {
                 break;
             };
-            asking.spawn(ask(socket));
+            let task = asking.spawn(ask(socket.clone()));
+            asked_of.insert(task.id(), socket);
         }
-        let Some(asked) = asking.join_next().await else {
+        let Some(asked) = asking.join_next_with_id().await else {
             break;
         };
-        let Ok((socket, said)) = asked else {
-            continue;
+        let (socket, said) = match asked {
+            Ok((_, asked)) => asked,
+            Err(failed) => match asked_of.remove(&failed.id()) {
+                Some(socket) => (
+                    socket,
+                    Said::Unanswered(format!("asking it failed: {failed}")),
+                ),
+                None => continue,
+            },
         };
         match said {
             Said::File(file) => {
                 named.files.insert(file);
             }
-            Said::Unanswered => {
-                named.unanswered.insert(socket);
+            Said::Unanswered(why) => {
+                named.unanswered.insert(socket, why);
             }
             Said::Nothing | Said::Gone => {}
         }
@@ -414,10 +437,12 @@ pub async fn keep(
     let mut said_unanswered: BTreeSet<PathBuf> = BTreeSet::new();
     loop {
         let named = named_by_vmms(&vmms).await;
-        for socket in named.unanswered.difference(&said_unanswered) {
-            tracing::warn!(socket = %socket.display(), "a vmm here did not say what assets its machine sees: no assets seen here are removed until it does");
+        for (socket, why) in &named.unanswered {
+            if !said_unanswered.contains(socket) {
+                tracing::warn!(socket = %socket.display(), why, "a vmm here did not say what assets its machine sees ({why}): no assets seen here are removed until it does");
+            }
         }
-        said_unanswered.clone_from(&named.unanswered);
+        said_unanswered = named.unanswered.keys().cloned().collect();
         let (cache, guest) = (cache.clone(), guest.clone());
         let passed = tokio::task::spawn_blocking(move || {
             pass(&cache, guest.as_deref(), &named, BUDGET, &|| {

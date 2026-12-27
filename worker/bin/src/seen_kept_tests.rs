@@ -349,8 +349,11 @@ async fn a_vmm_that_listens_and_does_not_say_in_time_stops_the_pass_and_one_gone
     let named = named_by_vmms(vmms.path()).await;
     assert_eq!(
         named.unanswered,
-        BTreeSet::from([slow.clone()]),
-        "{named:?}"
+        std::collections::BTreeMap::from([(
+            slow.clone(),
+            String::from("it did not answer within 2 s")
+        )]),
+        "it is unanswered, and says why: {named:?}"
     );
     assert!(named.files.is_empty());
     let cache = tempfile::tempdir().unwrap();
@@ -370,4 +373,26 @@ async fn a_vmm_that_listens_and_does_not_say_in_time_stops_the_pass_and_one_gone
     );
     let swept = pass(cache.path(), None, &named, 0, &|| Some(0));
     assert_eq!(swept.removed, vec![old.clone()], "the pass goes on");
+}
+
+#[tokio::test]
+async fn an_ask_that_panics_is_unanswered_and_stops_the_pass() {
+    let vmms = tempfile::tempdir().unwrap();
+    let panics = vmms.path().join("vmm.panics.sock");
+    let _listening = std::os::unix::net::UnixListener::bind(&panics).unwrap();
+    let named = named_by_vmms(vmms.path()).await;
+    assert!(
+        named
+            .unanswered
+            .get(&panics)
+            .is_some_and(|why| why.starts_with("asking it failed: ")),
+        "{named:?}"
+    );
+    let cache = tempfile::tempdir().unwrap();
+    let old = seen(cache.path(), "ba01", MIB, 30 * HOUR);
+    assert_eq!(
+        pass(cache.path(), None, &named, 0, &|| Some(0)),
+        Swept::default()
+    );
+    assert!(old.exists());
 }
