@@ -394,12 +394,18 @@ fn a_url_s_password_is_not_shown_whatever_it_holds() {
         "https://user:pa/SECRET@host.example/p?sig=SIG",
         "https://user:pa?SECRET@host.example/p",
         "https://user:pa#SECRET@host.example/p",
-        "https://user:123/SECRET@host.example/p",
         "https://user:pa SECRET@host.example/p",
     ] {
         assert_eq!(crate::shown_url(url), "https://host.example/p", "{url}");
     }
-    assert_eq!(crate::shown_url("https://[SECRET/p"), "the URL");
+    for url in [
+        "https://[SECRET/p",
+        "https://user:123/SECRET@host.example/p",
+        "https://host.example/x?email=a@b.example",
+        "https://host.example/npm/@scope/x",
+    ] {
+        assert_eq!(crate::shown_url(url), "the URL", "{url}");
+    }
 }
 
 /// A query in a URL, as a presigned URL carries its signature.

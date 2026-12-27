@@ -62,7 +62,7 @@ func TestAURLThatDoesNotParseIsNotRepeated(t *testing.T) {
 	}
 }
 
-func TestAnErrorAnswerIsSaidByItsStatusAndCodesAndABoundedBodyWithoutCredentials(t *testing.T) {
+func TestAnErrorAnswerIsSaidByItsStatusAndCodesAloneNeverByTheServersText(t *testing.T) {
 	answer := func(status int, body string) error {
 		request, _ := http.NewRequest(http.MethodGet, "https://registry.example/v2/app/blobs/sha256:ab?X-Amz-Signature=SECRETURL", nil)
 		return transport.CheckError(&http.Response{
@@ -71,23 +71,61 @@ func TestAnErrorAnswerIsSaidByItsStatusAndCodesAndABoundedBodyWithoutCredentials
 			Body:       io.NopCloser(strings.NewReader(body)),
 		}, http.StatusOK)
 	}
-	echoed := "Authorization: Basic SECRETBASIC\n" +
-		"WWW-Authenticate: Bearer SECRETBEARER\n" +
-		"GET /v2/app/blobs/sha256:ab?X-Amz-Signature=SECRETPATH HTTP/1.1\n" +
-		`{"url":"https:\/\/store.example\/x?sig=SECRETJSON","authorization":"SECRETFIELD"}` + "\n" +
-		strings.Repeat("x", 1024) + "SECRETTAIL"
-	said := withoutSecrets(spoken(fmt.Errorf("layer 0: %w", answer(http.StatusForbidden, echoed))))
-	if strings.Contains(said, "SECRET") {
-		t.Errorf("%q holds a secret", said)
-	}
-	if !strings.HasPrefix(said, "layer 0: GET https://registry.example/v2/app/blobs/sha256:ab: unexpected status code 403 Forbidden: ") {
-		t.Errorf("the status line is said: %q", said)
-	}
-	if len(said) > bodyBound+200 {
-		t.Errorf("the body is said only up to its bound: %d bytes", len(said))
-	}
-	coded := withoutSecrets(spoken(answer(http.StatusUnauthorized, `{"errors":[{"code":"UNAUTHORIZED","message":"authentication required","detail":"SECRETDETAIL"}]}`)))
-	if coded != "GET https://registry.example/v2/app/blobs/sha256:ab: UNAUTHORIZED: authentication required" {
-		t.Errorf("a coded answer is said by its code and message: %q", coded)
+	const at = "layer 0: GET https://registry.example/v2/app/blobs/sha256:ab: "
+	for _, each := range []struct{ body, said string }{
+		{"<Error><Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated does not match</Message>" +
+			"<SignatureProvided>SECRETSIG</SignatureProvided><StringToSign>AWS4-HMAC-SHA256\n20261227T000000Z</StringToSign>" +
+			"<CanonicalRequest>GET\n/x\nX-Amz-Credential=SECRETCRED&amp;X-Amz-Signature=SECRETSIG</CanonicalRequest></Error>",
+			"unexpected status code 403 Forbidden: SignatureDoesNotMatch"},
+		{"<Error><Code>Access Denied SECRETXML</Code></Error>", "unexpected status code 403 Forbidden: " + notSaid},
+		{"Authorization: AWS4-HMAC-SHA256 Credential=AKIASECRET/20261227/us-east-1/s3/aws4_request, Signature=SECRETSIG\n" +
+			"X-Amz-Security-Token: SECRETTOKEN\nCookie: session=SECRETCOOKIE\n" +
+			"bearer SECRETLOWER basic SECRETBASIC BEARER SECRETUPPER\n" +
+			`{"token":"SECRETJSON","expires_in":300} "access_token":"SECRETACCESS","refresh_token":"SECRETREFRESH"` + "\n" +
+			"access_token=SECRETFORM&expires_in=300 token=SECRETBARE", "unexpected status code 403 Forbidden"},
+		{`{"errors":[{"code":"UNAUTHORIZED","message":"invalid credentials: bearer eyJSECRET","detail":"SECRETDETAIL"}]}`,
+			"unexpected status code 403 Forbidden: UNAUTHORIZED"},
+		{`{"errors":[{"code":"DENIED","message":"invalid token SECRETDENIED"},{"code":"bad code SECRETCODE","message":"x"}]}`,
+			"unexpected status code 403 Forbidden: DENIED, " + notSaid},
+	} {
+		said := withoutSecrets(spoken(fmt.Errorf("layer 0: %w", answer(http.StatusForbidden, each.body))))
+		if strings.Contains(said, "SECRET") {
+			t.Errorf("%q holds a secret", said)
+		}
+		if said != at+each.said {
+			t.Errorf("an error answer is said by its status and codes alone: %q", said)
+		}
+		if said := spoken(&reworded{answer(http.StatusForbidden, each.body)}); said != at[len("layer 0: "):]+each.said {
+			t.Errorf("an error answer wrapped in other words is said alone: %q", said)
+		}
 	}
 }
+
+func TestGosOwnWordsHoldNoCredentialNorFragmentNorAWrongHost(t *testing.T) {
+	for _, reason := range []string{
+		"redirect to [//store.example/x#token=SECRETFRAG]",
+		"asked with bearer SECRETLOWER and BASIC SECRETUPPER",
+	} {
+		if said := withoutSecrets(reason); strings.Contains(said, "SECRET") {
+			t.Errorf("%q holds a secret", said)
+		}
+	}
+	for raw, said := range map[string]string{
+		"https://host.example/x?email=a@b.example":  "the URL",
+		"https://host.example/npm/@scope/x":         "the URL",
+		"https://user:123/SECRET@host.example/p":    "the URL",
+		"https://user:pa/SECRET@host.example/p":     "https://host.example/p",
+		"https://user:SECRET@host.example:5000/v2/": "https://host.example:5000/v2/",
+	} {
+		if got := shown(raw); got != said {
+			t.Errorf("shown(%q) is %q, not %q", raw, got, said)
+		}
+	}
+}
+
+// reworded wraps an error in words other than its own.
+type reworded struct{ err error }
+
+func (r *reworded) Error() string { return "it failed: " + strings.ToUpper(r.err.Error()) }
+
+func (r *reworded) Unwrap() error { return r.err }

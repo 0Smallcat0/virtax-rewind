@@ -153,13 +153,15 @@ func passingStatus(code int) bool {
 	return code == http.StatusTooManyRequests || code == http.StatusRequestTimeout || code >= 500
 }
 
-// statusError is a server's answer to a URL other than 200.
+// statusError is a server's answer to a URL other than 200, said by its
+// number and Go's words for it, never the server's reason phrase.
 type statusError struct {
-	code   int
-	status string
+	code int
 }
 
-func (e *statusError) Error() string { return "the server answered " + e.status }
+func (e *statusError) Error() string {
+	return fmt.Sprintf("the server answered %d %s", e.code, http.StatusText(e.code))
+}
 
 type stalling struct {
 	ctx    context.Context
@@ -503,7 +505,7 @@ func virtax_images_from_url(url, reachText *C.char, stallMillis C.uint64_t, writ
 	}
 	defer answer.Body.Close()
 	if answer.StatusCode != http.StatusOK {
-		return into.failed(&statusError{code: answer.StatusCode, status: answer.Status}, reason)
+		return into.failed(&statusError{code: answer.StatusCode}, reason)
 	}
 	body := &watched{from: answer.Body, stalling: stalling}
 	if _, err := io.CopyBuffer(into, body, make([]byte, 1<<20)); err != nil {
@@ -543,14 +545,23 @@ func unnamed(err error) error {
 
 // shown is raw without its user, query and fragment: its scheme, host and
 // path alone.
+//
+// All up to the last '@' is left out before it is read, as a password may
+// hold a '/', '?' or '#'; when that changes the host the whole URL reads
+// to (an '@' in its path or query), or what is left does not read as a URL
+// with a host, it is "the URL".
 func shown(raw string) string {
+	unnamed := raw
 	if scheme, rest, ok := strings.Cut(raw, "://"); ok {
 		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
-			raw = scheme + "://" + rest[at+1:]
+			unnamed = scheme + "://" + rest[at+1:]
 		}
 	}
-	parsed, err := neturl.Parse(raw)
+	parsed, err := neturl.Parse(unnamed)
 	if err != nil || parsed.Host == "" {
+		return "the URL"
+	}
+	if whole, err := neturl.Parse(raw); err == nil && whole.Host != parsed.Host {
 		return "the URL"
 	}
 	return (&neturl.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String()

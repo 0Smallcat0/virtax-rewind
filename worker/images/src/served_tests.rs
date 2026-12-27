@@ -523,11 +523,11 @@ fn a_registry_that_answers_too_many_requests_with_no_body_is_busy_not_no_such_im
 }
 
 #[test]
-fn a_registry_s_errors_of_its_own_are_busy_in_its_words() {
+fn a_registry_s_errors_of_its_own_are_busy_by_their_codes_and_status() {
     for (answer, words) in [
         (
             too_many_requests(),
-            "TOOMANYREQUESTS: You have reached your unauthenticated pull rate limit.",
+            "429 Too Many Requests: TOOMANYREQUESTS",
         ),
         (
             ("503 Service Unavailable", Vec::new()),
@@ -542,7 +542,7 @@ fn a_registry_s_errors_of_its_own_are_busy_in_its_words() {
         let (image, digest) = served_busy(vec![Layer::tar(a_tar())], usize::MAX, answer);
         let resolved = resolve_for(&image, None, &known(&image), Architecture::of_this_host());
         assert!(
-            matches!(&resolved, Err(ImageError::Busy { reason, .. }) if reason.contains(words)),
+            matches!(&resolved, Err(ImageError::Busy { reason, .. }) if reason.contains(words) && !reason.contains("You have reached") && !reason.contains("<html>")),
             "{status}: {resolved:?}"
         );
         if status.starts_with("503") {

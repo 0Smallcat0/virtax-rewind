@@ -437,8 +437,9 @@ pub fn asked_again(times: u32, since: std::time::SystemTime, pause: std::time::D
 /// `url` as reasons and logs say it: its scheme, host and path, without its
 /// user, query or fragment, which may carry a secret (a presigned URL's
 /// signature). All up to the last '@' is left out before it is read, as a
-/// password may hold a '/', '?' or '#'; a URL that does not read so is "the
-/// URL".
+/// password may hold a '/', '?' or '#'; when that changes the host the
+/// whole URL reads to (an '@' in its path or query), or what is left does
+/// not read as a URL with a host, it is "the URL".
 pub fn shown_url(url: &str) -> String {
     let unnamed = match url.split_once("://") {
         Some((scheme, rest)) => match rest.rsplit_once('@') {
@@ -447,15 +448,20 @@ pub fn shown_url(url: &str) -> String {
         },
         None => return String::from("the URL"),
     };
-    match url::Url::parse(&unnamed) {
-        Ok(parsed) => match parsed.host_str() {
-            Some(host) => match parsed.port() {
-                Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
-                None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
-            },
-            None => String::from("the URL"),
-        },
-        Err(_) => String::from("the URL"),
+    let Ok(parsed) = url::Url::parse(&unnamed) else {
+        return String::from("the URL");
+    };
+    let Some(host) = parsed.host_str() else {
+        return String::from("the URL");
+    };
+    if let Ok(whole) = url::Url::parse(url)
+        && (whole.host_str(), whole.port()) != (Some(host), parsed.port())
+    {
+        return String::from("the URL");
+    }
+    match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
+        None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
     }
 }
 

@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
@@ -18,74 +17,83 @@ import (
 // it is said without its user, query and fragment, which may carry a
 // password or a signature (a registry's redirect to its storage, a
 // presigned URL), whatever wrapped the error that named it, quoted or not,
-// percent-encoded or escaped; a path's query is left out too, so is the
-// value of an Authorization header and the word after Basic or Bearer; and a
-// token server's answer that holds no token is not repeated, as it may hold
-// another credential. What cannot be told apart is left out: leaving out
-// more loses no secret.
+// percent-encoded or escaped; a path's query and fragment are left out too,
+// so is the value of an Authorization header and the word after Basic or
+// Bearer, however written; and a token server's answer that holds no token
+// is not repeated, as it may hold another credential. What cannot be told
+// apart is left out: leaving out more loses no secret.
 func told(reason string) *C.char {
 	return C.CString(withoutSecrets(reason))
 }
 
-// toldOf is err told as told tells it, a registry's error answer said by its
-// status, codes and messages, and of its body only the first bodyBound
-// bytes.
+// toldOf is err told as told tells it, a server's error answer said only
+// by what this side knows of it: no text the server sent is repeated.
 func toldOf(err error) *C.char {
 	return told(spoken(err))
 }
-
-// bodyBound is how much of an error answer's body a reason says.
-const bodyBound = 512
 
 func spoken(err error) string {
 	said := err.Error()
 	var answer *transport.Error
 	if errors.As(err, &answer) {
-		said = strings.Replace(said, answer.Error(), answerSaid(answer), 1)
+		whole := answer.Error()
+		if !strings.Contains(said, whole) {
+			// Wrapped in words other than its own: said alone.
+			return answerSaid(answer)
+		}
+		said = strings.Replace(said, whole, answerSaid(answer), 1)
 	}
 	return said
 }
 
+var (
+	// registryCode is the shape of a registry's error code that is said.
+	registryCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+	// storageCode is the shape of an XML error's code (S3, GCS) that is said.
+	storageCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.]{0,63}$`)
+	// xmlCode is an XML error's code.
+	xmlCode = regexp.MustCompile(`<Code>([^<]*)</Code>`)
+)
+
+// notSaid stands for an error code of another shape.
+const notSaid = "an error code not said"
+
+// answerSaid is a server's error answer by its method, its URL as shown, its
+// status as Go words it, and the codes of its errors: a registry's, or an
+// XML error's <Code>, each only of the shape such a code has. Nothing else
+// of the body, nor any message or detail, is said.
 func answerSaid(answer *transport.Error) string {
 	var said strings.Builder
 	if answer.Request != nil && answer.Request.URL != nil {
 		said.WriteString(answer.Request.Method + " " + shown(answer.Request.URL.String()) + ": ")
 	}
-	switch len(answer.Errors) {
-	case 0:
-		status := fmt.Sprintf("unexpected status code %d %s", answer.StatusCode, http.StatusText(answer.StatusCode))
-		said.WriteString(status)
-		whole := answer.Error()
-		if at := strings.Index(whole, status+": "); at >= 0 {
-			said.WriteString(": " + bounded(whole[at+len(status)+2:]))
+	said.WriteString(statusSaid(answer.StatusCode))
+	var codes []string
+	for _, one := range answer.Errors {
+		codes = append(codes, codeSaid(registryCode, string(one.Code)))
+	}
+	if len(codes) == 0 {
+		if found := xmlCode.FindStringSubmatch(answer.Error()); found != nil {
+			codes = append(codes, codeSaid(storageCode, found[1]))
 		}
-	case 1:
-		said.WriteString(diagnostic(answer.Errors[0]))
-	default:
-		var each []string
-		for _, one := range answer.Errors {
-			each = append(each, diagnostic(one))
-		}
-		said.WriteString("multiple errors returned: " + strings.Join(each, "; "))
+	}
+	if len(codes) > 0 {
+		said.WriteString(": " + strings.Join(codes, ", "))
 	}
 	return said.String()
 }
 
-// diagnostic is a registry's error by its code and message: its detail may
-// be anything, and as long as the server likes.
-func diagnostic(one transport.Diagnostic) string {
-	return fmt.Sprintf("%s: %s", one.Code, bounded(one.Message))
+func codeSaid(shape *regexp.Regexp, code string) string {
+	if shape.MatchString(code) {
+		return code
+	}
+	return notSaid
 }
 
-func bounded(body string) string {
-	if len(body) <= bodyBound {
-		return body
-	}
-	end := bodyBound
-	for end > 0 && !utf8.RuneStart(body[end]) {
-		end--
-	}
-	return body[:end] + " (the rest left out)"
+// statusSaid is a status by its number and Go's words for it, never the
+// server's reason phrase.
+func statusSaid(code int) string {
+	return fmt.Sprintf("unexpected status code %d %s", code, http.StatusText(code))
 }
 
 // noToken is how go-containerregistry begins a reason that repeats a token
@@ -100,7 +108,7 @@ var (
 	// a field of JSON.
 	authorization = regexp.MustCompile(`(?i)(authorization"?\s*[:=]\s*)[^\r\n]*`)
 	// credential is the word after a scheme of HTTP authentication.
-	credential = regexp.MustCompile(`\b(Basic|Bearer)( +)[^\s"',;]+`)
+	credential = regexp.MustCompile(`(?i)\b(Basic|Bearer)( +)[^\s"',;]+`)
 )
 
 func withoutSecrets(reason string) string {
@@ -233,12 +241,12 @@ func withoutURLs(line string) string {
 	}
 }
 
-// withoutQuery is line without the query of a path that names no scheme
-// ("/v2/a/blobs/x?X-Amz-Signature=…"): from a '?' between two words' bytes
-// to the end of the line.
+// withoutQuery is line without the query or fragment of a path that names
+// no scheme ("/v2/a/blobs/x?X-Amz-Signature=…", "[//store.example/x#…]"):
+// from a '?' or '#' between two words' bytes to the end of the line.
 func withoutQuery(line string) string {
 	for at := 1; at+1 < len(line); at++ {
-		if line[at] == '?' && !space(line[at-1]) && !space(line[at+1]) {
+		if (line[at] == '?' || line[at] == '#') && !space(line[at-1]) && !space(line[at+1]) {
 			return line[:at]
 		}
 	}
