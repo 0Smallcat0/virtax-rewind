@@ -182,6 +182,9 @@ struct Writing {
     /// What the client asked to change that is not the file's bytes or mode:
     /// its times and its owner, set once it is written at its close.
     then: Settings,
+    /// Opened for a new file (exclusive): written at the close only where
+    /// nothing is then, and refused if anything is.
+    new: bool,
 }
 
 /// A directory opened to be listed: its path until the first READDIR, then
@@ -423,6 +426,7 @@ impl Answering {
             change,
             charge,
             then: Settings::default(),
+            new: flags.contains(OpenFlags::EXCLUDE),
         })))
     }
 
@@ -484,6 +488,7 @@ impl Answering {
             change,
             charge,
             then,
+            new,
             ..
         } = writing;
         if change == Change::Unchanged {
@@ -503,11 +508,21 @@ impl Answering {
             }
         };
         let (written, ()) = tokio::join!(
-            self.init.write(path.clone(), mode, Some(size), arrive),
+            self.init.write(path.clone(), mode, Some(size), new, arrive),
             sending
         );
         drop(charge);
         written.map_err(|failed| refused(&failed))?;
+        // An owner given clears the set-id bits of the mode just written:
+        // the mode goes again in the last set, with the owner, which init
+        // sets first, so that the file keeps the mode it was given.
+        let then = match (then.uid.is_some() || then.gid.is_some(), mode) {
+            (true, Some(mode)) => Settings {
+                mode: Some(mode),
+                ..then
+            },
+            _ => then,
+        };
         self.set_then(path, then).await
     }
 
@@ -1059,6 +1074,110 @@ mod tests {
         let raw = russh_sftp::client::RawSftpSession::new(client);
         raw.init().await.unwrap();
         raw
+    }
+
+    /// A file written through the gateway keeps the mode it was given, its
+    /// set-id bits among it, whatever owner it is given: the owner given
+    /// while it is written does not take them at its close.
+    #[tokio::test]
+    async fn a_written_file_keeps_its_set_id_bits_whatever_owner_it_is_given() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let (own, group) = {
+            let root = std::fs::metadata(root.path()).unwrap();
+            (root.uid(), root.gid())
+        };
+        let raw = raw(Backend::fake(root.path().to_path_buf())).await;
+        let handle = raw
+            .open(
+                "/tool",
+                OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::TRUNCATE,
+                FileAttributes::empty(),
+            )
+            .await
+            .unwrap()
+            .handle;
+        raw.write(handle.clone(), 0, b"#!/bin/sh\n".to_vec())
+            .await
+            .unwrap();
+        raw.fsetstat(
+            handle.clone(),
+            asked(|attrs| {
+                attrs.permissions = Some(0o4755);
+                attrs.uid = Some(own);
+                attrs.gid = Some(group);
+            }),
+        )
+        .await
+        .unwrap();
+        raw.close(handle).await.unwrap();
+        let written = std::fs::metadata(root.path().join("tool")).unwrap();
+        assert_eq!(written.permissions().mode() & 0o7777, 0o4755);
+        assert_eq!((written.uid(), written.gid()), (own, group));
+    }
+
+    /// An sftp open that asks for a new file is refused, and writes nothing,
+    /// if anything is at the path when the file is written at its close:
+    /// of two such opens the second close is refused, and a file made at the
+    /// path meanwhile is kept.
+    #[tokio::test]
+    async fn an_open_for_a_new_file_writes_only_where_nothing_is_at_its_close() {
+        let root = tempfile::tempdir().unwrap();
+        let one = raw(Backend::fake(root.path().to_path_buf())).await;
+        let other = raw(Backend::fake(root.path().to_path_buf())).await;
+        let new = OpenFlags::CREATE | OpenFlags::WRITE | OpenFlags::EXCLUDE;
+        let first = one
+            .open("/lock", new, FileAttributes::empty())
+            .await
+            .unwrap()
+            .handle;
+        let second = other
+            .open("/lock", new, FileAttributes::empty())
+            .await
+            .unwrap()
+            .handle;
+        one.write(first.clone(), 0, b"one".to_vec()).await.unwrap();
+        other
+            .write(second.clone(), 0, b"other".to_vec())
+            .await
+            .unwrap();
+        assert_eq!(code_of(one.close(first).await), StatusCode::Ok);
+        assert_ne!(code_of(other.close(second).await), StatusCode::Ok);
+        assert_eq!(std::fs::read(root.path().join("lock")).unwrap(), b"one");
+
+        let late = one
+            .open("/late", new, FileAttributes::empty())
+            .await
+            .unwrap()
+            .handle;
+        one.write(late.clone(), 0, b"from sftp".to_vec())
+            .await
+            .unwrap();
+        std::fs::write(root.path().join("late"), b"from the machine").unwrap();
+        assert_ne!(code_of(one.close(late).await), StatusCode::Ok);
+        assert_eq!(
+            std::fs::read(root.path().join("late")).unwrap(),
+            b"from the machine"
+        );
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "nothing else is left: {left:?}");
+
+        // A link put at the path after the open is something there too:
+        // nothing is written through it.
+        let linked = one
+            .open("/linked", new, FileAttributes::empty())
+            .await
+            .unwrap()
+            .handle;
+        one.write(linked.clone(), 0, b"through".to_vec())
+            .await
+            .unwrap();
+        std::os::unix::fs::symlink("elsewhere", root.path().join("linked")).unwrap();
+        assert_ne!(code_of(one.close(linked).await), StatusCode::Ok);
+        assert!(root.path().join("elsewhere").symlink_metadata().is_err());
     }
 
     /// What stands in for init where the gateway is tried answers remove as

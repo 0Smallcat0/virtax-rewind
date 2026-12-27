@@ -479,6 +479,7 @@ impl virtax_init_proto::files::files_server::Files for Files {
             size,
             bytes,
             user,
+            new,
         } = arrived_in_time(&mut incoming)
             .await?
             .ok_or(Failure::BadPath)?;
@@ -486,7 +487,7 @@ impl virtax_init_proto::files::files_server::Files for Files {
         let place = self.place()?;
         let (arrivals, arrived) = mpsc::channel(8);
         let answered = as_user(place, user, move |place| {
-            ops::write(place, &given, mode, size, arrived)
+            ops::write(place, &given, mode, size, new.unwrap_or(false), arrived)
         });
         let mut next = bytes.map(|chunk| {
             Ok(Some(WriteRequest {

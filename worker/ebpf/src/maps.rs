@@ -1,16 +1,15 @@
 use core::intrinsics::{AtomicOrdering, atomic_xadd};
 
 use aya_ebpf::bindings::{BPF_ANY, BPF_F_NO_PREALLOC, BPF_NOEXIST, TC_ACT_SHOT};
-use aya_ebpf::helpers::bpf_ktime_get_ns;
+use aya_ebpf::helpers::{bpf_ktime_get_coarse_ns, bpf_ktime_get_ns};
 use aya_ebpf::macros::map;
 use aya_ebpf::maps::lpm_trie::Key;
 use aya_ebpf::maps::{Array, HashMap, LpmTrie, LruHashMap, PerCpuArray};
 use virtax_fabric_maps::{Reached, Ways};
 use virtax_network_maps::{
     Address, Back, Block, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, MOST_BLOCKS, Net,
-    Pointed,
-    Range, Scoped, SingleNodeConfig, Tap, Through, Trace, flags, host, most, reason, scope,
-    single_node_port,
+    Pointed, Range, Scoped, SingleNodeConfig, Tap, Through, Trace, flags, host, most, protocol,
+    reason, scope, single_node_port,
 };
 
 use crate::packet::tcp;
@@ -447,6 +446,20 @@ const STATE: u64 = 7;
 /// nanoseconds: its segments still in flight and a FIN or a last ACK sent
 /// again, for as long as a TCP stack keeps a closed connection waiting.
 const TAIL: u64 = 120_000_000_000;
+/// How long a UDP flow a node opened to a machine is answered after either
+/// side last sent on it, in nanoseconds of the coarse monotonic clock, whose
+/// tick is nothing against it. That clock does not count a suspend, and a
+/// worker in service is never suspended.
+const DATAGRAMS_LAST: u64 = 120_000_000_000;
+/// How old the time a UDP flow's record keeps may be before a datagram on
+/// it writes it again, in nanoseconds: a second, nothing against
+/// [`DATAGRAMS_LAST`], so that most datagrams write nothing.
+const DATAGRAM_KEPT_FOR: u64 = 1_000_000_000;
+
+fn coarse_now() -> u64 {
+    // SAFETY: bpf_ktime_get_coarse_ns has no preconditions.
+    unsafe { bpf_ktime_get_coarse_ns() }
+}
 
 fn ended_now() -> u64 {
     // SAFETY: bpf_ktime_get_ns has no preconditions.
@@ -476,6 +489,21 @@ pub fn node_opened(key: &FlowKey, state: u64) {
     };
     if after > u64::from(most::BY_NODES) {
         dropped(reason::EVICTED);
+    }
+}
+
+/// Keeps the record of `key` (its machine the destination) as this node
+/// sends a UDP datagram on it: the time it was sent.
+pub fn node_sent_datagram(key: &FlowKey) {
+    let now = coarse_now();
+    match BY_NODES.get_ptr_mut(key) {
+        // SAFETY: the pointer is the map's value for this key, valid for the program's run; 8-byte loads and stores cannot tear.
+        Some(at) => unsafe {
+            if now.saturating_sub(at.read_volatile()) >= DATAGRAM_KEPT_FOR {
+                at.write_volatile(now);
+            }
+        },
+        None => node_opened(key, now),
     }
 }
 
@@ -516,11 +544,28 @@ pub fn node_sent(key: &FlowKey, flags: u8) {
 /// record. A reset ends it, and so does the machine's acknowledgement once
 /// both sides closed, while a FIN notes that the machine closed. What comes
 /// on a connection that ended still passes for [`TAIL`] after its end; past
-/// it the record goes, and nothing passes.
+/// it the record goes, and nothing passes. A UDP flow passes for
+/// [`DATAGRAMS_LAST`] after either side last sent on it, and each datagram
+/// that passes keeps it; past it the record goes, and nothing passes.
 pub fn answered(key: &FlowKey, flags: u8) -> bool {
     let Some(state) = BY_NODES.get_ptr_mut(key) else {
         return false;
     };
+    if key.protocol == protocol::UDP {
+        let at = coarse_now();
+        // SAFETY: the pointer is the map's value for this key, valid for the program's run; an 8-byte value read and written whole.
+        let sent = unsafe { state.read_volatile() };
+        let idle = at.saturating_sub(sent);
+        if idle >= DATAGRAMS_LAST {
+            let _ = BY_NODES.remove(key);
+            return false;
+        }
+        if idle >= DATAGRAM_KEPT_FOR {
+            // SAFETY: as above.
+            unsafe { state.write_volatile(at) };
+        }
+        return true;
+    }
     // SAFETY: the pointer is the map's value for this key, valid for the program's run; an 8-byte value read and written whole.
     let now = unsafe { state.read_volatile() };
     if now & ENDED != 0 {

@@ -215,6 +215,11 @@ impl Listed {
     }
 }
 
+/// What init says of a file asked for as new on a file system that cannot put
+/// a file only where nothing is.
+pub const NO_NEW_FILE: &str =
+    "this file system cannot put a file only where nothing is: the new file is not written";
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FileFailed {
     #[error("nothing is at this path")]
@@ -237,6 +242,10 @@ pub enum FileFailed {
     CrossDevice(FilePath),
     #[error("the file system cannot be written")]
     ReadOnly(FilePath),
+    /// A file asked for as new cannot be put only where nothing is on the
+    /// file system it would be on, so it is not written.
+    #[error("{NO_NEW_FILE}")]
+    NoNewFile(FilePath),
     #[error("symlinks on the path lead in a circle")]
     Loop(FilePath),
     #[error("a name on the path is too long")]
@@ -517,13 +526,14 @@ impl Files {
         path: FilePath,
         mode: Option<u32>,
         size: Option<u64>,
+        new: bool,
         bytes: mpsc::Receiver<Bytes>,
     ) -> Result<Entry, FileFailed> {
         match &self.init {
-            Init::Fake(fake, _) => fake.write(path, mode, size, bytes).await,
+            Init::Fake(fake, _) => fake.write(path, mode, size, new, bytes).await,
             Init::Reach(reach) => {
                 reach
-                    .write(self.user.as_deref(), path, mode, size, bytes)
+                    .write(self.user.as_deref(), path, mode, size, new, bytes)
                     .await
             }
         }
