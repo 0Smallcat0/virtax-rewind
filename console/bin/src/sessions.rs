@@ -18,6 +18,9 @@ use crate::outside::Scheme;
 const SESSION: &str = "virtax-console";
 const ATTEMPT: &str = "virtax-console-attempt";
 const ATTEMPT_LIFE: Duration = Duration::from_secs(15 * 60);
+/// The most attempts the console keeps: as many as control lets wait, so
+/// that the console never holds more than control does.
+const ATTEMPTS_AT_MOST: usize = virtax_cluster::apply::WAITING_AT_MOST;
 const ID_BYTES: usize = 32;
 
 /// Where random bytes come from: the system's, but for tests.
@@ -170,6 +173,19 @@ impl Sessions {
         (session.lasts() > Duration::ZERO).then(|| Token::new(session.token))
     }
 
+    /// Whether a new attempt may be kept, before control is asked for one:
+    /// past [`ATTEMPTS_AT_MOST`] the console refuses it as control refuses
+    /// one past its own bound.
+    pub fn room(&self) -> Result<(), Failure> {
+        let mut attempts = self.attempts();
+        let at = Instant::now();
+        attempts.retain(|_, attempt| at.duration_since(attempt.started) < ATTEMPT_LIFE);
+        match attempts.len() < ATTEMPTS_AT_MOST {
+            true => Ok(()),
+            false => Err(Failure::too_many_waiting()),
+        }
+    }
+
     /// A new sign-in attempt for this browser, or Unavailable when the
     /// system gives no random bytes to name it with: an attempt is never named
     /// by anything a caller could guess.
@@ -186,6 +202,9 @@ impl Sessions {
         if let Some(earlier) = BrowserId::of(headers) {
             attempts.remove(&earlier);
         }
+        if attempts.len() >= ATTEMPTS_AT_MOST {
+            return Err(Failure::too_many_waiting());
+        }
         let cookie = set(ATTEMPT, &browser.0, ATTEMPT_LIFE, scheme);
         attempts.insert(
             browser,
@@ -197,13 +216,15 @@ impl Sessions {
         Ok(Cookies(vec![cookie]))
     }
 
-    pub fn attempt(&self, headers: &HeaderMap) -> Option<(BrowserId, String)> {
+    /// The browser's attempt, taken: its finish is asked once, whatever
+    /// the answer, and the attempt is kept no longer than control keeps it.
+    pub fn take(&self, headers: &HeaderMap) -> Option<(BrowserId, String)> {
         let browser = BrowserId::of(headers)?;
         let id = self
             .attempts()
-            .get(&browser)
+            .remove(&browser)
             .filter(|attempt| attempt.started.elapsed() < ATTEMPT_LIFE)
-            .map(|attempt| attempt.id.clone())?;
+            .map(|attempt| attempt.id)?;
         Some((browser, id))
     }
 
@@ -267,7 +288,7 @@ mod tests {
             .attempting(&HeaderMap::new(), "a-1".to_owned(), scheme)
             .expect("the system gives random bytes");
         let (browser, id) = sessions
-            .attempt(&sent(&attempt, ATTEMPT))
+            .take(&sent(&attempt, ATTEMPT))
             .expect("the attempt is kept");
         assert_eq!(id, "a-1");
         let session = Session::new(
@@ -278,7 +299,7 @@ mod tests {
         let cookies = sessions
             .signed_in(&browser, &session, scheme)
             .expect("a session seals");
-        assert_eq!(sessions.attempt(&sent(&attempt, ATTEMPT)), None);
+        assert_eq!(sessions.take(&sent(&attempt, ATTEMPT)), None);
         cookies
     }
 
