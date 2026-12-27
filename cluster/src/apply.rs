@@ -1983,6 +1983,11 @@ fn capture_refused_in_any_words(state: &State, machine: &str) -> Option<Refusal>
     let disks: Vec<&str> = blocks(machine.shape.as_ref())
         .map(|block| block.disk.as_str())
         .collect();
+    if crate::rules::doubt_held(state)
+        && let Some(doubted) = in_doubt(state, disks.iter().copied())
+    {
+        return Some(doubted.into());
+    }
     if let Some(arriving) = &machine.arriving {
         return Some(
             model::DiskNotLetGo {
@@ -3214,6 +3219,9 @@ fn started(state: &State, start: Option<model::Start>) -> Result<Started, Refusa
 mod point_inside_tests;
 
 #[cfg(test)]
+mod doubt_held_tests;
+
+#[cfg(test)]
 mod point_secrets_tests;
 
 /// Why a machine to be made from `point`, over the boot disk `boot` and the
@@ -3394,6 +3402,23 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
             }
         })),
     )?;
+    if crate::rules::doubt_held(state) {
+        let blocks = change
+            .devices
+            .iter()
+            .filter_map(|device| match &device.kind {
+                Some(proto::new_device::Kind::Block(block)) => Some(block.disk.as_str()),
+                _ => None,
+            });
+        if let Some(doubted) = in_doubt(state, std::iter::once(start.disk.as_str()).chain(blocks)) {
+            return Err(doubted.into());
+        }
+        if let Some(point) = &start.from
+            && let Some(doubted) = point_in_doubt(state, &point.id)
+        {
+            return Err(doubted.into());
+        }
+    }
     let mut disks = HashSet::new();
     let mut addresses = HashSet::new();
     usable_disk(state, &start.disk, &change.id, &mut disks)?;
@@ -4259,6 +4284,11 @@ fn plug(state: &mut State, change: proto::PlugDevice) -> Applied {
         return Err(model::NameInUse { name }.into());
     }
     if let Some(proto::new_device::Kind::Block(block)) = &device.kind {
+        if crate::rules::doubt_held(state)
+            && let Some(doubted) = in_doubt(state, [block.disk.as_str()])
+        {
+            return Err(doubted.into());
+        }
         lost::refused(state, [block.disk.as_str()])?;
         not_held_for_another(state, &block.disk)?;
     }
@@ -5785,6 +5815,22 @@ fn in_doubt<'d>(
         .map(|disk| proto::DiskInDoubt {
             disk: String::from(disk),
         })
+}
+
+/// From the [`crate::rules::DOUBT_HELD`] rules, why no machine is made from
+/// `point`: it is doubtful, as a point is once one of its disks is in
+/// doubt. Said as [`in_doubt`] says it, naming the point's first disk in
+/// doubt, else its first disk.
+fn point_in_doubt(state: &State, point: &str) -> Option<proto::DiskInDoubt> {
+    let known = state.table::<Points>().get(&String::from(point))?;
+    let disks = || known.disks.iter().map(|disk| disk.disk.as_str());
+    if let Some(doubted) = in_doubt(state, disks()) {
+        return Some(doubted);
+    }
+    known.doubtful.as_ref()?;
+    Some(proto::DiskInDoubt {
+        disk: disks().next().map(String::from).unwrap_or_default(),
+    })
 }
 
 /// A known point's state kept, its places sealed already.

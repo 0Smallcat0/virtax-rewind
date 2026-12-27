@@ -164,8 +164,11 @@ pub fn twelfth_number(rules: u32) -> bool {
 /// from), and a drain says the same of a machine it cannot move. On a worker
 /// that puts no memory away, placement gives a machine its own memory and
 /// every layer of memory under it, a layer several machines there have under
-/// them once (`apply::place`). The raise to them repairs nothing, and moves
-/// or stops nothing already placed.
+/// them once (`apply::place`). A disk in doubt is put to no new use
+/// ([`DOUBT_HELD`]): no machine is made with it, it is plugged into none, and
+/// no machine that has it is captured. The raise to them repairs nothing, and
+/// moves, stops or touches nothing already placed: a machine over a disk in
+/// doubt runs on.
 pub const THIRTEENTH: u32 = 13;
 
 /// Whether `state` applies changes by the thirteenth rules or newer.
@@ -176,6 +179,25 @@ pub fn thirteenth(state: &crate::state::State) -> bool {
 /// [`thirteenth`] for a number of rules that no state holds yet.
 pub fn thirteenth_number(rules: u32) -> bool {
     rules >= THIRTEENTH
+}
+
+/// The number of the rules from which a disk in doubt is put to no new use:
+/// no machine is made with it, nor from a point that is doubtful or one of
+/// whose disks is; it is plugged into none; and no machine that has it is
+/// captured; as a copy and a start were refused from the fifth. A machine
+/// that has such a disk already is not touched: it runs on, moves, and is
+/// hibernated and woken as before, so that the raise takes no running
+/// machine away.
+pub const DOUBT_HELD: u32 = THIRTEENTH;
+
+/// Whether `state` applies changes by the [`DOUBT_HELD`] rules or newer.
+pub fn doubt_held(state: &crate::state::State) -> bool {
+    doubt_held_number(crate::rules_of(state))
+}
+
+/// [`doubt_held`] for a number of rules that no state holds yet.
+pub fn doubt_held_number(rules: u32) -> bool {
+    rules >= DOUBT_HELD
 }
 
 /// Whether a node whose build said `applies` can apply `rules`: one that
