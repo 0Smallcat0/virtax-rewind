@@ -8,8 +8,8 @@ use aya_ebpf::maps::{Array, HashMap, LpmTrie, LruHashMap, PerCpuArray};
 use virtax_fabric_maps::{Reached, Ways};
 use virtax_network_maps::{
     Address, Back, Block, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, MOST_BLOCKS, Net,
-    Range, Scoped, SingleNodeConfig, Tap, Through, Trace, flags, host, most, reason, scope,
-    single_node_port,
+    Range, Scoped, SingleNodeConfig, Tap, Through, Trace, flags, host, most, protocol, reason,
+    scope, single_node_port,
 };
 
 use crate::packet::tcp;
@@ -425,6 +425,9 @@ const STATE: u64 = 7;
 /// nanoseconds: its segments still in flight and a FIN or a last ACK sent
 /// again, for as long as a TCP stack keeps a closed connection waiting.
 const TAIL: u64 = 120_000_000_000;
+/// How long a UDP flow a node opened to a machine is answered after either
+/// side last sent on it, in nanoseconds.
+const DATAGRAMS_LAST: u64 = 120_000_000_000;
 
 fn ended_now() -> u64 {
     // SAFETY: bpf_ktime_get_ns has no preconditions.
@@ -454,6 +457,18 @@ pub fn node_opened(key: &FlowKey, state: u64) {
     };
     if after > u64::from(most::BY_NODES) {
         dropped(reason::EVICTED);
+    }
+}
+
+/// Keeps the record of `key` (its machine the destination) as this node
+/// sends a UDP datagram on it: the time it was sent.
+pub fn node_sent_datagram(key: &FlowKey) {
+    // SAFETY: bpf_ktime_get_ns has no preconditions.
+    let now = unsafe { bpf_ktime_get_ns() };
+    match BY_NODES.get_ptr_mut(key) {
+        // SAFETY: the pointer is the map's value for this key, valid for the program's run; an 8-byte store cannot tear.
+        Some(at) => unsafe { at.write_volatile(now) },
+        None => node_opened(key, now),
     }
 }
 
@@ -494,11 +509,26 @@ pub fn node_sent(key: &FlowKey, flags: u8) {
 /// record. A reset ends it, and so does the machine's acknowledgement once
 /// both sides closed, while a FIN notes that the machine closed. What comes
 /// on a connection that ended still passes for [`TAIL`] after its end; past
-/// it the record goes, and nothing passes.
+/// it the record goes, and nothing passes. A UDP flow passes for
+/// [`DATAGRAMS_LAST`] after either side last sent on it, and each datagram
+/// that passes keeps it; past it the record goes, and nothing passes.
 pub fn answered(key: &FlowKey, flags: u8) -> bool {
     let Some(state) = BY_NODES.get_ptr_mut(key) else {
         return false;
     };
+    if key.protocol == protocol::UDP {
+        // SAFETY: bpf_ktime_get_ns has no preconditions.
+        let at = unsafe { bpf_ktime_get_ns() };
+        // SAFETY: the pointer is the map's value for this key, valid for the program's run; an 8-byte value read and written whole.
+        let sent = unsafe { state.read_volatile() };
+        if at.saturating_sub(sent) >= DATAGRAMS_LAST {
+            let _ = BY_NODES.remove(key);
+            return false;
+        }
+        // SAFETY: as above.
+        unsafe { state.write_volatile(at) };
+        return true;
+    }
     // SAFETY: the pointer is the map's value for this key, valid for the program's run; an 8-byte value read and written whole.
     let now = unsafe { state.read_volatile() };
     if now & ENDED != 0 {
