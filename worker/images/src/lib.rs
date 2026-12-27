@@ -436,17 +436,27 @@ pub fn asked_again(times: u32, since: std::time::SystemTime, pause: std::time::D
 
 /// `url` as reasons and logs say it: its scheme, host and path, without its
 /// user, query or fragment, which may carry a secret (a presigned URL's
-/// signature).
+/// signature). All up to the last '@' is left out before it is read, as a
+/// password may hold a '/', '?' or '#'; a URL that does not read so is "the
+/// URL".
 pub fn shown_url(url: &str) -> String {
-    let url = url.split(['?', '#']).next().unwrap_or_default();
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return String::from("the URL");
+    let unnamed = match url.split_once("://") {
+        Some((scheme, rest)) => match rest.rsplit_once('@') {
+            Some((_, host)) => format!("{scheme}://{host}"),
+            None => url.to_owned(),
+        },
+        None => return String::from("the URL"),
     };
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    format!("{scheme}://{host}{path}")
+    match url::Url::parse(&unnamed) {
+        Ok(parsed) => match parsed.host_str() {
+            Some(host) => match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}{}", parsed.scheme(), parsed.path()),
+                None => format!("{}://{host}{}", parsed.scheme(), parsed.path()),
+            },
+            None => String::from("the URL"),
+        },
+        Err(_) => String::from("the URL"),
+    }
 }
 
 /// Writes, byte for byte, what `url` serves with status 200, and returns how

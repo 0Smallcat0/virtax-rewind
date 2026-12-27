@@ -97,7 +97,7 @@ func (s *sink) failed(err error, reason **C.char) C.int {
 		*reason = told(errRefused.Error())
 		return refused
 	}
-	*reason = told(err.Error())
+	*reason = toldOf(err)
 	return answered(err)
 }
 
@@ -346,12 +346,12 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 	})
 	reference, err := name.ParseReference(C.GoString(image))
 	if err != nil {
-		*reason = told(err.Error())
+		*reason = toldOf(err)
 		return unusable
 	}
 	r, err := reachOf(C.GoString(reachText))
 	if err != nil {
-		*reason = told(err.Error())
+		*reason = toldOf(err)
 		return unusable
 	}
 	stalling := watchdog("the registry", stallMillis)
@@ -359,13 +359,13 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 	img, err := fetch(stalling.ctx, reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), false)
 	if err != nil {
 		err = stalling.why(err)
-		*reason = told(err.Error())
+		*reason = toldOf(err)
 		return answered(err)
 	}
 	resolved, err := img.Digest()
 	if err != nil {
 		err = stalling.why(err)
-		*reason = told(err.Error())
+		*reason = toldOf(err)
 		return answered(err)
 	}
 	*digest = C.CString(resolved.String())
@@ -533,6 +533,10 @@ func unnamed(err error) error {
 	var named *neturl.Error
 	if errors.As(err, &named) {
 		named.URL = shown(named.URL)
+		if named.Op == "parse" {
+			// Its own error repeats a piece of the URL.
+			named.Err = errors.New("it does not parse as a URL")
+		}
 	}
 	return err
 }
@@ -540,8 +544,13 @@ func unnamed(err error) error {
 // shown is raw without its user, query and fragment: its scheme, host and
 // path alone.
 func shown(raw string) string {
+	if scheme, rest, ok := strings.Cut(raw, "://"); ok {
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			raw = scheme + "://" + rest[at+1:]
+		}
+	}
 	parsed, err := neturl.Parse(raw)
-	if err != nil {
+	if err != nil || parsed.Host == "" {
 		return "the URL"
 	}
 	return (&neturl.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: parsed.Path}).String()

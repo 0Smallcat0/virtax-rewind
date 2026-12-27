@@ -383,9 +383,23 @@ fn a_url_is_shown_by_its_scheme_host_and_path_alone() {
         crate::shown_url(
             "https://user:pw@bucket.s3.example:443/disks/a.raw?X-Amz-Signature=SECRET#part"
         ),
-        "https://bucket.s3.example:443/disks/a.raw"
+        "https://bucket.s3.example/disks/a.raw"
     );
     assert_eq!(crate::shown_url("not a url?SECRET"), "the URL");
+}
+
+#[test]
+fn a_url_s_password_is_not_shown_whatever_it_holds() {
+    for url in [
+        "https://user:pa/SECRET@host.example/p?sig=SIG",
+        "https://user:pa?SECRET@host.example/p",
+        "https://user:pa#SECRET@host.example/p",
+        "https://user:123/SECRET@host.example/p",
+        "https://user:pa SECRET@host.example/p",
+    ] {
+        assert_eq!(crate::shown_url(url), "https://host.example/p", "{url}");
+    }
+    assert_eq!(crate::shown_url("https://[SECRET/p"), "the URL");
 }
 
 /// A query in a URL, as a presigned URL carries its signature.
