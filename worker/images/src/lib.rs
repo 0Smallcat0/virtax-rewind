@@ -381,6 +381,7 @@ pub fn convert_for(
         credentials,
         &reach.told(),
         architecture,
+        go::STALL,
         sink,
     ) {
         go::Outcome::Done { bytes, text } => {

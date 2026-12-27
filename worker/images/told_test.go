@@ -1,13 +1,22 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
 func TestAReasonNeverHoldsAURLsUserQueryOrFragmentNorATokenServersAnswer(t *testing.T) {
@@ -55,7 +64,7 @@ func TestAURLThatDoesNotParseIsNotRepeated(t *testing.T) {
 	if err == nil {
 		t.Fatal("it parses")
 	}
-	for _, said := range []string{unnamed(err).Error(), withoutSecrets(spoken(unnamed(err)))} {
+	for _, said := range []string{unnamed(err).Error(), withoutSecrets(spoken("fetching", unnamed(err)))} {
 		if strings.Contains(said, "SECRET") {
 			t.Errorf("%q repeats the password", said)
 		}
@@ -88,14 +97,14 @@ func TestAnErrorAnswerIsSaidByItsStatusAndCodesAloneNeverByTheServersText(t *tes
 		{`{"errors":[{"code":"DENIED","message":"invalid token SECRETDENIED"},{"code":"bad code SECRETCODE","message":"x"}]}`,
 			"unexpected status code 403 Forbidden: DENIED, " + notSaid},
 	} {
-		said := withoutSecrets(spoken(fmt.Errorf("layer 0: %w", answer(http.StatusForbidden, each.body))))
+		said := withoutSecrets(spoken("reading a layer", oursf("layer 0: %w", answer(http.StatusForbidden, each.body))))
 		if strings.Contains(said, "SECRET") {
 			t.Errorf("%q holds a secret", said)
 		}
 		if said != at+each.said {
 			t.Errorf("an error answer is said by its status and codes alone: %q", said)
 		}
-		if said := spoken(&reworded{answer(http.StatusForbidden, each.body)}); said != at[len("layer 0: "):]+each.said {
+		if said := spoken("reading a layer", &reworded{answer(http.StatusForbidden, each.body)}); said != at[len("layer 0: "):]+each.said {
 			t.Errorf("an error answer wrapped in other words is said alone: %q", said)
 		}
 	}
@@ -129,3 +138,81 @@ type reworded struct{ err error }
 func (r *reworded) Error() string { return "it failed: " + strings.ToUpper(r.err.Error()) }
 
 func (r *reworded) Unwrap() error { return r.err }
+
+func TestACodeIsSaidOnlyWhenItIsOneOfTheKnownCodes(t *testing.T) {
+	answer := func(body string) string {
+		request, _ := http.NewRequest(http.MethodGet, "https://registry.example/v2/app/blobs/sha256:ab", nil)
+		return withoutSecrets(spoken("reading a layer", transport.CheckError(&http.Response{
+			StatusCode: http.StatusForbidden,
+			Request:    request,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, http.StatusOK)))
+	}
+	const at = "GET https://registry.example/v2/app/blobs/sha256:ab: unexpected status code 403 Forbidden"
+	for body, said := range map[string]string{
+		`{"errors":[{"code":"GHP0123456789SECRETTOKENABCDEF"}]}`:                                      at + ": " + notSaid,
+		`{"errors":[{"code":"AKIAIOSFODNN7EXAMPLE"},{"code":"DENIED"}]}`:                              at + ": " + notSaid + ", DENIED",
+		`{"errors":[{"code":"GHP_ABCDEF0123456789ABCDEF0123456789ABCD"}]}`:                            at + ": " + notSaid,
+		`<Error><Code>AKIAIOSFODNN7EXAMPLEwJalrXUtnFEMIK7MDENGbPxRfiCY</Code></Error>`:                at + ": " + notSaid,
+		`<html>see <Code>ASIAEXAMPLE0123456789</Code></html><Error><Code>AccessDenied</Code></Error>`: at,
+		`<?xml version="1.0"?><Error><Code>AccessDenied</Code><Message>x</Message></Error>`:           at + ": AccessDenied",
+		`<Error><Detail><Code>ASIAEXAMPLE0123456789</Code></Detail></Error>`:                          at,
+	} {
+		if got := answer(body); got != said {
+			t.Errorf("%s is said %q, not %q", body, got, said)
+		}
+	}
+}
+
+func TestTheImageLibrarysWordsAreSaidByTheirRoleNeverByWhatTheServerSent(t *testing.T) {
+	_, scheme := transport.Exchange(context.Background(), name.Registry{}, nil, http.DefaultTransport, nil, &transport.Challenge{Scheme: "SECRETSCHEME"})
+	_, realm := transport.Exchange(context.Background(), name.Registry{}, nil, http.DefaultTransport, nil, &transport.Challenge{Scheme: "bearer", Parameters: map[string]string{"service": "SECRETPARAMETER"}})
+	_, hash := v1.NewHash("sha256:SECRETHEX")
+	_, unsupported := v1.NewHash("SECRETALG:00")
+	_, unparsed := v1.NewHash("SECRET")
+	for err, said := range map[error]string{
+		scheme:      "resolving: the registry's challenge is of a scheme not said, not bearer",
+		realm:       "resolving: the registry's challenge names no realm",
+		hash:        "resolving: a digest that does not parse",
+		unsupported: "resolving: a digest that does not parse",
+		unparsed:    "resolving: a digest that does not parse",
+		// As go-containerregistry words them (fetcher.go, descriptor.go).
+		fmt.Errorf(`manifest digest: %q does not match requested digest: %q for %q`, "sha256:SECRET", "sha256:ab", "x"): "resolving: the registry's digest is not the one asked",
+		fmt.Errorf("unsupported MediaType: %q, %w", "SECRET/type", remote.ErrSchema1):                                   "resolving: the registry's manifest is of a media type not said, which is not taken",
+		fmt.Errorf("unsupported MediaType: %q, %w", types.DockerManifestSchema1, remote.ErrSchema1):                     "resolving: the registry's manifest is of the media type " + string(types.DockerManifestSchema1) + ", which is not taken",
+		fmt.Errorf("unexpected media type for ImageIndex(): %s; call Image() instead", "SECRET"):                        "resolving: the registry's manifest is of a media type not said, where an index was asked",
+		errors.New("anything else the library says, SECRET"):                                                            "resolving: resolving failed in the image library, in words not said (*errors.errorString)",
+		&neturl.Error{Op: "Get", URL: "https://store.example/x?sig=SECRET", Err: errors.New("SECRET")}:                  `resolving: Get "https://store.example/x": resolving failed in the image library, in words not said (*errors.errorString)`,
+	} {
+		if got := withoutSecrets("resolving: " + spoken("resolving", err)); got != said {
+			t.Errorf("%v is said %q, not %q", err, got, said)
+		}
+	}
+	if got := spoken("reading", oursf("layer %d is not the tar it claims to be: %w", 3, io.ErrUnexpectedEOF)); got != "layer 3 is not the tar it claims to be: unexpected EOF" {
+		t.Errorf("our own words and the system's stay: %q", got)
+	}
+}
+
+func TestADiffIDAndAPlatformAreSaidOnlyInTheirShape(t *testing.T) {
+	img, err := random.Image(64, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := img.ConfigFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.RootFS.DiffIDs = []v1.Hash{{Algorithm: "SECRETALG", Hex: "00"}}
+	img, err = mutate.ConfigFile(img, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := extracted(img); err == nil || strings.Contains(spoken("x", err), "SECRET") {
+		t.Errorf("a diff id is said only by its layer: %v", err)
+	}
+	for value, said := range map[string]string{"amd64": "amd64", "linux": "linux", "arm64.v8_x-1": "arm64.v8_x-1", "SECRET": "a platform not said", "a b": "a platform not said", strings.Repeat("a", 33): "a platform not said"} {
+		if got := platformSaid(value); got != said {
+			t.Errorf("platformSaid(%q) is %q", value, got)
+		}
+	}
+}

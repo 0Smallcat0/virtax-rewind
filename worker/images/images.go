@@ -51,6 +51,8 @@ const (
 var errRefused = errors.New("the sink refused a write")
 
 type sink struct {
+	// doing is what the sink is written for, as a reason says it.
+	doing   string
 	write   C.virtax_images_write
 	context unsafe.Pointer
 	at      int64
@@ -79,17 +81,17 @@ func (s *sink) Seek(offset int64, whence int) (int64, error) {
 	case io.SeekEnd:
 		offset += s.end
 	default:
-		return s.at, fmt.Errorf("seek whence %d", whence)
+		return s.at, oursf("seek whence %d", whence)
 	}
 	if offset < 0 {
-		return s.at, fmt.Errorf("seek to %d", offset)
+		return s.at, oursf("seek to %d", offset)
 	}
 	s.at = offset
 	return s.at, nil
 }
 
 func (s *sink) Read([]byte) (int, error) {
-	return 0, errors.New("the sink cannot be read")
+	return 0, oursf("the sink cannot be read")
 }
 
 func (s *sink) failed(err error, reason **C.char) C.int {
@@ -97,7 +99,7 @@ func (s *sink) failed(err error, reason **C.char) C.int {
 		*reason = told(errRefused.Error())
 		return refused
 	}
-	*reason = toldOf(err)
+	*reason = toldOf(s.doing, err)
 	return answered(err)
 }
 
@@ -263,7 +265,11 @@ func fetch(ctx context.Context, reference name.Reference, username, password str
 		// Said to lack the variant only when its index is read and lacks it:
 		// any other failure is the registry's, in its own words.
 		if offered := variants(reference, options); len(offered) > 0 && !offers(offered, architecture) {
-			return nil, fmt.Errorf("%s has no variant for linux/%s; it has %s", reference, architecture, strings.Join(offered, ", "))
+			for at, variant := range offered {
+				system, arch, _ := strings.Cut(variant, "/")
+				offered[at] = platformSaid(system) + "/" + platformSaid(arch)
+			}
+			return nil, oursf("%s has no variant for linux/%s; it has %s", reference, architecture, strings.Join(offered, ", "))
 		}
 		return nil, err
 	}
@@ -275,7 +281,7 @@ func fetch(ctx context.Context, reference name.Reference, username, password str
 		return nil, err
 	}
 	if file.Architecture != "" && file.Architecture != architecture {
-		return nil, fmt.Errorf("%s is for %s/%s, and the disk was asked for linux/%s", reference, file.OS, file.Architecture, architecture)
+		return nil, oursf("%s is for %s/%s, and the disk was asked for linux/%s", reference, platformSaid(file.OS), platformSaid(file.Architecture), architecture)
 	}
 	return img, nil
 }
@@ -348,12 +354,12 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 	})
 	reference, err := name.ParseReference(C.GoString(image))
 	if err != nil {
-		*reason = toldOf(err)
+		*reason = toldOf("resolving the image", err)
 		return unusable
 	}
 	r, err := reachOf(C.GoString(reachText))
 	if err != nil {
-		*reason = toldOf(err)
+		*reason = toldOf("resolving the image", err)
 		return unusable
 	}
 	stalling := watchdog("the registry", stallMillis)
@@ -361,13 +367,13 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 	img, err := fetch(stalling.ctx, reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), false)
 	if err != nil {
 		err = stalling.why(err)
-		*reason = toldOf(err)
+		*reason = toldOf("resolving the image", err)
 		return answered(err)
 	}
 	resolved, err := img.Digest()
 	if err != nil {
 		err = stalling.why(err)
-		*reason = toldOf(err)
+		*reason = toldOf("resolving the image", err)
 		return answered(err)
 	}
 	*digest = C.CString(resolved.String())
@@ -380,7 +386,7 @@ func virtax_images_from_image(image, digest, username, password, reachText, arch
 		*reason = told(why)
 		code = unusable
 	})
-	into := &sink{write: write, context: context}
+	into := &sink{doing: "making a disk of the image", write: write, context: context}
 	reference, err := pinned(C.GoString(image), C.GoString(digest))
 	if err != nil {
 		return into.failed(err, reason)
@@ -425,7 +431,7 @@ func virtax_images_files(image, digest, username, password, reachText, architect
 		*reason = told(why)
 		code = unusable
 	})
-	into := &sink{write: write, context: context}
+	into := &sink{doing: "unpacking the image's files", write: write, context: context}
 	reference, err := pinned(C.GoString(image), C.GoString(digest))
 	if err != nil {
 		return into.failed(err, reason)
@@ -470,7 +476,7 @@ func virtax_images_empty(write C.virtax_images_write, context unsafe.Pointer, si
 		*reason = told(why)
 		code = unusable
 	})
-	into := &sink{write: write, context: context}
+	into := &sink{doing: "making an empty disk", write: write, context: context}
 	var nothing bytes.Buffer
 	if err := tar.NewWriter(&nothing).Close(); err != nil {
 		return into.failed(err, reason)
@@ -488,7 +494,7 @@ func virtax_images_from_url(url, reachText *C.char, stallMillis C.uint64_t, writ
 		*reason = told(why)
 		code = unusable
 	})
-	into := &sink{write: write, context: context}
+	into := &sink{doing: "fetching the URL", write: write, context: context}
 	r, err := urlReach(C.GoString(reachText))
 	if err != nil {
 		return into.failed(err, reason)

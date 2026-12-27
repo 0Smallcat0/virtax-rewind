@@ -3,7 +3,6 @@ package main
 import (
 	"C"
 
-	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -26,68 +25,40 @@ func told(reason string) *C.char {
 	return C.CString(withoutSecrets(reason))
 }
 
-// toldOf is err told as told tells it, a server's error answer said only
-// by what this side knows of it: no text the server sent is repeated.
-func toldOf(err error) *C.char {
-	return told(spoken(err))
+// toldOf is err told as told tells it, `doing` what failed, each error of
+// its chain said by what it is ([spoken]): no text a server sent is
+// repeated.
+func toldOf(doing string, err error) *C.char {
+	return told(spoken(doing, err))
 }
-
-func spoken(err error) string {
-	said := err.Error()
-	var answer *transport.Error
-	if errors.As(err, &answer) {
-		whole := answer.Error()
-		if !strings.Contains(said, whole) {
-			// Wrapped in words other than its own: said alone.
-			return answerSaid(answer)
-		}
-		said = strings.Replace(said, whole, answerSaid(answer), 1)
-	}
-	return said
-}
-
-var (
-	// registryCode is the shape of a registry's error code that is said.
-	registryCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-	// storageCode is the shape of an XML error's code (S3, GCS) that is said.
-	storageCode = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9.]{0,63}$`)
-	// xmlCode is an XML error's code.
-	xmlCode = regexp.MustCompile(`<Code>([^<]*)</Code>`)
-)
-
-// notSaid stands for an error code of another shape.
-const notSaid = "an error code not said"
 
 // answerSaid is a server's error answer by its method, its URL as shown, its
-// status as Go words it, and the codes of its errors: a registry's, or an
-// XML error's <Code>, each only of the shape such a code has. Nothing else
-// of the body, nor any message or detail, is said.
+// status as Go words it, and the codes of its errors, each one of the known
+// codes: a registry's, or the <Code> of an XML error's root <Error>. Nothing
+// else of the body, nor any message or detail, is said.
 func answerSaid(answer *transport.Error) string {
 	var said strings.Builder
 	if answer.Request != nil && answer.Request.URL != nil {
 		said.WriteString(answer.Request.Method + " " + shown(answer.Request.URL.String()) + ": ")
 	}
-	said.WriteString(statusSaid(answer.StatusCode))
+	status := statusSaid(answer.StatusCode)
+	said.WriteString(status)
 	var codes []string
 	for _, one := range answer.Errors {
-		codes = append(codes, codeSaid(registryCode, string(one.Code)))
+		codes = append(codes, registryCodeSaid(one.Code))
 	}
 	if len(codes) == 0 {
-		if found := xmlCode.FindStringSubmatch(answer.Error()); found != nil {
-			codes = append(codes, codeSaid(storageCode, found[1]))
+		whole := answer.Error()
+		if _, body, ok := strings.Cut(whole, status+": "); ok {
+			if code, ok := xmlCode(body); ok {
+				codes = append(codes, storageCodeSaid(code))
+			}
 		}
 	}
 	if len(codes) > 0 {
 		said.WriteString(": " + strings.Join(codes, ", "))
 	}
 	return said.String()
-}
-
-func codeSaid(shape *regexp.Regexp, code string) string {
-	if shape.MatchString(code) {
-		return code
-	}
-	return notSaid
 }
 
 // statusSaid is a status by its number and Go's words for it, never the

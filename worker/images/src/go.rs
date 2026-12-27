@@ -250,6 +250,7 @@ pub(crate) fn from_image(
     credentials: Option<&Credentials>,
     reach: &str,
     architecture: Architecture,
+    stall: std::time::Duration,
     sink: &mut dyn Sink,
 ) -> Outcome {
     let (username, password) = secret(credentials);
@@ -275,7 +276,7 @@ pub(crate) fn from_image(
                 password.as_ptr(),
                 reach.as_ptr(),
                 architecture.as_ptr(),
-                millis(STALL),
+                millis(stall),
                 write,
                 context,
                 &raw mut out.bytes,
@@ -292,6 +293,7 @@ pub(crate) fn files(
     credentials: Option<&Credentials>,
     reach: &str,
     architecture: Architecture,
+    stall: std::time::Duration,
     sink: &mut dyn Sink,
 ) -> Outcome {
     let (username, password) = secret(credentials);
@@ -317,7 +319,7 @@ pub(crate) fn files(
                 password.as_ptr(),
                 reach.as_ptr(),
                 architecture.as_ptr(),
-                millis(STALL),
+                millis(stall),
                 write,
                 context,
                 &raw mut out.bytes,
