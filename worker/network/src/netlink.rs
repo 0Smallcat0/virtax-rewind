@@ -47,6 +47,25 @@ pub(crate) struct Range {
     pub(crate) length: u8,
 }
 
+impl Range {
+    fn mask(self) -> u32 {
+        u32::MAX
+            .checked_shl(32 - u32::from(self.length))
+            .unwrap_or(0)
+    }
+
+    /// Whether `address` is one of the range's.
+    pub(crate) fn holds(self, address: Ipv4Addr) -> bool {
+        (u32::from(address) ^ u32::from(self.first)) & self.mask() == 0
+    }
+
+    /// Whether the range and `other` have an address in common.
+    pub(crate) fn meets(self, other: Self) -> bool {
+        let mask = self.mask() & other.mask();
+        (u32::from(self.first) ^ u32::from(other.first)) & mask == 0
+    }
+}
+
 impl std::fmt::Display for Range {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}/{}", self.first, self.length)

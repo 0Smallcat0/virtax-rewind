@@ -3004,6 +3004,52 @@ fn more_ranges_than_the_programs_keep_are_refused_and_the_last_ones_kept() {
     });
 }
 
+fn wide_ranges(network: &mut Network) -> BTreeSet<(Address, u32)> {
+    aya::maps::LpmTrie::<_, Address, u8>::try_from(
+        network.ebpf.map_mut(names::WIDE).expect("the wide ranges"),
+    )
+    .expect("a trie")
+    .keys()
+    .map(|key| {
+        let key = key.expect("a key");
+        (key.data(), key.prefix_len())
+    })
+    .collect()
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn at_the_cap_a_range_the_host_still_delivers_goes_only_once_what_replaces_it_is_in() {
+    let most = virtax_network_maps::most::WIDE;
+    isolated("cap-first", |settings| {
+        ip_batch(&local_ranges("add", 0, most - 1));
+        sh("ip route add local 198.18.0.0/16 dev lo table main");
+        let mut network = Network::open(settings).expect("the network opens at the cap");
+        assert_eq!(wide_held(&mut network), most);
+        sh("ip route add local 198.0.0.0/8 dev lo table main
+            ip route del local 198.18.0.0/16 dev lo table main");
+        std::thread::sleep(Duration::from_secs(1));
+        let held = wide_ranges(&mut network);
+        assert!(
+            held.contains(&([198, 18, 0, 0], 16)) && !held.contains(&([198, 0, 0, 0], 8)),
+            "with no room for both, the range the wider one replaces stays"
+        );
+        ip_batch(&local_ranges("del", 0, 1));
+        let started = std::time::Instant::now();
+        let taken = |held: &BTreeSet<(Address, u32)>| {
+            held.contains(&([198, 0, 0, 0], 8)) && !held.contains(&([198, 18, 0, 0], 16))
+        };
+        while !taken(&wide_ranges(&mut network)) && started.elapsed() < COMES_WITHIN {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            taken(&wide_ranges(&mut network)),
+            "once a range nothing new holds goes, the wider one is taken and the narrower let go"
+        );
+        assert_eq!(wide_held(&mut network), most - 1);
+    });
+}
+
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn a_restart_never_lets_go_of_the_hosts_addresses_while_the_old_programs_run() {

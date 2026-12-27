@@ -134,6 +134,14 @@ pub enum Error {
         "the cluster's nodes and the host's own addresses, from its devices and from the local and broadcast routes in all of its tables, are {held}, more than the {most} the programs can keep from the machines: they are not taken, since a machine could reach an address left out"
     )]
     TooManyAddresses { held: usize, most: u32 },
+    #[error(
+        "the host's new addresses cannot be taken while the ones they replace are still kept: {name} would hold {held} meanwhile, more than its {most}, so the last ones are kept"
+    )]
+    NoRoomMeanwhile {
+        name: &'static str,
+        held: usize,
+        most: u32,
+    },
     #[error("{what} cannot be kept from the machines in {name}, so a machine could reach it")]
     NotKept {
         name: &'static str,
