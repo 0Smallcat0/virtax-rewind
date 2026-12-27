@@ -682,6 +682,16 @@ pub(crate) fn set(place: &Place, given: &Given, settings: Settings) -> Result<En
     stat(place, given)
 }
 
+/// Why rmdir did not remove a directory: POSIX lets it answer EEXIST for
+/// one that is not empty, as ENOTEMPTY, and some file systems do (NFS
+/// servers among them), so that is NotEmpty too, never Exists.
+pub(crate) fn not_removed(errno: Errno) -> Kind {
+    match errno {
+        Errno::EEXIST => Kind::NotEmpty,
+        other => Kind::of(other),
+    }
+}
+
 pub(crate) fn remove(place: &Place, given: &Given, recursive: bool) -> Result<Vec<u8>, Failure> {
     let path = given.bytes();
     let Leaf { parent, name } = leaf(&given.absolute(place.home()))
@@ -689,7 +699,12 @@ pub(crate) fn remove(place: &Place, given: &Given, recursive: bool) -> Result<Ve
     let parent = open(place.root(), &parent, OFlag::O_PATH | OFlag::O_DIRECTORY).at(path)?;
     let found = fstatat(&parent, name.as_slice(), AtFlags::AT_SYMLINK_NOFOLLOW).at(path)?;
     match (Type::of(&found), recursive) {
-        (Type::Directory, false) => return Err(Failure::At(Kind::IsDirectory, path.to_vec())),
+        // Without recursive, an empty directory alone: one with anything in
+        // it is refused as NotEmpty, as rmdir refuses it.
+        (Type::Directory, false) => {
+            unlinkat(&parent, name.as_slice(), UnlinkatFlags::RemoveDir)
+                .map_err(|errno| Failure::At(not_removed(errno), path.to_vec()))?;
+        }
         (Type::Directory, true) => {
             empty(&parent, &name, given)?;
             unlinkat(&parent, name.as_slice(), UnlinkatFlags::RemoveDir).at(path)?;

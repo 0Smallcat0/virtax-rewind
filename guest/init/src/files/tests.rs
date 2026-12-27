@@ -913,7 +913,7 @@ async fn mkdir_makes_every_directory_on_the_way() {
 }
 
 #[tokio::test]
-async fn remove_takes_files_and_symlinks_and_directories_only_when_recursive() {
+async fn remove_takes_files_symlinks_and_empty_directories_and_a_full_one_only_when_recursive() {
     let machine = Machine::start().await;
     fs::write(machine.at("file"), b"x").unwrap();
     fs::create_dir_all(machine.at("tree/deep/deeper")).unwrap();
@@ -931,10 +931,8 @@ async fn remove_takes_files_and_symlinks_and_directories_only_when_recursive() {
         machine.remove(b"/tree", None).await,
         Code::FailedPrecondition,
     );
-    assert_eq!(
-        path_of::<proto::IsDirectory>(&status, "IsDirectory"),
-        b"/tree"
-    );
+    assert_eq!(path_of::<proto::NotEmpty>(&status, "NotEmpty"), b"/tree");
+    assert!(machine.at("tree/deep/deeper/leaf").exists());
     machine.remove(b"/tree", Some(true)).await.unwrap();
     assert!(!machine.at("tree").exists());
     assert!(machine.at("file").exists());
@@ -2395,4 +2393,58 @@ async fn a_directory_browsed_by_a_symlink_is_said_as_stat_says_it() {
     assert_eq!(stat.r#type(), EntryType::Symlink, "{stat:?}");
     assert_eq!(stat.target(), EntryType::Directory, "{stat:?}");
     assert_eq!(entry, stat, "as Stat says");
+}
+
+/// Remove answers each of the files API's own cases as the API says, and so
+/// does what stands in for init where the gateway is tried: both are held
+/// to the same cases (virtax_init_proto::remove_cases).
+#[tokio::test]
+async fn remove_answers_each_case_of_the_files_api() {
+    use virtax_init_proto::remove_cases::{Answer, CASES, lay};
+    let machine = Machine::start().await;
+    for (n, case) in CASES.iter().enumerate() {
+        let name = format!("case-{n}");
+        lay(case.laid, &machine.at(&name));
+        let path = format!("/{name}");
+        let answer = machine.remove(path.as_bytes(), Some(case.recursive)).await;
+        match case.answer {
+            Answer::Removed => {
+                answer.unwrap_or_else(|status| panic!("{case:?}: {status:?}"));
+                assert!(machine.at(&name).symlink_metadata().is_err(), "{case:?}");
+            }
+            Answer::NotEmpty => {
+                let status = refused(answer, Code::FailedPrecondition);
+                assert_eq!(
+                    path_of::<proto::NotEmpty>(&status, "NotEmpty"),
+                    path.as_bytes(),
+                    "{case:?}"
+                );
+                assert!(machine.at(&name).exists(), "{case:?}");
+            }
+            Answer::NotFound => {
+                refused(answer, Code::NotFound);
+            }
+        }
+    }
+}
+
+/// An rmdir refused as EEXIST, as POSIX lets a file system answer for a
+/// directory that is not empty, is NotEmpty, as ENOTEMPTY is; other
+/// refusals are as they are.
+#[test]
+fn a_directory_not_removed_as_eexist_is_not_empty() {
+    use super::failure::Kind;
+    use nix::errno::Errno;
+    assert!(matches!(
+        super::ops::not_removed(Errno::EEXIST),
+        Kind::NotEmpty
+    ));
+    assert!(matches!(
+        super::ops::not_removed(Errno::ENOTEMPTY),
+        Kind::NotEmpty
+    ));
+    assert!(matches!(
+        super::ops::not_removed(Errno::EACCES),
+        Kind::Denied
+    ));
 }
