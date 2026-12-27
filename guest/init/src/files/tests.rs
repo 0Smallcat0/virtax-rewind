@@ -812,27 +812,31 @@ async fn set_makes_the_size_before_the_mode() {
     assert_eq!(fs::read(machine.at("f")).unwrap(), b"01");
 }
 
-/// An owner and a mode asked in one set are both had: the mode's set-user-id
-/// and set-group-id bits are not cleared by the change of owner.
+/// An owner and a mode asked in one set are both had: a set-user-id mode and
+/// a set-group-id mode each survive a set that gives an owner too.
 #[tokio::test]
-async fn set_keeps_the_set_id_bits_of_a_mode_asked_with_an_owner() {
+async fn set_keeps_a_set_user_id_and_a_set_group_id_mode_asked_with_an_owner() {
     let machine = Machine::start().await;
     machine.write(b"/f", b"x").await.unwrap();
     let me = fs::metadata(machine.at("f")).unwrap();
-    let set = machine
-        .set(SetRequest {
-            mode: Some(0o6755),
-            uid: Some(me.uid()),
-            gid: Some(me.gid()),
-            ..set_of(b"/f")
-        })
-        .await
-        .unwrap();
-    assert_eq!(set.mode, 0o6755);
-    assert_eq!(
-        fs::metadata(machine.at("f")).unwrap().mode() & 0o7777,
-        0o6755
-    );
+    for mode in [0o4755, 0o2755, 0o6755] {
+        fs::set_permissions(machine.at("f"), fs::Permissions::from_mode(0o755)).unwrap();
+        let set = machine
+            .set(SetRequest {
+                mode: Some(mode),
+                uid: Some(me.uid()),
+                gid: Some(me.gid()),
+                ..set_of(b"/f")
+            })
+            .await
+            .unwrap();
+        assert_eq!(set.mode, mode, "{mode:o} as answered");
+        assert_eq!(
+            fs::metadata(machine.at("f")).unwrap().mode() & 0o7777,
+            mode,
+            "{mode:o} on the file"
+        );
+    }
 }
 
 #[tokio::test]
