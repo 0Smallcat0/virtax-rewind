@@ -235,6 +235,20 @@ pub struct PortKey {
     pub _pad: u8,
 }
 
+/// A public port and the machine's address and port it points at, as the
+/// worker's view of the ports has them: the only ones a machine's answers
+/// leave under from the worker.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Pointed {
+    pub machine: Address,
+    pub public: Address,
+    pub machine_port: [u8; 2],
+    pub public_port: [u8; 2],
+    pub protocol: u8,
+    pub _pad: [u8; 3],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FlowKey {
@@ -435,6 +449,10 @@ pub mod names {
     /// On a worker: for each caller of a public port whose answers leave
     /// from the workers, the public address and port its answers leave under.
     pub const ANSWERS: &str = "VIRTAX_ANSWERS";
+    /// On a worker: each public port and the machine's address and port it
+    /// points at, as the worker's view has them once it follows the
+    /// cluster; an answer is kept in [`ANSWERS`] only under one of them.
+    pub const POINTED: &str = "VIRTAX_POINTED";
     /// On a worker: the blocks of the ranges of its own configuration whose
     /// answers leave from the workers; no answer leaves under another.
     pub const ANSWERED_FROM: &str = "VIRTAX_ANSWERED_FROM";
@@ -456,6 +474,7 @@ pub mod most {
     pub const SERVICES: u32 = 256;
     pub const PORTS: u32 = 65_536;
     pub const FLOWS: u32 = 262_144;
+    pub const POINTED: u32 = 262_144;
     pub const DIRECTLY: u32 = 16_384;
     pub const LEFT: u32 = 65_536;
     pub const BY_NODES: u32 = 1_048_576;
@@ -602,8 +621,8 @@ pub struct Trace {
 #[cfg(feature = "user")]
 mod user {
     use super::{
-        Back, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, Net, PortKey, Public, Range,
-        Scoped, SingleNodeConfig, Tap, Through, Trace,
+        Back, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, Net, Pointed, PortKey, Public,
+        Range, Scoped, SingleNodeConfig, Tap, Through, Trace,
     };
 
     macro_rules! pod {
@@ -623,6 +642,7 @@ mod user {
         Left,
         Public,
         Back,
+        Pointed,
         Egress,
         Config,
         Trace,

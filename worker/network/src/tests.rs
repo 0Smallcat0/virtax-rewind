@@ -692,6 +692,10 @@ fn routes(first: &TapName) -> Routes {
             protocol: Transport::Tcp,
             port: 8080,
             ingress: INGRESS,
+            public: Some(std::net::SocketAddrV4::new(
+                Ipv4Addr::new(203, 0, 113, 10),
+                443,
+            )),
         }],
         public: vec![],
         connected: Vec::new(),
@@ -2317,6 +2321,9 @@ fn a_public_flow_carried_keeps_its_answers_leaving_from_the_worker_when_they_are
         };
         let ours = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 10), 443);
         let theirs = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 10), 443);
+        for under in [ours, theirs] {
+            in_the_view(&mut network, (machine, 80), under, Transport::Tcp);
+        }
         let given = Connections {
             public: vec![
                 public(40000, Some(ours)),
@@ -2364,6 +2371,188 @@ fn a_public_flow_carried_keeps_its_answers_leaving_from_the_worker_when_they_are
     });
 }
 
+/// Has the worker's view of the ports, where its programs read it, have
+/// the public port `under` point at `machine`, as an apply that follows
+/// the cluster writes it.
+pub(super) fn in_the_view(
+    network: &mut Network,
+    machine: (Ipv4Addr, u16),
+    under: std::net::SocketAddrV4,
+    transport: Transport,
+) {
+    table::<maps::Pointed, u8>(&mut network.ebpf, names::POINTED)
+        .expect("the worker's view of the ports")
+        .insert(
+            &maps::Pointed {
+                machine: machine.0.octets(),
+                public: under.ip().octets(),
+                machine_port: machine.1.to_be_bytes(),
+                public_port: under.port().to_be_bytes(),
+                protocol: crate::entries::protocol(transport),
+                _pad: [0; 3],
+            },
+            &1,
+            0,
+        )
+        .expect("a port in the view");
+}
+
+/// The answers kept under a public port go once the port no longer points
+/// at their machine's port: the port moved to another machine here, or
+/// taken away. Those of a machine it points at stay, and so do none of
+/// another protocol's.
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn a_public_port_no_longer_a_machines_keeps_none_of_its_answers() {
+    use std::net::SocketAddrV4;
+    isolated("pointed", |mut settings| {
+        settings.answered_from = vec!["203.0.113.0/24".parse().expect("a block")];
+        let mut network = Network::open(settings).expect("the network opens");
+        let first = tap("vx-pointed-a");
+        let second = tap("vx-pointed-b");
+        let a = Ipv4Addr::new(10, 1, 2, 3);
+        let b = Ipv4Addr::new(10, 1, 2, 5);
+        network
+            .tap(&first, crate::Scope::Cluster, a)
+            .expect("the first tap");
+        network
+            .tap(&second, crate::Scope::Cluster, b)
+            .expect("the second tap");
+        let port = SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 10), 443);
+        let mut given = routes(&first);
+        given.nets[0].owner = "mch_a".to_owned();
+        given.nets.push(NetRoute {
+            scope: crate::Scope::Cluster,
+            owner: "mch_b".to_owned(),
+            name: String::new(),
+            address: b,
+            network: NetworkId::new("network-a"),
+            place: Place::Here {
+                tap: second.clone(),
+            },
+            egress: Egress::Everything,
+            at: Position(5),
+        });
+        let pointing = |machine: Ipv4Addr| ReplyRoute {
+            address: machine,
+            protocol: Transport::Tcp,
+            port: 8080,
+            ingress: INGRESS,
+            public: Some(port),
+        };
+        let flow = |machine: Ipv4Addr, caller_port: u16, protocol: u8| maps::FlowKey {
+            machine: machine.octets(),
+            caller: [198, 51, 100, 7],
+            machine_port: 8080u16.to_be_bytes(),
+            caller_port: caller_port.to_be_bytes(),
+            protocol,
+            _pad: [0; 3],
+        };
+        let under = maps::Back {
+            address: port.ip().octets(),
+            port: port.port().to_be_bytes(),
+            _pad: [0; 2],
+        };
+        let answer = |network: &mut Network, key: &maps::FlowKey| {
+            table::<maps::FlowKey, maps::Back>(&mut network.ebpf, names::ANSWERS)
+                .expect("the answers")
+                .insert(key, &under, 0)
+                .expect("an answer kept");
+        };
+        let kept = |network: &mut Network| {
+            let mut kept: Vec<(Address, u16, u8)> =
+                table::<maps::FlowKey, maps::Back>(&mut network.ebpf, names::ANSWERS)
+                    .expect("the answers")
+                    .keys()
+                    .map(|key| {
+                        let key = key.expect("a key");
+                        (
+                            key.machine,
+                            u16::from_be_bytes(key.caller_port),
+                            key.protocol,
+                        )
+                    })
+                    .collect();
+            kept.sort_unstable();
+            kept
+        };
+        let tcp = maps::protocol::TCP;
+        let udp = maps::protocol::UDP;
+
+        answer(&mut network, &flow(a, 40000, tcp));
+        answer(&mut network, &flow(a, 40001, udp));
+        answer(&mut network, &flow(b, 40002, tcp));
+        given.replies = vec![pointing(a)];
+        let _ = network.apply(&given);
+        assert_eq!(
+            kept(&mut network).len(),
+            3,
+            "nothing is judged before the worker's view names every port"
+        );
+        network.may_sweep();
+        let _ = network.apply(&given);
+        assert_eq!(
+            kept(&mut network),
+            [(a.octets(), 40000, tcp)],
+            "what the map kept from before is looked at once"
+        );
+
+        given.replies = vec![pointing(b)];
+        let _ = network.apply(&given);
+        assert_eq!(
+            kept(&mut network),
+            [],
+            "a port moved to another machine here leaves nothing of the first"
+        );
+        answer(&mut network, &flow(b, 40003, tcp));
+        let _ = network.apply(&given);
+        assert_eq!(
+            kept(&mut network),
+            [(b.octets(), 40003, tcp)],
+            "the machine the port now points at keeps its answers"
+        );
+        let carried = |machine: Ipv4Addr, other_port: u16| crate::Connections {
+            public: vec![crate::PublicFlow {
+                flow: crate::Flow {
+                    machine,
+                    machine_port: 8080,
+                    other: Ipv4Addr::new(198, 51, 100, 7),
+                    other_port,
+                    transport: Transport::Tcp,
+                },
+                ingress: INGRESS,
+                answers: Some(port),
+            }],
+            outside: Vec::new(),
+        };
+        network
+            .carry(&carried(a, 40009), Duration::from_secs(3600))
+            .expect("carried");
+        network
+            .carry(&carried(b, 40010), Duration::from_secs(3600))
+            .expect("carried");
+        assert_eq!(
+            kept(&mut network),
+            [(b.octets(), 40003, tcp), (b.octets(), 40010, tcp)],
+            "a carry that brings the first machine's answers under the port gives it none"
+        );
+
+        given.replies = Vec::new();
+        let _ = network.apply(&given);
+        assert_eq!(kept(&mut network), [], "a port taken away keeps none");
+        network
+            .carry(&carried(b, 40011), Duration::from_secs(3600))
+            .expect("carried");
+        let _ = network.apply(&given);
+        let _ = network.apply(&given);
+        assert_eq!(
+            kept(&mut network),
+            [],
+            "nor does a carry under a port taken away, at any apply after"
+        );
+    });
+}
+
 /// A worker that opens again with fewer ranges whose answers leave from it
 /// forgets the answers it kept under the addresses no longer among them:
 /// the map outlives the program, and nothing of those flows leaves under a
@@ -2393,6 +2582,9 @@ fn opening_with_fewer_ranges_forgets_the_answers_under_the_addresses_taken_out()
         let stays = SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 10), 443);
         let goes = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 10), 443);
         let mut network = Network::open(settings.clone()).expect("the network opens");
+        for under in [stays, goes] {
+            in_the_view(&mut network, (machine, 80), under, Transport::Udp);
+        }
         network
             .carry(
                 &Connections {

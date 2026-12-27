@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 
 use virtax_cluster::proto as cluster;
 use virtax_machine::proto as model;
@@ -368,6 +368,12 @@ fn replies(
                 },
                 port: u16::try_from(to.port).ok()?,
                 ingress,
+                public: public
+                    .address
+                    .parse()
+                    .ok()
+                    .zip(u16::try_from(public.port).ok())
+                    .map(|(address, port)| SocketAddrV4::new(address, port)),
             })
         })
         .collect()
@@ -1003,6 +1009,7 @@ mod tests {
                 protocol: Transport::Tcp,
                 port: 8443,
                 ingress: Ipv4Addr::new(10, 1, 0, 9),
+                public: Some(SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 7), 443)),
             }]
         );
     }
