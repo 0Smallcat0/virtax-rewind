@@ -924,11 +924,13 @@ async fn what_is_typed_right_before_the_library_is_replaced_reaches_the_command_
 /// A kept command whose session cannot give back its descriptors at a
 /// replace and that has not ended (it ended, but what it left behind writes
 /// on, so its session drains for ever): its join in the next library is told
-/// it is lost, and ends. Should what it left behind pause past a drain's read
-/// (a loaded machine), the drain ends and the join is told the end itself:
-/// either way the join ends, and is never held.
+/// the rest of what it wrote and then that no such command is kept, so that
+/// no caller joins again for nothing. Should what it left behind pause past
+/// a drain's read (a loaded machine), the drain ends and the join is told
+/// the end itself: either way the join ends, and is never held.
 #[tokio::test]
-async fn a_kept_command_its_session_cannot_hand_is_told_lost_to_its_join_in_the_next_library() {
+async fn a_kept_command_its_session_cannot_hand_ends_its_join_in_the_next_library_as_one_not_kept()
+{
     let assets = assets();
     let (mut running, channel) = start(&assets).await;
     let script = "yes on & yes on & yes on & echo started; exit 5";
@@ -963,9 +965,9 @@ async fn a_kept_command_its_session_cannot_hand_is_told_lost_to_its_join_in_the_
     assert!(
         matches!(
             ending,
-            Err(Code::DataLoss) | Ok(Some(exited::Exited::Code(5)))
+            Err(Code::NotFound) | Ok(Some(exited::Exited::Code(5)))
         ),
-        "the join is told the command is lost, or its end: {ending:?}"
+        "the join is told no such command is kept, or its end: {ending:?}"
     );
     assert_eq!(
         join(&channel, "draining")
@@ -973,7 +975,7 @@ async fn a_kept_command_its_session_cannot_hand_is_told_lost_to_its_join_in_the_
             .map(|_| ())
             .map_err(|status| status.code()),
         Err(Code::NotFound),
-        "a command told lost is forgotten"
+        "a command lost is forgotten once its join was told"
     );
     assert!(running.stop().await.success());
 }

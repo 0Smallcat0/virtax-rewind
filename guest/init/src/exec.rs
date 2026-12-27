@@ -725,8 +725,11 @@ pub async fn join(mut requests: Streaming<JoinRequest>) -> Result<BoxStream<Writ
     for said in given {
         let _ = send.try_send(Ok(said));
     }
+    // A command lost at a replace is told, after its tail, as one init does
+    // not know: no caller joins again for nothing. Why goes to init's log.
     if held.lost {
-        let _ = send.try_send(Err(lost_at_the_replace()));
+        tracing::warn!(exec = %first.exec, "a kept command was lost when init's library was replaced: the next one could not follow it, and how it ends is not known");
+        let _ = send.try_send(Err(no_such_exec(first.exec.clone())));
         let told = first.had.is_none_or(|had| had >= held.wrote);
         drop(held);
         if told {
@@ -1089,13 +1092,6 @@ pub fn take_up(execs: Vec<crate::handoff::Exec>) {
         tracing::info!(exec = %exec.name, pid = exec.pid, "a kept command is taken up from the library before");
         tokio::spawn(session(io, joined, typed, timeout, command, true));
     }
-}
-
-fn lost_at_the_replace() -> Status {
-    Status::new(
-        Code::DataLoss,
-        "init's library was replaced and the next one could not follow this command: how it ends is not known",
-    )
 }
 
 fn missing() -> std::io::Error {

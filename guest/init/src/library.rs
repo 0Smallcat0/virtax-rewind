@@ -197,7 +197,11 @@ fn takes_kept_execs(library: &str) -> bool {
     unsafe { next.get::<*const u8>(abi::TAKES_KEPT_EXECS) }.is_ok()
 }
 
-/// The path the loaded object whose file is `name` was loaded from.
+/// The path the root loaded the library `name` from: of the objects loaded
+/// from a file of that name in a directory `init` (the root's
+/// `virtax/init` or `init`), the last loaded. A library's name is the
+/// SHA-256 of its bytes (guest/init/try/assets), so one name is one build;
+/// the last is taken all the same, the root never letting one go.
 fn loaded(name: &str) -> Option<std::ffi::OsString> {
     unsafe extern "C" fn each(
         info: *mut libc::dl_phdr_info,
@@ -205,31 +209,34 @@ fn loaded(name: &str) -> Option<std::ffi::OsString> {
         found: *mut c_void,
     ) -> libc::c_int {
         // SAFETY: the loader passes a valid info for the call, and `found`
-        // is the pair passed below.
-        let (info, found) = unsafe {
-            (
-                &*info,
-                &mut *found.cast::<(&str, Option<std::ffi::OsString>)>(),
-            )
-        };
-        if info.dlpi_name.is_null() {
-            return 0;
-        }
-        // SAFETY: a loaded object's name is a string the loader holds.
-        let path = unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) };
-        let path = std::path::Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
-        if path.file_name().is_some_and(|file| file == found.0) {
-            found.1 = Some(path.as_os_str().to_owned());
-            return 1;
+        // is the list passed below.
+        let (info, found) = unsafe { (&*info, &mut *found.cast::<Vec<std::ffi::OsString>>()) };
+        if !info.dlpi_name.is_null() {
+            // SAFETY: a loaded object's name is a string the loader holds.
+            let path = unsafe { std::ffi::CStr::from_ptr(info.dlpi_name) };
+            found.push(std::ffi::OsStr::from_bytes(path.to_bytes()).to_owned());
         }
         0
     }
     use std::os::unix::ffi::OsStrExt;
-    let mut found: (&str, Option<std::ffi::OsString>) = (name, None);
+    let mut found: Vec<std::ffi::OsString> = Vec::new();
     // SAFETY: `each` reads only what the loader passes and writes `found`,
     // which outlives the call.
     unsafe { libc::dl_iterate_phdr(Some(each), (&raw mut found).cast()) };
-    found.1
+    last_of(found, name)
+}
+
+/// Of `paths`, in the order their objects were loaded, the last that is a
+/// file `name` in a directory `init`.
+fn last_of(paths: Vec<std::ffi::OsString>, name: &str) -> Option<std::ffi::OsString> {
+    paths.into_iter().rev().find(|path| {
+        let path = std::path::Path::new(path);
+        path.file_name().is_some_and(|file| file == name)
+            && path
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|directory| directory == "init")
+    })
 }
 
 async fn stopped(stop: RawFd) {
@@ -293,5 +300,28 @@ impl root_server::Root for Swap {
                 &NotALibrary { library },
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::last_of;
+
+    #[test]
+    fn the_library_looked_up_is_the_last_loaded_of_its_name_from_a_directory_init() {
+        let paths = [
+            "/lib/libc.so.6",
+            "/assets/init/abc",
+            "/assets/virtax/init/abc",
+            "/assets/init/other",
+            "/elsewhere/abc",
+        ]
+        .map(std::ffi::OsString::from)
+        .to_vec();
+        assert_eq!(
+            last_of(paths.clone(), "abc"),
+            Some("/assets/virtax/init/abc".into())
+        );
+        assert_eq!(last_of(paths, "missing"), None);
     }
 }
