@@ -729,9 +729,14 @@ impl Fake {
     ) -> Result<Entry, FileFailed> {
         let place = self.place(&path)?;
         let failed = |error| failure(&path, error);
-        let place = match tokio::fs::canonicalize(&place).await {
-            Ok(resolved) => resolved,
-            Err(_) => place,
+        // A new file's own name as given, as init looks at it: a link
+        // there, dangling or not, is something at the path.
+        if new && tokio::fs::symlink_metadata(&place).await.is_ok() {
+            return Err(FileFailed::Exists(path));
+        }
+        let place = match (new, tokio::fs::canonicalize(&place).await) {
+            (false, Ok(resolved)) => resolved,
+            (true, _) | (false, Err(_)) => place,
         };
         let had = match tokio::fs::metadata(&place).await {
             Ok(metadata) if metadata.is_dir() => return Err(FileFailed::IsDirectory(path)),

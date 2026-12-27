@@ -490,19 +490,37 @@ pub(crate) fn write(
 ) -> Result<Entry, Status> {
     let path = given.bytes();
     let absolute = given.absolute(place.home());
-    let mut parts = resolve(place.root(), &absolute).at(path)?;
-    let Some(name) = parts.pop() else {
-        return Err(Failure::At(Kind::IsDirectory, path.to_vec()).into());
+    // A new file's own name is taken as given, its directory as resolved: a
+    // link at the path, dangling or not, is something there, never followed
+    // to a name of its target's.
+    let (parts, name) = match new {
+        true => {
+            let Some(Leaf { parent, name }) = leaf(&absolute) else {
+                return Err(Failure::At(Kind::IsDirectory, path.to_vec()).into());
+            };
+            (resolve(place.root(), &parent).at(path)?, name)
+        }
+        false => {
+            let mut parts = resolve(place.root(), &absolute).at(path)?;
+            let Some(name) = parts.pop() else {
+                return Err(Failure::At(Kind::IsDirectory, path.to_vec()).into());
+            };
+            (parts, name)
+        }
     };
     let directory = directories(place.root(), &parts, NEW_DIRECTORY, Last::OnTheWay, path)?;
-    let existing = match fstatat(&directory, name.as_slice(), AtFlags::AT_SYMLINK_NOFOLLOW) {
-        Ok(found) => Some(regular(&found, path)?),
+    let found = match fstatat(&directory, name.as_slice(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(found) => Some(found),
         Err(Errno::ENOENT) => None,
         Err(errno) => return Err(Failure::At(Kind::of(errno), path.to_vec()).into()),
     };
-    if new && existing.is_some() {
+    if new && found.is_some() {
         return Err(Failure::At(Kind::Exists, path.to_vec()).into());
     }
+    let existing = match found {
+        Some(found) => Some(regular(&found, path)?),
+        None => None,
+    };
     let temporary = Temporary::make(&directory, path)?;
     let mut file = File::from(temporary.opened.try_clone().at(path)?);
     let mut arrived = 0u64;

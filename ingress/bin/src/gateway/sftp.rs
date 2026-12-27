@@ -1158,6 +1158,20 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(left.len(), 2, "nothing else is left: {left:?}");
+
+        // A link put at the path after the open is something there too:
+        // nothing is written through it.
+        let linked = one
+            .open("/linked", new, FileAttributes::empty())
+            .await
+            .unwrap()
+            .handle;
+        one.write(linked.clone(), 0, b"through".to_vec())
+            .await
+            .unwrap();
+        std::os::unix::fs::symlink("elsewhere", root.path().join("linked")).unwrap();
+        assert_ne!(code_of(one.close(linked).await), StatusCode::Ok);
+        assert!(root.path().join("elsewhere").symlink_metadata().is_err());
     }
 
     fn asked(change: impl FnOnce(&mut FileAttributes)) -> FileAttributes {

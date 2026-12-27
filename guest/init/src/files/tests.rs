@@ -2441,3 +2441,100 @@ async fn a_new_file_is_written_only_where_nothing_is() {
         "no temporary file is left"
     );
 }
+
+/// A write that asks for a new file looks at the path's own name, never
+/// through a link: a link there, dangling or not, is something at the path,
+/// and nothing is written to where it points.
+#[tokio::test]
+async fn a_new_file_is_not_written_through_a_link() {
+    let machine = Machine::start().await;
+    symlink("/elsewhere", machine.at("dangling")).unwrap();
+    fs::write(machine.at("target"), b"kept").unwrap();
+    symlink("/target", machine.at("pointing")).unwrap();
+    for (link, path) in [
+        ("dangling", b"/dangling".as_slice()),
+        ("pointing", b"/pointing".as_slice()),
+    ] {
+        let status = refused(
+            machine.write_new(path, b"through").await,
+            Code::FailedPrecondition,
+        );
+        assert_eq!(path_of::<proto::Exists>(&status, "Exists"), path);
+        assert!(
+            machine
+                .at(link)
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+    assert!(
+        machine.at("elsewhere").symlink_metadata().is_err(),
+        "nothing made through the link"
+    );
+    assert_eq!(fs::read(machine.at("target")).unwrap(), b"kept");
+}
+
+/// A new file is put only where nothing is at the rename itself: what is put
+/// at the path after the write began, while its bytes still arrive, refuses
+/// it, and stays as it is.
+#[tokio::test]
+async fn a_new_file_is_refused_where_something_came_while_it_was_written() {
+    let machine = Machine::start().await;
+    let (send, sent) = tokio::sync::mpsc::channel(4);
+    send.send(WriteRequest {
+        path: b"/raced".to_vec(),
+        size: Some(5),
+        user: machine.user.clone(),
+        new: Some(true),
+        ..WriteRequest::default()
+    })
+    .await
+    .unwrap();
+    let mut client = machine.client.clone();
+    let writing = tokio::spawn(async move {
+        client
+            .write(tokio_stream::wrappers::ReceiverStream::new(sent))
+            .await
+            .map(tonic::Response::into_inner)
+    });
+    // Past the early look once init has made its temporary file beside it.
+    let started = std::time::Instant::now();
+    while !fs::read_dir(machine.at("")).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.')
+    }) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "init never began the write"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    fs::write(machine.at("raced"), b"first").unwrap();
+    send.send(WriteRequest {
+        bytes: Some(Chunk {
+            bytes: b"after".to_vec(),
+        }),
+        ..WriteRequest::default()
+    })
+    .await
+    .unwrap();
+    drop(send);
+    let status = refused(writing.await.unwrap(), Code::FailedPrecondition);
+    assert_eq!(path_of::<proto::Exists>(&status, "Exists"), b"/raced");
+    assert_eq!(fs::read(machine.at("raced")).unwrap(), b"first");
+    let left: Vec<_> = fs::read_dir(machine.at(""))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with('.'))
+        .collect();
+    assert_eq!(
+        left,
+        Vec::<std::ffi::OsString>::new(),
+        "no temporary file is left"
+    );
+}
