@@ -5241,9 +5241,6 @@ const OPENED_WHILE_UNREAD: &str = "%opened-while-unread";
 /// bytes a pair, so at most about 330 KB).
 pub const MOST_OPENED_WHILE_UNREAD: usize = 4096;
 
-/// The dir, under the layers' root, of the copies an open holds aside.
-pub const HELD: &str = "%held";
-
 fn opened_while_unread(root: &Path) -> Result<BTreeSet<(String, String)>, EngineError> {
     let path = root.join(OPENED_WHILE_UNREAD);
     let record = super::store::read_unless_gone(&path).map_err(|source| EngineError::Io {
@@ -5368,10 +5365,6 @@ pub struct Followers {
     /// opened live, on the word that nothing follows it (see
     /// [`Self::all_known`], [`Self::forget`]); each is read again at every
     /// open and at the sweep, and leaves once it reads or is gone.
-    /// A copy an open held aside that could not be put back is held here
-    /// too, by its path under %held (and %held itself while it cannot be
-    /// listed): its link, which moved with it, is not in the table either.
-    /// Those leave only as they are put back (see [`Self::put_back`]).
     unread: Mutex<BTreeMap<PathBuf, String>>,
     /// The record of the layers opened live while a dir could not be read,
     /// as last read or written (None until it is needed), held over every
@@ -5452,7 +5445,7 @@ impl Followers {
     /// put back into the layers' root.
     pub fn add_dir(&self, root: &Path, dir: &Path) -> Result<(), EngineError> {
         if let Some((frozen, follower)) = link_at(dir).map_err(|source| unread(dir, source))? {
-            self.add_unless_older(root, dir, &frozen, &follower, true)?;
+            self.add_unless_older(root, dir, &frozen, &follower)?;
         }
         Ok(())
     }
@@ -5463,9 +5456,7 @@ impl Followers {
     /// may matter to.
     fn add_dir_or_hold(&self, root: &Path, dir: &Path) -> Result<(), EngineError> {
         let added = match link_at(dir) {
-            Ok(Some((frozen, follower))) => {
-                self.add_unless_older(root, dir, &frozen, &follower, false)
-            }
+            Ok(Some((frozen, follower))) => self.add_unless_older(root, dir, &frozen, &follower),
             Ok(None) => Ok(()),
             Err(source) => Err(unread(dir, source)),
         };
@@ -5478,16 +5469,13 @@ impl Followers {
     /// Adds the link of `follower`, in `dir`, to `frozen`, unless `frozen`
     /// was opened live here while `dir` could not be read: the link is then
     /// of an older life of it, and is taken away for good as an open live
-    /// takes it away (see [`Self::forget`]). A copy put back from %held is
-    /// older too if `frozen` was opened live while %held could not be
-    /// listed.
+    /// takes it away (see [`Self::forget`]).
     fn add_unless_older(
         &self,
         root: &Path,
         dir: &Path,
         frozen: &LayerName,
         follower: &LayerName,
-        from_held: bool,
     ) -> Result<(), EngineError> {
         let mut marking = self
             .marking
@@ -5497,8 +5485,7 @@ impl Followers {
         let older = dir
             .file_name()
             .and_then(|file| file.to_str())
-            .is_some_and(|file| opened.contains(&(file.to_owned(), frozen.to_string())))
-            || (from_held && opened.contains(&(HELD.to_owned(), frozen.to_string())));
+            .is_some_and(|file| opened.contains(&(file.to_owned(), frozen.to_string())));
         if !older {
             self.add(frozen, follower, dir.to_path_buf());
             return Ok(());
@@ -5514,7 +5501,7 @@ impl Followers {
     }
 
     /// Holds `dir` as unread, saying so once.
-    pub fn hold_unread(&self, dir: &Path, why: &EngineError) {
+    fn hold_unread(&self, dir: &Path, why: &EngineError) {
         let mut unread = self
             .unread
             .lock()
@@ -5524,75 +5511,20 @@ impl Followers {
         }
     }
 
-    /// Holds a copy an open held aside that cannot be put back (`name`, its
-    /// file name under %held; None for %held itself, which cannot be
-    /// listed), saying so once: its link is not known until it is put back.
-    pub fn hold_held(&self, root: &Path, name: Option<&str>, why: &EngineError) {
-        let holding = root.join(HELD);
-        let path = name.map_or_else(|| holding.clone(), |name| holding.join(name));
-        let mut unread = self
-            .unread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if unread.insert(path.clone(), why.to_string()).is_none() {
-            tracing::error!(held = %path.display(), %why, "a copy of a layer held aside by an open that did not finish cannot be put back: its link is not known, so no disk this worker had open is opened again, nor any layer opened live without a record of it, until it is; nothing in it is touched, and it is tried again at each open and every {} s", SWEEP_UNREAD.as_secs());
-        }
-    }
-
-    /// The copies held aside that could not be put back (and %held itself
-    /// while it cannot be listed), by their paths.
-    pub fn held_back(&self, root: &Path) -> Vec<PathBuf> {
-        let holding = root.join(HELD);
-        self.unread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .filter(|path| path.starts_with(&holding))
-            .cloned()
-            .collect()
-    }
-
-    /// `held`, a copy under %held (or %held itself), is put back (or gone):
-    /// it is no longer held, and its lines leave the record of what was
-    /// opened live meanwhile (once its link is added, see [`Self::add_dir`]).
-    /// Whether it was held.
-    pub fn put_back(&self, root: &Path, held: &Path) -> bool {
-        let was = self
-            .unread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(held)
-            .is_some();
-        let settled = {
-            let mut marking = self
-                .marking
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            settled_unread(&mut marking, root, held)
-        };
-        if let Err(error) = settled {
-            tracing::warn!(held = %held.display(), %error, "the record of the layers opened live while a copy could not be put back is kept: it is settled again at the next");
-        }
-        was
-    }
-
     /// Reads again every dir held as unread: each that reads now has its
-    /// link added, or is gone, and is no longer held. A copy held aside is
-    /// not read here: it leaves as it is put back.
+    /// link added, or is gone, and is no longer held.
     pub fn read_unread_again(&self, root: &Path) {
-        let holding = root.join(HELD);
         let held: Vec<PathBuf> = self
             .unread
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .keys()
-            .filter(|dir| !dir.starts_with(&holding))
             .cloned()
             .collect();
         for dir in held {
             let read = match link_at(&dir) {
                 Ok(Some((frozen, follower))) => {
-                    self.add_unless_older(root, &dir, &frozen, &follower, false)
+                    self.add_unless_older(root, &dir, &frozen, &follower)
                 }
                 Ok(None) => Ok(()),
                 Err(_) => continue,
@@ -5629,8 +5561,7 @@ impl Followers {
     }
 
     /// Whether every link here is known: no dir is held as unread (as last
-    /// read: see [`Self::read_unread_again`]) and no copy held aside is
-    /// waiting to be put back; one still held is said.
+    /// read: see [`Self::read_unread_again`]); one still held is said.
     pub fn all_known(&self) -> Result<(), (PathBuf, String)> {
         match self
             .unread

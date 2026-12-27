@@ -323,9 +323,11 @@ impl Engine {
                 }
             });
         engine.clear_dropped();
-        // A copy that cannot be put back stays held: its layer is refused
-        // until it is, and the start goes on.
-        engine.put_back_held();
+        if let Err(error) = engine.put_back_held() {
+            tracing::error!(%error, "the storage server does not start: a copy of a layer held aside by an open a crash cut short cannot be put back, and what follows which here is not known without it");
+            let _ = engine.stop();
+            return Err(error);
+        }
         // Once every copy an open held aside is back: a follower among them
         // keeps its link. A dir that cannot be read is held as unread, and
         // the start goes on; only a root that cannot be listed fails it.
@@ -1318,157 +1320,44 @@ impl Engine {
     /// Puts this worker's copy of `name` back where it was, as no layer was
     /// opened in its place.
     fn put_held_back(&self, name: &LayerName, held: &Path) -> Result<(), EngineError> {
-        let root = &self.shared.layers_root;
-        let dir = root.join(escaped(name.as_str()));
+        let dir = self.shared.layers_root.join(escaped(name.as_str()));
         fs::rename(held, &dir).map_err(|source| EngineError::Io {
             what: format!("putting {} back", dir.display()),
             source,
         })?;
-        // Back in the root, a link that cannot be read is held as any dir's.
-        if let Err(error) = self.shared.followers.add_dir(root, &dir) {
-            self.shared.followers.hold_unread(&dir, &error);
-        }
-        self.shared.followers.put_back(root, held);
-        Ok(())
-    }
-
-    /// Puts back the copy of `name` an open that a crash cut short held
-    /// aside, in place of whatever that open made from the pool (see
-    /// [`Self::put_back_held`]).
-    fn put_back_one(&self, name: &LayerName, held: &Path) -> Result<(), EngineError> {
-        remove_dir(&self.shared.layers_root.join(escaped(name.as_str())), name)?;
-        self.put_held_back(name, held)?;
-        tracing::warn!(layer = %name, "this worker's copy of a layer, held aside by an open a crash cut short, is put back");
-        Ok(())
+        self.shared
+            .followers
+            .add_dir(&self.shared.layers_root, &dir)
     }
 
     /// Puts back, as this engine starts, every copy an open that a crash cut
     /// short left held aside, in place of whatever that open made from the
     /// pool: only an open holds a copy aside, and it puts it back or deletes
     /// it before it ends, so nothing else can have been made in its place.
-    /// One that cannot be put back stays held, said once: its link moved
-    /// with it, so it counts as a dir that cannot be read (see
-    /// [`super::layer::Followers::hold_held`]) until it is put back, at an
-    /// open or the sweep (see [`Self::put_back_waiting`]); every other is
-    /// put back and the start goes on. A list of them that cannot be read
-    /// is held the same way, as %held itself.
-    fn put_back_held(&self) {
-        let root = &self.shared.layers_root;
-        let holding = root.join(HELD);
+    /// One that cannot be put back (or listed) fails the start: its link
+    /// moved with it, so what follows which here would not be known.
+    fn put_back_held(&self) -> Result<(), EngineError> {
+        let holding = self.shared.layers_root.join(HELD);
+        let listing = |source| EngineError::Io {
+            what: format!("listing {}", holding.display()),
+            source,
+        };
         let entries = match fs::read_dir(&holding) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-            Err(source) => {
-                self.shared.followers.hold_held(
-                    root,
-                    None,
-                    &EngineError::Io {
-                        what: format!("listing {}", holding.display()),
-                        source,
-                    },
-                );
-                return;
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(source) => return Err(listing(source)),
         };
         for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(source) => {
-                    self.shared.followers.hold_held(
-                        root,
-                        None,
-                        &EngineError::Io {
-                            what: format!("listing {}", holding.display()),
-                            source,
-                        },
-                    );
-                    continue;
-                }
-            };
+            let entry = entry.map_err(listing)?;
             let file = entry.file_name();
             let Some(name) = file.to_str().and_then(unescaped).map(LayerName::from) else {
                 continue;
             };
-            if let Err(error) = self.put_back_one(&name, &entry.path()) {
-                self.not_put_back(&name, &error);
-            }
+            remove_dir(&self.shared.layers_root.join(&file), &name)?;
+            tracing::warn!(layer = %name, "this worker's copy of a layer, held aside by an open a crash cut short, is put back");
+            self.put_held_back(&name, &entry.path())?;
         }
-    }
-
-    /// Puts back each copy held aside that could not be, now that it may
-    /// be: a reopen of a disk this worker had open waits for every one (see
-    /// [`Self::made_by_freezes_here`]), and the copy is not its layer's open
-    /// to put back, as no open reaches a layer whose link is not known. Each
-    /// is put back only while no open of its layer runs (the open puts it
-    /// back itself); %held, once it lists, has each of its copies put back,
-    /// and leaves once none is left.
-    pub(super) fn put_back_waiting(&self) {
-        let root = &self.shared.layers_root;
-        let holding = root.join(HELD);
-        for held in self.shared.followers.held_back(root) {
-            if held == holding {
-                let names = match fs::read_dir(&holding) {
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        self.shared.followers.put_back(root, &holding);
-                        continue;
-                    }
-                    Err(_) => continue,
-                    Ok(entries) => entries
-                        .map(|entry| entry.map(|entry| entry.file_name()))
-                        .collect::<Result<Vec<_>, _>>(),
-                };
-                let Ok(names) = names else {
-                    continue;
-                };
-                let mut left = false;
-                for file in names {
-                    let Some(name) = file.to_str().and_then(unescaped).map(LayerName::from) else {
-                        continue;
-                    };
-                    if !self.put_back_waiting_one(&name, &holding.join(&file)) {
-                        left = true;
-                    }
-                }
-                if !left {
-                    tracing::info!(dir = %holding.display(), "the copies held aside by opens that did not finish list again, and every one is put back");
-                    self.shared.followers.put_back(root, &holding);
-                }
-                continue;
-            }
-            let Some(name) = held
-                .file_name()
-                .and_then(|file| file.to_str())
-                .and_then(unescaped)
-                .map(LayerName::from)
-            else {
-                continue;
-            };
-            self.put_back_waiting_one(&name, &held);
-        }
-    }
-
-    /// Puts back `held`, the copy of `name`, unless an open of `name` runs:
-    /// whether it is back (or gone).
-    fn put_back_waiting_one(&self, name: &LayerName, held: &Path) -> bool {
-        let root = &self.shared.layers_root;
-        self.try_opening(name, || match held.try_exists() {
-            Ok(false) => {
-                self.shared.followers.put_back(root, held);
-                true
-            }
-            Ok(true) => match self.put_back_one(name, held) {
-                Ok(()) => {
-                    tracing::info!(layer = %name, "this worker's copy of a layer that could not be put back is put back: what follows which here is known again");
-                    true
-                }
-                Err(error) => {
-                    self.not_put_back(name, &error);
-                    false
-                }
-            },
-            Err(_) => false,
-        })
-        .unwrap_or(false)
+        Ok(())
     }
 
     /// Deletes this worker's copy of `name` once the layer is opened from
@@ -1508,22 +1397,10 @@ impl Engine {
         }
     }
 
-    /// Holds the copy of `name` held aside that cannot be put back, said
-    /// once: no disk this worker had open is opened again until it is.
-    fn not_put_back(&self, name: &LayerName, error: &EngineError) {
-        self.shared.followers.hold_held(
-            &self.shared.layers_root,
-            Some(&escaped(name.as_str())),
-            error,
-        );
-    }
-
-    /// Refuses to open layer `name` of `volume` here while a copy of it is
-    /// held aside, nothing made or written in its place: one an open that
-    /// did not finish left (a crash, or a last step that failed; no open of
-    /// it runs, as this is asked at the start of its open) is put back first,
-    /// and the open goes on once it is. Refused too while its dir cannot be
-    /// read (see [`Self::refuse_unread`]).
+    /// Refuses to open live layer `name` of `volume` here while a copy of it
+    /// is held aside by an open that did not finish (it is put back only as
+    /// the storage server starts), or while its dir cannot be read (see
+    /// [`Self::refuse_unread`]).
     pub(super) fn refuse_while_held(
         &self,
         volume: &VolumeName,
@@ -1538,10 +1415,10 @@ impl Engine {
             what: format!("looking for {}", held.display()),
             source,
         })?;
-        if is_held && let Err(error) = self.put_back_one(name, &held) {
-            self.not_put_back(name, &error);
-            return Err(EngineError::Unread(format!(
-                "this worker's copy of layer {name} of volume {volume} is held aside by an open that did not finish, and cannot be put back ({error}): the disk is not opened here until it is; it is tried again at each open, and nothing in it is touched"
+        if is_held {
+            tracing::error!(%volume, layer = %name, "this worker's copy of a live layer is held aside by an open that did not finish; the layer is not opened here until the storage server starts again");
+            return Err(EngineError::Invalid(format!(
+                "this worker's copy of live layer {name} of volume {volume} is held aside by an open that did not finish; it is opened here again once the storage server has started again"
             )));
         }
         self.refuse_unread(volume, name)
@@ -1661,28 +1538,6 @@ impl Engine {
     /// runs here: two volumes over the same layer warmed at once open it
     /// once, the second finding it known, and never write its local copy at
     /// the same time.
-    /// Runs `run` for layer `name` if no opening of that layer runs here
-    /// now (see [`Self::opening`]); None if one does.
-    fn try_opening<T>(&self, name: &LayerName, run: impl FnOnce() -> T) -> Option<T> {
-        let door = {
-            let mut doors = self.doors.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::clone(doors.entry(name.clone()).or_default())
-        };
-        let ran = match door.try_lock() {
-            Ok(_open) => Some(run()),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                let _open = poisoned.into_inner();
-                Some(run())
-            }
-            Err(std::sync::TryLockError::WouldBlock) => None,
-        };
-        let mut doors = self.doors.lock().unwrap_or_else(PoisonError::into_inner);
-        if Arc::strong_count(&door) == 2 {
-            doors.remove(name);
-        }
-        ran
-    }
-
     fn opening<T>(&self, name: &LayerName, open: impl FnOnce() -> T) -> T {
         let door = {
             let mut doors = self.doors.lock().unwrap_or_else(PoisonError::into_inner);
@@ -3143,10 +2998,8 @@ impl Engine {
         let mut followed: Vec<LayerName> = Vec::new();
         let mut at = live.clone();
         loop {
-            // The copies that could not be put back are tried again, and the
-            // dirs that could not be read read again, before the table is
-            // asked: a link one of them holds now is in it.
-            self.put_back_waiting();
+            // The dirs that could not be read are read again before the
+            // table is asked: a link one of them holds now is in it.
             self.shared.followers.read_unread_again(root);
             let next = match self.shared.followers.followed_by(&at)?.as_slice() {
                 // "Nothing follows it" only while every link here is known:
@@ -3154,13 +3007,6 @@ impl Engine {
                 // cannot be read.
                 [] => match self.shared.followers.all_known() {
                     Ok(()) => break,
-                    Err((held, why)) if held.starts_with(root.join(HELD)) => {
-                        return Err(EngineError::Unread(format!(
-                            "this worker's copy {}, held aside by an open that did not finish, cannot be put back ({why}): it may be the layer a freeze here made of layer {at}, which the cluster did not hear of, so no disk this worker had open with layer {at} is opened again here until it is; it is tried again at each open and every {} s, and nothing in it is touched",
-                            held.display(),
-                            super::layer::SWEEP_UNREAD.as_secs()
-                        )));
-                    }
                     Err((dir, why)) => {
                         return Err(EngineError::Unread(format!(
                             "{} on this worker's disk cannot be read ({why}): it may hold the layer a freeze here made of layer {at}, which the cluster did not hear of, so no disk this worker had open with layer {at} is opened again here until it reads; it is tried again at each open, and nothing in it is touched",
@@ -4353,7 +4199,7 @@ const ASKED_AGAIN_EVERY: Duration = Duration::from_secs(1);
 
 /// Where a copy of a live layer that may not be read as the layer waits while
 /// the layer is read from the pool, until the layer is opened in its place.
-use super::layer::HELD;
+const HELD: &str = "%held";
 
 fn kept_names(root: &Path) -> Result<Vec<String>, EngineError> {
     let entries = fs::read_dir(root).map_err(|source| EngineError::Io {
@@ -4516,7 +4362,6 @@ fn watch_room(engine: &std::sync::Weak<Engine>) {
         }
         if swept.elapsed() >= super::layer::SWEEP_UNREAD {
             swept = Instant::now();
-            running.put_back_waiting();
             running
                 .shared
                 .followers
