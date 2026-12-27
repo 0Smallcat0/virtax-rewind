@@ -9440,7 +9440,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     }
 
     fn tell(&mut self, id: &MachineId, wanted: &Machine) {
-        let told = match self.told(wanted) {
+        let told = match self.told(id, wanted) {
             Some(Ok(told)) => told,
             Some(Err(error)) => {
                 tracing::error!(%id, "{error:#}");
@@ -9467,7 +9467,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             missing,
             Arc::clone(&running.given),
         );
+        // Only a machine carried on from a point of another machine has its
+        // library checked before it is told: its devices are still named for
+        // the other machine's addresses, which an older library may not know
+        // to follow. A wake or a move keeps its own, and its order.
         let carried = running.begun.load(Ordering::Acquire);
+        let from_another = carried
+            && alter::carried_from(&self.shared.parts.cluster.state(), id, wanted).is_some();
         let telling =
             crate::inside::tell(id.0.clone(), running.socket.clone(), told.clone(), carried);
         let (after, mut told_orders, machine) = (
@@ -9524,7 +9530,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 // it is told (its nets' new addresses above all) is set by this
                 // worker's library, not by an older one that knows less of it.
                 let mut library = library;
-                if carried && let Some(library) = library.take() {
+                if from_another && let Some(library) = library.take() {
                     library_ensured(
                         &machine,
                         &mut told_orders,
@@ -13362,7 +13368,6 @@ fn waiting_point(state: &State, id: &MachineId) -> Option<PointId> {
 const ENDS_AGAIN: Duration = Duration::from_secs(1);
 const ENDS_AGAIN_AT_MOST: Duration = Duration::from_secs(30);
 
-/// Asks init through `socket` how `machine`'s command ended, again and
 /// Checks the machine's init library, replacing it with `library` when it is
 /// another, and counts a replace.
 async fn library_ensured(
@@ -13385,6 +13390,7 @@ async fn library_ensured(
     }
 }
 
+/// Asks init through `socket` how `machine`'s command ended, again and
 /// again, reporting each end as [`reported_end`] says, until init says it
 /// does not know the question or the vmm listens no more. A failed ask (the
 /// vmm refuses one while the machine is paused or held still, a call that

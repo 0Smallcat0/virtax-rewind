@@ -4354,6 +4354,7 @@ fn settings(address: &str) -> Vec<init::NetSettings> {
         largest: 1450,
         name_servers: vec!["10.64.0.1".into()],
         routes: Vec::new(),
+        former: String::new(),
     }]
 }
 

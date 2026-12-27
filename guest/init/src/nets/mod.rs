@@ -72,6 +72,10 @@ pub struct Wanted {
     pub largest: u32,
     pub servers: Vec<String>,
     pub routes: Vec<(Ipv4Addr, u8)>,
+    /// The net's address at the point the machine was carried on from,
+    /// which its device's hardware address follows from until init sets it;
+    /// none when not told (no point of another machine, a worker before).
+    pub former: Option<Ipv4Addr>,
 }
 
 impl Wanted {
@@ -88,6 +92,10 @@ impl Wanted {
                 .iter()
                 .map(|(address, prefix)| format!("{address}/{prefix}"))
                 .collect(),
+            former: self
+                .former
+                .map(|former| former.to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -152,6 +160,7 @@ impl TryFrom<&NetSettings> for Wanted {
             })?,
             largest: settings.largest,
             servers: settings.name_servers.clone(),
+            former: settings.former.parse().ok(),
             routes: settings
                 .routes
                 .iter()
@@ -289,10 +298,10 @@ struct Interface {
 }
 
 /// Takes off every address of another machine an interface still has while
-/// init waits for a net's device: one of the machine's nets that carries
-/// the address its hardware address follows from, which is no net's address
-/// now, has its source's (a machine carried on from a point), whichever net
-/// it proves to be. Nothing else is touched.
+/// init waits for a net's device: the device of a net told with a former
+/// address (its hardware address follows from it), still carrying it, which
+/// is no net's address now. Nothing else is touched: no interface a net was
+/// not told for, no address a worker did not name.
 fn another_machines_taken_off(found: &[Interface], wanted: &[Wanted]) {
     let Ok(mut netlink) = Netlink::open() else {
         return;
@@ -301,7 +310,9 @@ fn another_machines_taken_off(found: &[Interface], wanted: &[Wanted]) {
         let Some(own) = address_of(interface.mac) else {
             continue;
         };
-        if wanted.iter().any(|net| net.address == own) {
+        if wanted.iter().any(|net| net.address == own)
+            || !wanted.iter().any(|net| net.former == Some(own))
+        {
             continue;
         }
         let Ok(addresses) = netlink.addresses(interface.index) else {
@@ -321,11 +332,11 @@ fn another_machines_taken_off(found: &[Interface], wanted: &[Wanted]) {
 }
 
 /// The interface of each net: the one it was set on before, else the one
-/// whose hardware address follows from its address, else, when they are as
-/// many, by order, one of the machine's nets an init set before under an
-/// address since changed (`carried`): the nets a machine carried on from a
-/// point was set on, under an init that no longer knows them (one given an
-/// older library's hand-off, or a point of one). Once `late`, a net still
+/// whose hardware address follows from its address, else the one whose
+/// hardware address follows from the address it had at the point the machine
+/// was carried on from (`former`, as the worker tells it): exactly, by its
+/// device, under an init that knows nothing of the nets (one given an older
+/// library's hand-off, or a point of one). Once `late`, a net still
 /// without one takes, by order, one of the machine's nets not taken that is
 /// up or came while init waited (`before` lists those there when it began):
 /// for a net whose address changed (a machine carried on from a point) under
@@ -371,6 +382,26 @@ fn choose(
             chosen.push((at, (*interface).clone()));
         }
     }
+    for (at, net) in wanted.iter().enumerate() {
+        if chosen.iter().any(|(chosen, _)| *chosen == at) {
+            continue;
+        }
+        let Some(former) = net.former else {
+            continue;
+        };
+        let device = ours
+            .iter()
+            .find(|interface| interface.mac == mac(former) && !claimed.contains(&interface.index));
+        if let Some(interface) = device {
+            claimed.push(interface.index);
+            chosen.push((at, (*interface).clone()));
+        }
+    }
+    // By order only where nothing better can be told and order is all there
+    // is: a worker before, which tells no former address, one net left, and
+    // one of the machine's nets an init set before under an address since
+    // changed. A worker that tells former addresses is never second-guessed:
+    // a carried device no told net names is another net's.
     let unmatched: Vec<usize> = (0..wanted.len())
         .filter(|at| !chosen.iter().any(|(chosen, _)| chosen == at))
         .collect();
@@ -379,11 +410,11 @@ fn choose(
         .filter(|interface| interface.carried && !claimed.contains(&interface.index))
         .copied()
         .collect();
-    if !unmatched.is_empty() && unmatched.len() == carried.len() {
-        for (at, interface) in unmatched.into_iter().zip(carried) {
-            claimed.push(interface.index);
-            chosen.push((at, interface.clone()));
-        }
+    if let ([at], [interface]) = (unmatched.as_slice(), carried.as_slice())
+        && wanted.iter().all(|net| net.former.is_none())
+    {
+        claimed.push(interface.index);
+        chosen.push((*at, (*interface).clone()));
     }
     for (at, net) in wanted.iter().enumerate() {
         if chosen.iter().any(|(chosen, _)| *chosen == at) {
@@ -875,6 +906,7 @@ mod tests {
             largest: 1500,
             servers: vec!["1.1.1.1".into()],
             routes: Vec::new(),
+            former: None,
         }
     }
 
@@ -1087,6 +1119,7 @@ mod tests {
             largest: 1400,
             name_servers: vec!["1.1.1.1".into()],
             routes: Vec::new(),
+            former: String::new(),
         }
     }
 
@@ -1204,6 +1237,16 @@ mod tests {
             largest: 1400,
             name_servers: vec!["10.64.0.1".into()],
             routes: routes.iter().map(|route| (*route).to_owned()).collect(),
+            former: String::new(),
+        }
+    }
+
+    /// `net` as told to a machine carried on from a point where it had
+    /// `former`.
+    fn carried_on(net: NetSettings, former: &str) -> NetSettings {
+        NetSettings {
+            former: former.into(),
+            ..net
         }
     }
 
@@ -1758,18 +1801,26 @@ mod tests {
         before
             .set(&[main_net()])
             .expect("the source's init sets its net");
-        let carried = net("main", "10.64.0.9", &[]);
-        for (known, how) in [
+        let told = net("main", "10.64.0.9", &[]);
+        let handed = before.handed();
+        for (known, carried, how) in [
             (
                 the_machine_s_nets(Duration::from_secs(10)),
-                "knowing nothing",
+                carried_on(told.clone(), "10.64.0.2"),
+                "knowing nothing, told its former address",
+            ),
+            (
+                the_machine_s_nets(Duration::from_secs(10)),
+                told.clone(),
+                "knowing nothing, one net and one device, nothing told",
             ),
             (
                 Known {
                     drivers: &["tun"],
                     patience: Duration::from_secs(10),
-                    ..Known::taken(Some(before.handed()))
+                    ..Known::taken(Some(handed.clone()))
                 },
+                told.clone(),
                 "handed what the library before knew",
             ),
         ] {
@@ -1786,7 +1837,9 @@ mod tests {
                 !addresses.contains("10.64.0.2/"),
                 "{how}: the source's address is gone: {addresses}"
             );
-            known.set(&[main_net()]).expect("set back for the next");
+            the_machine_s_nets(Duration::from_secs(10))
+                .set(&[main_net()])
+                .expect("set back for the next");
         }
     }
 
@@ -1797,19 +1850,28 @@ mod tests {
     #[ignore = "run inside a net namespace of its own by a_waiting_carried_net_loses_its_source_s_address_at_once_in_a_namespace_of_its_own"]
     fn inside_a_waiting_carried_net_loses_its_source_s_address_at_once() {
         tap("vxm", "10.64.0.2");
+        tap("vxo", "10.64.2.2");
         the_machine_s_nets(Duration::from_secs(10))
-            .set(&[main_net()])
-            .expect("the source's init sets its net");
+            .set(&[main_net(), net("other", "10.64.2.2", &[])])
+            .expect("the source's init sets its nets");
         let mut known = the_machine_s_nets(Duration::from_secs(2));
         let watching = std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(300));
-            addresses_of("vxm")
+            (addresses_of("vxm"), addresses_of("vxo"))
         });
-        let _ = known.set(&[net("main", "10.64.0.9", &[]), side_net()]);
-        let meanwhile = watching.join().unwrap();
+        // `other` is not told: a net the worker names no address for.
+        let _ = known.set(&[
+            carried_on(net("main", "10.64.0.9", &[]), "10.64.0.2"),
+            side_net(),
+        ]);
+        let (meanwhile, untold) = watching.join().unwrap();
         assert!(
             !meanwhile.contains("10.64.0.2/"),
             "the source's address stays while the net waits: {meanwhile}"
+        );
+        assert!(
+            untold.contains("10.64.2.2/"),
+            "a net not told keeps its address: {untold}"
         );
     }
 
@@ -1838,34 +1900,55 @@ mod tests {
     /// others are known waits as before, and an interface without the
     /// address its hardware address follows from is never taken so.
     #[test]
-    fn carried_interfaces_are_taken_only_when_they_are_the_nets_left() {
+    fn a_carried_net_is_paired_by_its_former_address_and_by_order_only_when_sure() {
         let carried = |index, name, from: &str| Interface {
             carried: true,
             ..interface(index, name, mac(from.parse().unwrap()))
+        };
+        let formerly = |net: &str, address: &str, former: &str| Wanted {
+            former: Some(former.parse().unwrap()),
+            ..wanted(net, address)
         };
         let both = [
             carried(2, "eth0", "10.64.0.2"),
             carried(3, "eth1", "10.64.1.2"),
         ];
-        let nets = [wanted("a", "10.64.0.9"), wanted("b", "10.64.1.9")];
-        let chosen = choose(&BTreeMap::new(), &nets, &both, false, &[]).expect("both are carried");
+        let swapped = [
+            formerly("b", "10.64.1.9", "10.64.1.2"),
+            formerly("a", "10.64.0.9", "10.64.0.2"),
+        ];
+        let chosen = choose(&BTreeMap::new(), &swapped, &both, false, &[]).expect("both are named");
         assert_eq!(
             chosen
                 .iter()
-                .map(|(_, interface)| interface.index)
+                .map(|(net, interface)| (net.net.as_str(), interface.index))
                 .collect::<Vec<_>>(),
-            [2, 3],
-            "by order"
+            [("b", 3), ("a", 2)],
+            "by the device each former address names, not by order"
         );
-        let known = BTreeMap::from([("a".to_owned(), 2)]);
-        let one = [carried(2, "eth0", "10.64.0.2")];
+        let untold = [wanted("a", "10.64.0.9"), wanted("b", "10.64.1.9")];
         assert!(
-            choose(&known, &nets, &one, false, &[]).is_err(),
-            "the net without a device waits"
+            choose(&BTreeMap::new(), &untold, &both, false, &[]).is_err(),
+            "several nets with nothing told are never paired by order"
+        );
+        let one = [carried(2, "eth0", "10.64.0.2")];
+        let chosen = choose(&BTreeMap::new(), &untold[..1], &one, false, &[])
+            .expect("one net and one device is sure");
+        assert_eq!(chosen[0].1.index, 2);
+        assert!(
+            choose(
+                &BTreeMap::new(),
+                &[formerly("a", "10.64.0.9", "10.64.5.5")],
+                &one,
+                false,
+                &[]
+            )
+            .is_err(),
+            "a former address naming no device waits"
         );
         let uncarried = [interface(2, "eth0", mac("10.64.0.2".parse().unwrap()))];
         assert!(
-            choose(&BTreeMap::new(), &nets[..1], &uncarried, false, &[]).is_err(),
+            choose(&BTreeMap::new(), &untold[..1], &uncarried, false, &[]).is_err(),
             "an interface with no sign of an init before is not taken before the patience"
         );
     }

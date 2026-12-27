@@ -180,6 +180,7 @@ mod tests {
                     largest: 1500,
                     name_servers: vec!["10.64.0.1".into()],
                     routes: vec!["10.80.0.0/16".into()],
+                    former: "10.64.0.2".into(),
                 }],
                 first: Some("eth0".into()),
                 masters: Vec::new(),
