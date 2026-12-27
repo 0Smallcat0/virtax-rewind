@@ -129,3 +129,81 @@ async fn a_hibernation_asked_of_a_run_that_ended_unseen_stops_the_machine_saying
     );
     staged.down().await;
 }
+
+/// Only what was open when the run's end was found is never taken: a
+/// capture asked while the machine's start is tried again is of the run to
+/// come, and is taken once that run has begun.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capture_asked_while_the_start_is_tried_again_is_of_the_run_to_come() {
+    let mut staged = Staged::up(63).await;
+    staged.machine("mch-run-retry", SMALL).await;
+    staged.stop_worker().await;
+    kill_vmm(&staged, "mch-run-retry").await;
+    let capture = |point: &str| cluster::CaptureMachine {
+        machine: "mch-run-retry".into(),
+        point: point.into(),
+        made: None,
+        described: None,
+        disks: vec![cluster::CapturedDisk {
+            name: "boot".into(),
+            disk: format!("dsk-{point}"),
+            live: format!("lyr-{point}"),
+        }],
+    };
+    staged
+        .propose(cluster::change::Change::CaptureMachine(capture(
+            "pnt-before",
+        )))
+        .await;
+    staged
+        .processes
+        .starts
+        .refusing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let asked = staged
+        .processes
+        .starts
+        .asked
+        .load(std::sync::atomic::Ordering::SeqCst);
+    staged.start_worker();
+    tokio::time::timeout(PATIENCE, async {
+        while staged
+            .processes
+            .starts
+            .asked
+            .load(std::sync::atomic::Ordering::SeqCst)
+            < asked + 2
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the start is tried again");
+    staged
+        .propose(cluster::change::Change::CaptureMachine(capture(
+            "pnt-during",
+        )))
+        .await;
+    staged
+        .processes
+        .starts
+        .refusing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let ready = tokio::time::timeout(PATIENCE, async {
+        while !point_of(&staged, "pnt-during").is_some_and(|point| point.ready) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        ready.is_ok(),
+        "the capture asked while the start was tried again is taken: {:?}",
+        point_of(&staged, "pnt-during")
+    );
+    let before = point_of(&staged, "pnt-before").expect("there");
+    assert!(
+        !before.ready,
+        "the one asked of the run that ended is not: {before:?}"
+    );
+    staged.down().await;
+}
