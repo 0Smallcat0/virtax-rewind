@@ -2427,3 +2427,24 @@ async fn remove_answers_each_case_of_the_files_api() {
         }
     }
 }
+
+/// An rmdir refused as EEXIST, as POSIX lets a file system answer for a
+/// directory that is not empty, is NotEmpty, as ENOTEMPTY is; other
+/// refusals are as they are.
+#[test]
+fn a_directory_not_removed_as_eexist_is_not_empty() {
+    use super::failure::Kind;
+    use nix::errno::Errno;
+    assert!(matches!(
+        super::ops::not_removed(Errno::EEXIST),
+        Kind::NotEmpty
+    ));
+    assert!(matches!(
+        super::ops::not_removed(Errno::ENOTEMPTY),
+        Kind::NotEmpty
+    ));
+    assert!(matches!(
+        super::ops::not_removed(Errno::EACCES),
+        Kind::Denied
+    ));
+}
