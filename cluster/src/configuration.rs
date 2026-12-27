@@ -484,7 +484,9 @@ pub struct Common {
     #[serde(default = "machine_addresses")]
     pub addresses: AddressBlock,
     pub kek: Option<SecretKey>,
-    pub node_key: Option<NodeKey>,
+    /// What the cluster's nodes prove themselves to each other with: a
+    /// configuration without one does not read.
+    pub node_key: NodeKey,
     #[serde(default)]
     pub name_servers: Vec<String>,
     /// The routed networks and route targets of a fabric that no network of
@@ -525,6 +527,21 @@ pub struct Common {
     /// false, which holds only while a license allows it.
     #[serde(default)]
     pub usage_reports: UsageReports,
+    /// Where a registry's token endpoint may be for the registry's
+    /// credential to be sent to it: in the registry's own registrable domain
+    /// when not given, on any host when "any"; over https, and named by the
+    /// registry's own challenge, either way.
+    #[serde(default)]
+    pub registry_token_hosts: RegistryTokenHosts,
+}
+
+/// What the configuration says of where a registry's token endpoint may be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RegistryTokenHosts {
+    #[default]
+    OwnDomain,
+    Any,
 }
 
 /// What the configuration says of the cluster's usage reports.
@@ -543,6 +560,14 @@ impl From<bool> for UsageReports {
 }
 
 impl Common {
+    /// Whether the node key can be carried as a call's proof, as every
+    /// start makes it one ([`crate::proof::NodeProof::new`]): the one rule.
+    pub fn node_key_carried(&self) -> Result<(), UnprovableKey> {
+        crate::proof::NodeProof::new(Some(&self.node_key))
+            .map(drop)
+            .map_err(|_| UnprovableKey)
+    }
+
     /// Each block of a range for ports with the largest TCP segment a caller
     /// may offer through its public ports.
     pub fn largest_segments(&self) -> impl Iterator<Item = (&AddressBlock, u16)> {
@@ -926,6 +951,12 @@ pub enum Unreadable {
         source: OnlyMissing,
     },
     #[error("cannot use {}", path.display())]
+    NodeKey {
+        path: PathBuf,
+        #[source]
+        source: UnprovableKey,
+    },
+    #[error("cannot use {}", path.display())]
     ApiListen {
         path: PathBuf,
         #[source]
@@ -987,6 +1018,15 @@ pub struct ApiListenClash {
     pub what: &'static str,
     pub theirs: std::net::SocketAddr,
 }
+
+/// A node key no call between two nodes can carry as its proof: a node with
+/// it does not start, and its configuration does not read, so that a check
+/// of the configuration says it before anything of the node is stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the node key (node_key in [common]) holds a character no call can carry (a line's end, a carriage return or another control character other than a tab): set the same key of printable characters on every node; the installer writes 64 hex characters"
+)]
+pub struct UnprovableKey;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
@@ -1095,6 +1135,13 @@ impl Configuration {
             source,
         })?;
         let configuration: Self = parse(path, &text)?;
+        configuration
+            .common
+            .node_key_carried()
+            .map_err(|source| Unreadable::NodeKey {
+                path: path.to_owned(),
+                source,
+            })?;
         if let Some(telemetry) = &configuration.common.telemetry {
             virtax_program::telemetry::config::validate_config(telemetry).map_err(|source| {
                 Unreadable::Telemetry {
@@ -1234,6 +1281,9 @@ mod overcommit_tests;
 mod binding_tests;
 
 #[cfg(test)]
+mod node_key_tests;
+
+#[cfg(test)]
 mod api_listen_tests;
 
 #[cfg(test)]
@@ -1258,7 +1308,8 @@ mod tests {
 
     #[test]
     fn a_configuration_that_cannot_be_read_never_shows_a_header_value() {
-        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\n";
+        const BASE: &str =
+            "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\nnode_key = \"node\"\n";
         const OWN: &str = "\n[own]\nname = \"ctl-0\"\nat = \"10.0.0.1\"\n";
         for telemetry in [
             "telemetry = { endpoint = \"http://c:4317\", headers = { authorization = \"Bearer s3cret\", x = 5 } }",
@@ -1291,7 +1342,7 @@ mod tests {
 
     #[test]
     fn a_worker_reads_a_moving_machines_memory_through_a_mapping_unless_told_otherwise() {
-        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
+        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\nnode_key = \"node\"\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
         let plain: Configuration = toml::from_str(BASE).unwrap();
         assert_eq!(
             (plain.own.move_reader(), plain.own.move_self_check),
@@ -1313,7 +1364,7 @@ mod tests {
 
     #[test]
     fn a_worker_that_puts_memory_away_reads_it_through_the_module_and_refuses_a_mapping() {
-        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
+        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\nnode_key = \"node\"\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
         const AWAY: &str = "[own.put_away]\nfile = \"/var/lib/virtax/away\"\nsize = 1073741824\n";
         let read = |reader: &str| {
             toml::from_str::<Configuration>(&format!("{BASE}{reader}{AWAY}"))
@@ -1334,7 +1385,7 @@ mod tests {
 
     #[test]
     fn a_worker_that_puts_memory_away_does_not_check_the_modules_reads_against_a_mapping() {
-        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
+        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\nnode_key = \"node\"\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
         const AWAY: &str = "[own.put_away]\nfile = \"/var/lib/virtax/away\"\nsize = 1073741824\n";
         let checked = |check: &str, away: &str| {
             toml::from_str::<Configuration>(&format!("{BASE}{check}{away}"))
@@ -1355,7 +1406,7 @@ mod tests {
 
     #[test]
     fn a_worker_moves_machines_straight_unless_told_to_move_them_through_the_pool() {
-        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
+        const BASE: &str = "[common]\ncontrols = [{ name = \"ctl-0\", at = \"10.0.0.1\" }]\nnode_key = \"node\"\n\n[own]\nname = \"worker-0\"\nat = \"10.0.0.2\"\n";
         let plain: Configuration = toml::from_str(BASE).unwrap();
         assert_eq!(plain.own.move_way, MoveWay::Straight);
         assert_eq!(

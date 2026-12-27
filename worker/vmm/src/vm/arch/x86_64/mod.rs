@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use vm_memory::GuestMemoryMmap;
 
 pub use layout::{COMEBACK, GENERATION, Stretch, ram};
-pub use legacy::Clock;
+pub use legacy::{AcpiTimer as Timer, Clock};
 pub use shown::{NotShown, Shown};
 pub use state::{
     Host, Still, msrs_carried, msrs_here, processor_as, restore_chips, restore_processor, run_on,
@@ -297,13 +297,9 @@ pub enum Entry {
     Later,
 }
 
-pub fn firmware_devices(ports: &mut Bus, how: &Boot) {
+pub fn firmware_devices(ports: &mut Bus, how: &Boot, timer: &Arc<Mutex<Timer>>) {
     if let Boot::Firmware { .. } = how {
-        ports.insert(
-            u64::from(layout::ACPI_TIMER),
-            4,
-            shared(legacy::AcpiTimer::default()),
-        );
+        ports.insert(u64::from(layout::ACPI_TIMER), 4, timer.clone());
     }
 }
 

@@ -68,10 +68,24 @@ fn createRegion(argument: *abi.Create) c_int {
     return done(argument);
 }
 
+/// Writes a shared layer out to a file: found and held under the module's
+/// lock, written with it released, as `readPages` reads a region, so that no
+/// fault waits behind the write. A page that cannot be read back fails the
+/// export (-EIO), and the file is not to be taken for the layer.
 fn exportLayer(argument: *abi.Export) c_int {
     if (!names.isValidPath(&argument.to)) return -E.INVAL;
-    const layer = Layer.find(&argument.layer) orelse return failed(argument, .no_such_layer);
-    if (layer.is != .shared) return failed(argument, .not_shared);
+    kernel.lock.hold();
+    const layer = Layer.find(&argument.layer) orelse {
+        kernel.lock.release();
+        return failed(argument, .no_such_layer);
+    };
+    if (layer.is != .shared) {
+        kernel.lock.release();
+        return failed(argument, .not_shared);
+    }
+    layer.hold();
+    kernel.lock.release();
+    defer layer.put();
     var size: u64 = 0;
     const file = kernel.file.open(@ptrCast(&argument.to), true, &size) orelse return -E.NOENT;
     defer kernel.file.close(file);
@@ -340,6 +354,7 @@ export const virtax_abi_version: u32 = abi.version;
 
 export fn virtax_control_ioctl(command: u32, argument: [*]u8) callconv(.c) c_int {
     if (command == abi.control.read) return readPages(@ptrCast(@alignCast(argument)));
+    if (command == abi.control.@"export") return exportLayer(@ptrCast(@alignCast(argument)));
     if (command == abi.control.write) return writePages(@ptrCast(@alignCast(argument)));
     if (command == abi.control.written) return writtenPages(@ptrCast(@alignCast(argument)));
     if (command == abi.control.holds) return holdsLayer(@ptrCast(@alignCast(argument)));
@@ -364,7 +379,6 @@ fn locked(command: u32, argument: [*]u8) c_int {
     const answer = switch (command) {
         abi.control.import => importLayer(@ptrCast(@alignCast(argument))),
         abi.control.create => createRegion(@ptrCast(@alignCast(argument))),
-        abi.control.@"export" => exportLayer(@ptrCast(@alignCast(argument))),
         abi.control.map => mapRegion(@ptrCast(@alignCast(argument))),
         abi.control.freeze => freezeRegion(@ptrCast(@alignCast(argument))),
         abi.control.receive => receiveLayer(@ptrCast(@alignCast(argument))),

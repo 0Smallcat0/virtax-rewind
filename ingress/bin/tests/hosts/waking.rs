@@ -416,30 +416,79 @@ async fn pass_callers_that_leave_while_held_give_their_places_back() {
 }
 
 /// A caller of a tls host that leaves while it is held gives its place
-/// back: once as many as are held have left, the next is held still.
+/// back: once as many as are held have left, the next is held still. A tls
+/// host's caller is held once its handshake is done.
 #[tokio::test]
 async fn tls_callers_that_leave_while_held_give_their_places_back() {
     let at = address(96);
     let made = certificate(&["a.example.test"]);
     let echo = echo_raw(at).await;
     let ingress = Ingress::start(at, &waking_long(at, &made, Mode::Tls, echo)).await;
-    as_many_as_are_held_leave(at).await;
-    let connecting = tokio::spawn(async move { tls(at, "a.example.test", &[]).await });
+    let mut callers = Vec::new();
+    for _ in 0..256 {
+        callers.push(tls(at, "a.example.test", &[]).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(callers);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut stream = tls(at, "a.example.test", &[]).await.unwrap();
+    stream.write_all(b"ping").await.unwrap();
+    let answered = tokio::spawn(async move {
+        let mut ping = [0u8; 4];
+        stream.read_exact(&mut ping).await.map(|_| ping)
+    });
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
-        !connecting.is_finished(),
+        !answered.is_finished(),
         "the next caller is held while the machine wakes"
     );
     ingress.change(&waking_state(at, &made, Mode::Tls, echo, "running"));
-    let mut stream = tokio::time::timeout(PATIENCE, connecting)
+    let ping = tokio::time::timeout(PATIENCE, answered)
         .await
         .unwrap()
         .unwrap()
         .expect("the held connection is answered");
-    stream.write_all(b"ping").await.unwrap();
-    let mut ping = [0u8; 4];
-    stream.read_exact(&mut ping).await.unwrap();
     assert_eq!(&ping, b"ping");
+    ingress.stop().await;
+}
+
+/// A tls host's connection reaches its machine, and wakes it, only once
+/// its TLS handshake is done: a ClientHello alone wakes nothing.
+#[tokio::test]
+async fn a_client_hello_alone_to_a_tls_host_wakes_nothing() {
+    let (at, control) = (address(98), address(100));
+    let asked = control_node(control, Answering::Wanted);
+    let made = certificate(&["*.example.test", "a.example.test"]);
+    let echo = echo_raw(at).await;
+    let ingress = Ingress::with_control(
+        at,
+        control,
+        &waking_state(at, &made, Mode::Tls, echo, "hibernated"),
+    )
+    .await;
+    let mut hellos = Vec::new();
+    for _ in 0..8 {
+        let mut caller = TcpStream::connect((at, 443)).await.unwrap();
+        caller
+            .write_all(&client_hello("a.example.test"))
+            .await
+            .unwrap();
+        hellos.push(caller);
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        woken(&asked),
+        Vec::new(),
+        "a ClientHello alone wakes nothing"
+    );
+    let _shaken = tls(at, "a.example.test", &[]).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        woken(&asked),
+        vec![(String::from("w"), String::from("sleeping"))],
+        "a finished handshake wakes it"
+    );
+    drop(hellos);
     ingress.stop().await;
 }
 

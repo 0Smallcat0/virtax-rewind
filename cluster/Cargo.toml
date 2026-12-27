@@ -19,6 +19,7 @@ serde_json.workspace = true
 sha2.workspace = true
 rpds.workspace = true
 smallvec.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 virtax-fabric-endpoint.workspace = true
 virtax-fabric-names.workspace = true
