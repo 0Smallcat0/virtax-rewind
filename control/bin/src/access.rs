@@ -24,7 +24,7 @@ use crate::failure;
 use crate::gate::{self, Caller, With};
 use crate::things::matches;
 
-const PAIRING_LASTS: Duration = Duration::from_secs(600);
+use virtax_control_api::PAIRING_LASTS;
 
 pub fn needs_person() -> Status {
     failure::failure(
