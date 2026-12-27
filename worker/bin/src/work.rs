@@ -1148,6 +1148,11 @@ struct Shared<C, P> {
     /// ever taken of the run that follows. Kept beside held.json across this
     /// worker's restarts, until the state no longer has the point.
     untaken: Mutex<BTreeSet<PointId>>,
+    /// The machines whose run this worker found ended unseen and has not yet
+    /// started again: what was open of them was put in `untaken` once, when
+    /// the end was first found, and a capture asked while the start is tried
+    /// again is of the run to come.
+    ended_unseen: Mutex<BTreeSet<MachineId>>,
     /// The machines the cluster brought back here from a worker that did not
     /// run them, whose disks and packets are still to be taken back: their
     /// switch is settled already, by the bringing back, so nothing of the
@@ -3223,6 +3228,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 unsettled: Mutex::new(arriving.clone()),
                 arriving: Mutex::new(arriving),
                 untaken: Mutex::new(untaken),
+                ended_unseen: Mutex::default(),
                 brought_back: Mutex::default(),
                 taken_here: Mutex::default(),
                 unopened: Mutex::default(),
@@ -8753,6 +8759,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             return self.stop_behind(id, &behind).await;
         }
         let local = self.running.as_ref().map(|running| running.phase);
+        // Once a vmm holds the machine here again, a later end found unseen
+        // is a new one.
+        if local.is_some() {
+            lock(&self.ended_unseen).remove(id);
+        }
         if local == Some(Phase::Running) && wanted.on.as_ref() == Some(&self.node()) {
             self.resume_held(id).await;
         }
@@ -8841,6 +8852,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     && wanted.moving.is_none()
                     && wanted.arriving.is_none()
                     && !lock(&self.arriving).contains(id)
+                    && lock(&self.ended_unseen).insert(id.clone())
                 {
                     let open: Vec<PointId> = state
                         .points
