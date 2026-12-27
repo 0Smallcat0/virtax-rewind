@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	neturl "net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -210,9 +213,36 @@ func TestADiffIDAndAPlatformAreSaidOnlyInTheirShape(t *testing.T) {
 	if _, _, err := extracted(img); err == nil || strings.Contains(spoken("x", err), "SECRET") {
 		t.Errorf("a diff id is said only by its layer: %v", err)
 	}
-	for value, said := range map[string]string{"amd64": "amd64", "linux": "linux", "arm64.v8_x-1": "arm64.v8_x-1", "SECRET": "a platform not said", "a b": "a platform not said", strings.Repeat("a", 33): "a platform not said"} {
+	for value, said := range map[string]string{
+		"amd64": "amd64", "linux": "linux", "v8": "v8", "ppc64le": "ppc64le",
+		"0123456789abcdef0123456789abcdef": "a platform not said", "ghp_shorttoken": "a platform not said",
+		"SECRET": "a platform not said", "a b": "a platform not said", "": "a platform not said",
+	} {
 		if got := platformSaid(value); got != said {
 			t.Errorf("platformSaid(%q) is %q", value, got)
+		}
+	}
+}
+
+func TestAnImagesNameThatDoesNotParseIsNotRepeated(t *testing.T) {
+	_, err := name.ParseReference("user:s3cretPassw0rd@registry.example/app:1")
+	if err == nil {
+		t.Fatal("it parses")
+	}
+	if said := withoutSecrets(spoken("resolving", err)); said != "the image's name does not parse as a reference" {
+		t.Errorf("said %q", said)
+	}
+}
+
+func TestANetworkErrorIsSaidByItsOperationAndAddressThenWhatItWrapsByRole(t *testing.T) {
+	address := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 443}
+	for err, said := range map[error]string{
+		&net.OpError{Op: "dial", Net: "tcp", Addr: address, Err: &os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED}}: "dial tcp 192.0.2.7:443: connect: connection refused",
+		&net.OpError{Op: "remote error", Net: "tcp", Addr: address, Err: errors.New("tls: SECRET the server said")}:               "remote error tcp 192.0.2.7:443: dialing failed in the image library, in words not said (*errors.errorString)",
+		&net.OpError{Op: "read", Net: "tcp"}: "read tcp",
+	} {
+		if got := withoutSecrets(spoken("dialing", err)); got != said {
+			t.Errorf("%v is said %q, not %q", err, got, said)
 		}
 	}
 }

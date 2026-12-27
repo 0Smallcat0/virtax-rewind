@@ -13,7 +13,6 @@ import (
 	neturl "net/url"
 	"os"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -66,7 +65,19 @@ func sayable(doing string, err error) string {
 		return wrapping(doing, known.err, known.Unwrap())
 	case *cutShort:
 		return wrapping(doing, known, known.err)
-	case *stalled, *statusError, *notPublic, *name.ErrBadName, syscall.Errno, *os.PathError, *os.SyscallError, flate.CorruptInputError, flate.InternalError:
+	case *name.ErrBadName:
+		// Its words repeat the name whole, which may hold a credential.
+		return "the image's name does not parse as a reference"
+	case *net.OpError:
+		said := known.Op + " " + known.Net
+		if known.Addr != nil {
+			said += " " + known.Addr.String()
+		}
+		if known.Err == nil {
+			return said
+		}
+		return said + ": " + sayable(doing, known.Err)
+	case *stalled, *statusError, *notPublic, syscall.Errno, *os.PathError, *os.SyscallError, flate.CorruptInputError, flate.InternalError:
 		return err.Error()
 	case net.Error:
 		return err.Error()
@@ -246,14 +257,23 @@ func xmlCode(body string) (string, bool) {
 	return parsed.Code, true
 }
 
-// platform is the shape an OS or an architecture is said in.
-var platform = regexp.MustCompile(`^[a-z0-9._-]{1,32}$`)
+// platforms are the operating systems, architectures and variants Go and
+// OCI name: the only ones a reason says.
+var platforms = []string{
+	"linux", "windows", "darwin", "freebsd", "netbsd", "openbsd", "solaris", "illumos", "aix", "plan9",
+	"android", "ios", "js", "wasip1",
+	"amd64", "arm64", "arm", "386", "ppc64le", "ppc64", "s390x", "riscv64", "mips", "mipsle", "mips64",
+	"mips64le", "loong64", "wasm",
+	"v5", "v6", "v7", "v8",
+}
 
-// platformSaid is an OS or architecture an image or an index names, said
-// only in that shape.
+// platformSaid is an OS, architecture or variant an image or an index
+// names, said only when it is one of those.
 func platformSaid(value string) string {
-	if platform.MatchString(value) {
-		return value
+	for _, known := range platforms {
+		if value == known {
+			return value
+		}
 	}
 	return "a platform not said"
 }
