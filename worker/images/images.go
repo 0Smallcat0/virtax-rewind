@@ -94,10 +94,10 @@ func (s *sink) Read([]byte) (int, error) {
 
 func (s *sink) failed(err error, reason **C.char) C.int {
 	if s.refused {
-		*reason = C.CString(errRefused.Error())
+		*reason = told(errRefused.Error())
 		return refused
 	}
-	*reason = C.CString(err.Error())
+	*reason = told(err.Error())
 	return answered(err)
 }
 
@@ -341,17 +341,17 @@ func said(img v1.Image) ([]byte, error) {
 //export virtax_images_resolve
 func virtax_images_resolve(image, username, password, reachText, architecture *C.char, stallMillis C.uint64_t, digest, reason **C.char) (code C.int) {
 	defer caught(func(why string) {
-		*reason = C.CString(why)
+		*reason = told(why)
 		code = unusable
 	})
 	reference, err := name.ParseReference(C.GoString(image))
 	if err != nil {
-		*reason = C.CString(err.Error())
+		*reason = told(err.Error())
 		return unusable
 	}
 	r, err := reachOf(C.GoString(reachText))
 	if err != nil {
-		*reason = C.CString(err.Error())
+		*reason = told(err.Error())
 		return unusable
 	}
 	stalling := watchdog("the registry", stallMillis)
@@ -359,13 +359,13 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 	img, err := fetch(stalling.ctx, reference, C.GoString(username), C.GoString(password), r, C.GoString(architecture), false)
 	if err != nil {
 		err = stalling.why(err)
-		*reason = C.CString(err.Error())
+		*reason = told(err.Error())
 		return answered(err)
 	}
 	resolved, err := img.Digest()
 	if err != nil {
 		err = stalling.why(err)
-		*reason = C.CString(err.Error())
+		*reason = told(err.Error())
 		return answered(err)
 	}
 	*digest = C.CString(resolved.String())
@@ -375,7 +375,7 @@ func virtax_images_resolve(image, username, password, reachText, architecture *C
 //export virtax_images_from_image
 func virtax_images_from_image(image, digest, username, password, reachText, architecture *C.char, stallMillis C.uint64_t, write C.virtax_images_write, context unsafe.Pointer, size *C.uint64_t, saysJSON, reason **C.char) (code C.int) {
 	defer caught(func(why string) {
-		*reason = C.CString(why)
+		*reason = told(why)
 		code = unusable
 	})
 	into := &sink{write: write, context: context}
@@ -420,7 +420,7 @@ func virtax_images_from_image(image, digest, username, password, reachText, arch
 //export virtax_images_files
 func virtax_images_files(image, digest, username, password, reachText, architecture *C.char, stallMillis C.uint64_t, write C.virtax_images_write, context unsafe.Pointer, size *C.uint64_t, saysJSON, reason **C.char) (code C.int) {
 	defer caught(func(why string) {
-		*reason = C.CString(why)
+		*reason = told(why)
 		code = unusable
 	})
 	into := &sink{write: write, context: context}
@@ -465,7 +465,7 @@ func virtax_images_files(image, digest, username, password, reachText, architect
 //export virtax_images_empty
 func virtax_images_empty(write C.virtax_images_write, context unsafe.Pointer, size *C.uint64_t, reason **C.char) (code C.int) {
 	defer caught(func(why string) {
-		*reason = C.CString(why)
+		*reason = told(why)
 		code = unusable
 	})
 	into := &sink{write: write, context: context}
@@ -483,7 +483,7 @@ func virtax_images_empty(write C.virtax_images_write, context unsafe.Pointer, si
 //export virtax_images_from_url
 func virtax_images_from_url(url, reachText *C.char, stallMillis C.uint64_t, write C.virtax_images_write, context unsafe.Pointer, size *C.uint64_t, reason **C.char) (code C.int) {
 	defer caught(func(why string) {
-		*reason = C.CString(why)
+		*reason = told(why)
 		code = unusable
 	})
 	into := &sink{write: write, context: context}
