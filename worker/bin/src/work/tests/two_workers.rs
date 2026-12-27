@@ -3817,6 +3817,86 @@ async fn a_point_left_untaken_at_the_twelfth_rules_is_failed_after_the_raise_by_
     bench.down().await;
 }
 
+/// The points a worker of 0.1.24 kept as never to be taken, in its
+/// untaken.json as that release writes it (the points' names, sorted, as one
+/// list of strings), are read unchanged by this build: once the cluster is
+/// raised to the thirteenth, each one the record still has open is failed
+/// by its name, and one it no longer has is let go.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_points_a_worker_of_0_1_24_kept_untaken_are_failed_by_their_names_after_the_raise() {
+    let mut bench = Bench::up(6, Some(cluster::Applies { from: 5, to: 12 })).await;
+    let machine = "mch-kept-untaken";
+    bench.machine(machine, "worker-0").await;
+    let side = &mut bench.sides[0];
+    if let Some(running) = side.worker.take() {
+        running.stop.cancel();
+        let _ = running.working.await;
+        running.runtime.shutdown_background();
+    }
+    bench
+        .try_propose(cluster::change::Change::CaptureMachine(
+            cluster::CaptureMachine {
+                machine: machine.into(),
+                point: "pnt-kept-untaken".into(),
+                made: None,
+                described: None,
+                disks: vec![cluster::CapturedDisk {
+                    name: "boot".into(),
+                    disk: "dsk-pnt-kept-untaken".into(),
+                    live: "lyr-pnt-kept-untaken".into(),
+                }],
+            },
+        ))
+        .await
+        .expect("the capture is asked");
+    // As 0.1.24 (17d82d22) writes it: `serde_json::to_vec` of the names.
+    std::fs::write(
+        bench.sides[0].directory.join("untaken.json"),
+        br#"["pnt-gone-long-ago","pnt-kept-untaken"]"#,
+    )
+    .expect("written");
+    let side = &mut bench.sides[0];
+    side.start_worker(&bench.common, &bench.stop);
+    let point = |bench: &Bench| {
+        bench
+            .agreed()
+            .table::<virtax_cluster::state::Points>()
+            .get(&String::from("pnt-kept-untaken"))
+            .cloned()
+            .expect("the point is there")
+    };
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let open = point(&bench);
+    assert!(
+        !open.ready && open.failed.is_none(),
+        "kept untaken at the twelfth: {open:?}"
+    );
+    bench.restart_control().await;
+    bench.raise(virtax_cluster::APPLIES.to).await;
+    let failed = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(why) = point(&bench).failed {
+                return why;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the point is failed after the raise");
+    assert_eq!(
+        failed,
+        "its worker never takes it: it was asked of its machine's run that ended, or agreed before the worker had seen the run that followed"
+    );
+    assert!(!point(&bench).ready);
+    let kept =
+        std::fs::read_to_string(bench.sides[0].directory.join("untaken.json")).expect("still kept");
+    assert!(
+        !kept.contains("pnt-gone-long-ago"),
+        "a point the record no longer has is let go: {kept}"
+    );
+    bench.down().await;
+}
+
 /// Leaves `point` of `machine`, on worker-0, never to be taken there: the
 /// machine's vmm ends while worker-0 is down, the capture is asked then, and
 /// worker-0 starts the machine again from its disks.
