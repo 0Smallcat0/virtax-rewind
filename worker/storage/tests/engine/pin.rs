@@ -1262,3 +1262,42 @@ fn a_pinned_state_whose_copy_reads_wrong_is_whole_only_once_fetched_again() {
     );
     let _ = engine.stop();
 }
+
+/// A state whose header in the pool, sealed, says its assets reach past the
+/// end of a stream: fetching it with its assets is refused as damaged,
+/// nothing allocated for them, and the server goes on.
+#[test]
+fn assets_said_to_reach_past_the_end_of_a_stream_are_refused_as_damaged() {
+    let place = Place::small();
+    let _ = state_kept(&place);
+    let pool = place.pool_snapshot();
+    let header = pool
+        .windows(4)
+        .position(|window| window == b"VXSV")
+        .expect("the state's header in the pool");
+    assert!(
+        pool[header + 4..]
+            .windows(4)
+            .all(|window| window != b"VXSV"),
+        "one header"
+    );
+    // As a writer of the pool would: the block sealed again over the change.
+    let mut block = pool[header..header + 4096].to_vec();
+    block[32..40].copy_from_slice(&(u64::MAX - 4096).to_le_bytes());
+    let sum = crc32c::crc32c(&block[..4092]);
+    block[4092..].copy_from_slice(&sum.to_le_bytes());
+    place.pool_write(header as u64, &block);
+    let engine = place.worker("worker-1");
+    let refused = engine
+        .fetch_state_seeing(&point(), true)
+        .err()
+        .expect("refused");
+    assert!(
+        refused.to_string().contains("reach past"),
+        "it says why: {refused}"
+    );
+    engine
+        .fetch_state(&point())
+        .expect("the state itself is still read");
+    let _ = engine.stop();
+}

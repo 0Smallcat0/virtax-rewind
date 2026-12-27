@@ -212,13 +212,19 @@ impl Engine {
     ) -> Result<SeenFile, EngineError> {
         let any = AnyLayer::State(point.clone());
         let (name, directory, file) = self.assets_file(point, part)?;
-        let at = BLOCK_U64 + header.len.next_multiple_of(BLOCK_U64);
+        let (at, end, len) = assets_span(header, part).ok_or_else(|| {
+            EngineError::Corrupt(
+                any.clone(),
+                "the assets beside it say they reach past what a state may hold".to_owned(),
+            )
+        })?;
         let layout = self.state_layout();
-        let wanted = layout.segments_for(at + part.len);
+        let wanted = layout.segments_for(end);
         if (0..wanted).any(|ordinal| !places.contains_key(&ordinal)) {
             return Err(EngineError::NotWhole(any));
         }
-        let mut bytes = vec![0; part.len as usize];
+        // Bounded by the segments the state holds, each of them there.
+        let mut bytes = vec![0; len];
         layout.read(places, at, &mut bytes)?;
         if data_crc(&bytes) != part.crc {
             return Err(EngineError::Corrupt(
@@ -319,7 +325,15 @@ impl Engine {
         let places = self.shared.find(&any, &segments)?.state;
         let header = self.read_state_header(point, &places)?;
         let assets = match header.assets {
-            Some(part) if self.assets_here(point, &part)?.is_none() => part.len,
+            Some(part) if self.assets_here(point, &part)?.is_none() => {
+                assets_span(&header, &part).ok_or_else(|| {
+                    EngineError::Corrupt(
+                        any.clone(),
+                        "the assets beside it say they reach past what a state may hold".to_owned(),
+                    )
+                })?;
+                part.len
+            }
             Some(_) | None => 0,
         };
         let need = BLOCK_U64 + header.len.next_multiple_of(BLOCK_U64) + assets;
@@ -678,19 +692,47 @@ fn packed(seen: &SeenFile) -> Result<(AssetsPart, Vec<u8>), EngineError> {
     Ok((part, bytes))
 }
 
+/// Where the assets beside a state begin and end in its stream, and their
+/// length: None when they would reach past the end of a stream, which no
+/// keep writes.
+fn assets_span(header: &StateHeader, part: &AssetsPart) -> Option<(u64, u64, usize)> {
+    let at = BLOCK_U64 + header.len.next_multiple_of(BLOCK_U64);
+    let end = at.checked_add(part.len)?;
+    Some((at, end, usize::try_from(part.len).ok()?))
+}
+
+/// A file beside `file`, in `directory`, that no other making of a file in
+/// this process names, made new: two makings of one file at once each
+/// write their own, and the last renamed over `file` is whole.
+fn making_beside(
+    directory: &std::path::Path,
+    file: &std::path::Path,
+) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let making = directory.join(format!(
+        ".{}.{}.{}",
+        std::process::id(),
+        MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        tag(&file.display().to_string())
+    ));
+    let out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&making)?;
+    Ok((making, out))
+}
+
 /// Writes `bytes` as `file` whole: aside, synced, then renamed over it.
 fn write_whole(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
     let directory = file
         .parent()
         .ok_or_else(|| std::io::Error::other("no directory"))?;
     std::fs::create_dir_all(directory)?;
-    let making = directory.join(format!(
-        ".{}.{}",
-        std::process::id(),
-        tag(&file.display().to_string())
-    ));
-    let written = std::fs::write(&making, bytes)
-        .and_then(|()| std::fs::File::open(&making)?.sync_all())
+    let (making, mut out) = making_beside(directory, file)?;
+    let written = out
+        .write_all(bytes)
+        .and_then(|()| out.sync_all())
         .and_then(|()| std::fs::rename(&making, file))
         .inspect(|()| crate::durable::synced(file));
     if written.is_err() {
@@ -727,27 +769,19 @@ fn unpacked(
         .checked_add(count.checked_mul(EXTENT).ok_or_else(damaged)?)
         .ok_or_else(damaged)?;
     std::fs::create_dir_all(directory)?;
-    let making = directory.join(format!(
-        ".{}.{}",
-        std::process::id(),
-        tag(&file.display().to_string())
-    ));
-    let out = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&making)?;
+    let (making, out) = making_beside(directory, file)?;
     let mut from = table.next_multiple_of(BLOCK);
     let written = (|| {
         for index in 0..count {
             let at = number(20 + index * EXTENT)?;
             let length = usize::try_from(number(28 + index * EXTENT)?).map_err(|_| damaged())?;
-            let data = bytes.get(from..from + length).ok_or_else(damaged)?;
-            if at + length as u64 > len {
+            let to = from.checked_add(length).ok_or_else(damaged)?;
+            let data = bytes.get(from..to).ok_or_else(damaged)?;
+            if at.checked_add(length as u64).is_none_or(|end| end > len) {
                 return Err(damaged());
             }
             out.write_all_at(data, at)?;
-            from += length;
+            from = to;
         }
         out.set_len(len)?;
         out.sync_all()
@@ -902,5 +936,114 @@ mod seen_packed_tests {
         cache.packed(&large).expect("packed");
         cache.packed(&large).expect("packed again");
         assert_eq!(cache.counts().0, 7, "larger than the bound: not kept");
+    }
+
+    /// Many unpackings of one assets file at once, as a pin and a start of
+    /// the same point may run: each ends well, and the file is whole.
+    #[test]
+    fn unpackings_of_one_file_at_once_each_end_with_it_whole() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let source = data(7, 8 << 20);
+        let seen = seen_at(dir.path(), "source.assets", &source);
+        let (_, bytes) = packed(&seen).expect("packed");
+        let into = dir.path().join("seen");
+        let file = into.join(format!("{ASSETS}.assets"));
+        for _ in 0..20 {
+            let _ = std::fs::remove_file(&file);
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let unpacks: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            unpacked(&bytes, &into, &file)
+                        })
+                    })
+                    .collect();
+                for unpack in unpacks {
+                    unpack
+                        .join()
+                        .expect("joined")
+                        .expect("each unpacking ends well");
+                }
+            });
+            assert!(std::fs::read(&file).expect("the file") == source, "whole");
+        }
+    }
+
+    /// Many writes of one file whole at once: each ends well, and the file
+    /// is one of them whole.
+    #[test]
+    fn writes_of_one_file_whole_at_once_each_end_with_it_whole() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let file = dir.path().join("kept").join("state");
+        let bytes = data(9, 8 << 20);
+        for _ in 0..20 {
+            let start = std::sync::Barrier::new(8);
+            std::thread::scope(|scope| {
+                let writes: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            write_whole(&file, &bytes)
+                        })
+                    })
+                    .collect();
+                for write in writes {
+                    write.join().expect("joined").expect("each write ends well");
+                }
+            });
+            assert!(std::fs::read(&file).expect("the file") == bytes, "whole");
+        }
+    }
+
+    /// Packed assets whose table names an extent past the end of numbers
+    /// (where it begins, or how long it is): unpacking says they are
+    /// damaged, and makes no file.
+    #[test]
+    fn a_table_reaching_past_the_end_of_numbers_is_damaged_and_makes_nothing() {
+        let dir = tempfile::tempdir().expect("a directory");
+        for (at, length) in [(u64::MAX - 100, BLOCK as u64), (0, u64::MAX - 100)] {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(PACKED);
+            bytes.extend_from_slice(&(BLOCK as u64).to_le_bytes());
+            bytes.extend_from_slice(&1u64.to_le_bytes());
+            bytes.extend_from_slice(&at.to_le_bytes());
+            bytes.extend_from_slice(&length.to_le_bytes());
+            bytes.resize(BLOCK * 2, 1);
+            let file = dir
+                .path()
+                .join("seen")
+                .join(format!("{at}-{length}.assets"));
+            assert!(
+                unpacked(&bytes, &dir.path().join("seen"), &file).is_err(),
+                "damaged"
+            );
+            assert!(!file.exists(), "nothing is made");
+        }
+    }
+
+    /// Assets beside a state that would reach past the end of a stream have
+    /// no span: nothing is allocated or read for them.
+    #[test]
+    fn assets_reaching_past_the_end_of_a_stream_have_no_span() {
+        let part = |len| AssetsPart {
+            name: [b'0'; 64],
+            len,
+            crc: 0,
+        };
+        let header = |part| StateHeader {
+            tag: 0,
+            len: 5,
+            crc: 0,
+            assets: Some(part),
+        };
+        let fits = part(3 * BLOCK_U64);
+        assert_eq!(
+            assets_span(&header(fits), &fits),
+            Some((2 * BLOCK_U64, 5 * BLOCK_U64, 3 * BLOCK))
+        );
+        let past = part(u64::MAX - BLOCK_U64);
+        assert_eq!(assets_span(&header(past), &past), None);
     }
 }
