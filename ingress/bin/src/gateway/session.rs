@@ -30,6 +30,9 @@ const TYPED_AGAIN_PIECE: usize = 32 << 10;
 /// goes on with nothing typed again.
 const JOINED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const SFTP_PIPE: usize = 256 * 1024;
+/// How long a session that ended waits for its command's call to take the
+/// hang-up.
+const HANGING_UP: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How soon a join that found nobody inside to answer is tried again.
 const AGAIN: std::time::Duration = std::time::Duration::from_millis(300);
@@ -152,7 +155,14 @@ impl Asking {
     }
 }
 
-pub async fn run(mut channel: Channel<Msg>, signed: Signed, handle: Handle) {
+/// Serves a session the client opened, until it ends: when its client closes
+/// it, or when `ends`, the connection's end.
+pub async fn run(
+    mut channel: Channel<Msg>,
+    signed: Signed,
+    handle: Handle,
+    ends: CancellationToken,
+) {
     let mut asking = Asking::default();
     let asked = loop {
         match channel.wait().await {
@@ -200,7 +210,7 @@ pub async fn run(mut channel: Channel<Msg>, signed: Signed, handle: Handle) {
         }
         Asked::Shell | Asked::Command(_) => {
             if let Some(command) = started(&asked) {
-                exec(channel, signed, handle, asking, command).await;
+                exec(channel, signed, handle, asking, command, ends).await;
             }
         }
     }
@@ -260,9 +270,17 @@ async fn exec(
     handle: Handle,
     asking: Asking,
     command: Vec<String>,
+    ends: CancellationToken,
 ) {
-    let ends = CancellationToken::new();
     let _ending = ends.clone().drop_guard();
+    // What ends what the session started when the session ends: a shell's
+    // terminal is hung up; a command without one has its input ended, and
+    // goes on as it would once its input ends.
+    let hang_up = if asking.terminal.is_some() {
+        Typed::Signal(Signal::Hup)
+    } else {
+        Typed::End
+    };
     let mut env = asking.env;
     if let Some(terminal) = &asking.terminal {
         env.insert("TERM".to_owned(), terminal.name.clone());
@@ -317,7 +335,7 @@ async fn exec(
             return;
         }
     };
-    let typing = tokio::spawn(type_in(reading, typing));
+    let typing = tokio::spawn(type_in(reading, typing, ends.clone()));
     let pumping = tokio::spawn(aim(typed, std::sync::Arc::clone(&target)));
     let id = writing.id();
     // How many bytes of what the command wrote the person has had: a join
@@ -325,10 +343,18 @@ async fn exec(
     let mut had = 0u64;
     let mut next: Option<Written> = None;
     let mut replaying: Option<tokio::task::JoinHandle<()>> = None;
+    let mut ended = false;
     loop {
         let said = match next.take() {
             Some(said) => Some(said),
-            None => written.recv().await,
+            None => tokio::select! {
+                biased;
+                () = ends.cancelled() => {
+                    ended = true;
+                    break;
+                }
+                said = written.recv() => said,
+            },
         };
         let broke = match said {
             None => false,
@@ -390,7 +416,15 @@ async fn exec(
             replaying.abort();
         }
         target.aim_at(None).await;
-        match rejoin(&signed, &name, had, &target).await {
+        let joined = tokio::select! {
+            biased;
+            () = ends.cancelled() => {
+                hang_up_where_it_moved(&signed, &name, had, hang_up.clone()).await;
+                break;
+            }
+            joined = rejoin(&signed, &name, had, &target) => joined,
+        };
+        match joined {
             Ok((again, first, replay)) => {
                 written = again;
                 next = first;
@@ -409,7 +443,41 @@ async fn exec(
     if let Some(replaying) = replaying {
         replaying.abort();
     }
+    if ended {
+        let to = target.aimed.lock().await.to.clone();
+        if let Some(to) = to {
+            hang(&to, hang_up).await;
+        }
+    }
+    drop(written);
+    drop(target);
     end(&writing, None).await;
+}
+
+/// Gives the call that has the command the hang-up, waiting
+/// [`HANGING_UP`] at most for it to take it.
+async fn hang(to: &mpsc::Sender<Typed>, hang_up: Typed) {
+    if tokio::time::timeout(HANGING_UP, to.send(hang_up))
+        .await
+        .is_err()
+    {
+        tracing::info!("a command whose session ended took no hang-up");
+    }
+}
+
+/// Hangs up a command whose session ended while its machine moved: joined
+/// where the machine lands only to be given the hang-up, never what the
+/// person typed, nor to hear what it writes.
+async fn hang_up_where_it_moved(signed: &Signed, name: &str, had: u64, hang_up: Typed) {
+    match join_again(signed, name, had).await {
+        Ok((written, to)) => {
+            hang(&to, hang_up).await;
+            drop(written);
+        }
+        Err(why) => {
+            tracing::info!(machine = %signed.machine, exec = name, why, "a command whose session ended while its machine moved is not hung up");
+        }
+    }
 }
 
 /// What a person is told when their command's call broke, or ended with no
@@ -571,6 +639,28 @@ async fn rejoin(
     ),
     String,
 > {
+    let (mut again, aim) = join_again(signed, name, had).await?;
+    let first = tokio::time::timeout(JOINED_WAIT, again.recv())
+        .await
+        .unwrap_or(None);
+    let (read, first) = match first {
+        Some(Written::Joined(read)) => (Some(read), None),
+        // An init before joins said what was read types again
+        // nothing.
+        other => (None, other),
+    };
+    let replay = tokio::spawn(type_again(std::sync::Arc::clone(target), aim, read));
+    tracing::info!(machine = %signed.machine, exec = name, "a command whose call broke is joined again");
+    Ok((again, first, replay))
+}
+
+/// Joins a command again where its machine is, after the `had` bytes the
+/// person has had, as [`rejoin`] says: the call, and where to type into it.
+async fn join_again(
+    signed: &Signed,
+    name: &str,
+    had: u64,
+) -> Result<(mpsc::Receiver<Written>, mpsc::Sender<Typed>), String> {
     let until = tokio::time::Instant::now() + super::server::LANDING;
     loop {
         let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -584,20 +674,7 @@ async fn rejoin(
         }
         let (aim, inside) = mpsc::channel(TYPED_WAITING);
         match signed.init.join(name, had, inside).await {
-            Ok(mut again) => {
-                let first = tokio::time::timeout(JOINED_WAIT, again.recv())
-                    .await
-                    .unwrap_or(None);
-                let (read, first) = match first {
-                    Some(Written::Joined(read)) => (Some(read), None),
-                    // An init before joins said what was read types again
-                    // nothing.
-                    other => (None, other),
-                };
-                let replay = tokio::spawn(type_again(std::sync::Arc::clone(target), aim, read));
-                tracing::info!(machine = %signed.machine, exec = name, "a command whose call broke is joined again");
-                return Ok((again, first, replay));
-            }
+            Ok(again) => return Ok((again, aim)),
             Err(JoinFailed::NoSuchExec(_)) => {
                 return Err(String::from("the command is no longer kept in the machine"));
             }
@@ -650,7 +727,14 @@ async fn type_again(target: std::sync::Arc<Target>, to: mpsc::Sender<Typed>, rea
     target.changed.send_modify(|changed| *changed += 1);
 }
 
-async fn type_in(mut reading: ChannelReadHalf, typing: mpsc::Sender<Typed>) {
+/// Passes on what the person gives the session until its client closes it,
+/// and then ends the session with `ends`.
+async fn type_in(
+    mut reading: ChannelReadHalf,
+    typing: mpsc::Sender<Typed>,
+    ends: CancellationToken,
+) {
+    let _ending = ends.drop_guard();
     while let Some(message) = reading.wait().await {
         let typed = match message {
             ChannelMsg::Data { data } => Typed::Chunk(data),
