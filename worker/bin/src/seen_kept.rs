@@ -204,7 +204,8 @@ fn forget_pointers(cache: &Path, removed: &[PathBuf]) {
 /// process here maps, as an older vmm that runs on does, and then the most
 /// lately used while they fit in `budget`, each copied whole under its own
 /// name (one there already is left as it is). Every file in `before` that no
-/// process maps is removed after; the mapped are left for a later call, and
+/// process maps and none used lately is removed after; the mapped and the
+/// lately used are left for a later call, and
 /// the directory goes once nothing is left of it. Says how many were copied.
 pub fn carry_over(before: &Path, cache: &Path, mapped: &BTreeSet<PathBuf>, budget: u64) -> usize {
     let (before, cache) = (&resolved(before), &resolved(cache));
@@ -240,7 +241,12 @@ pub fn carry_over(before: &Path, cache: &Path, mapped: &BTreeSet<PathBuf>, budge
         if wanted {
             taken = taken.saturating_add(seen.bytes);
         }
-        if !mapped.contains(&seen.path) {
+        // One used lately stays, as the sweep leaves it: an older vmm may
+        // have written it a moment ago, and name it before it maps it.
+        let lately = SystemTime::now()
+            .checked_sub(LATELY)
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if !mapped.contains(&seen.path) && seen.used < lately {
             let _ = std::fs::remove_file(&seen.path);
         }
     }

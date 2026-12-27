@@ -129,6 +129,16 @@ fn assets_kept_in_memory_by_a_build_before_are_carried_to_the_disk_and_left_only
     assert_eq!(std::fs::read(&there).unwrap(), b"already here");
     assert!(mapped.exists(), "an older vmm maps it: left for later");
     assert!(!unmapped.exists());
+    // A pass later, its vmm ended: the copy read it, and that was long ago.
+    let long_ago = SystemTime::now() - HOUR;
+    File::open(&mapped)
+        .unwrap()
+        .set_times(
+            FileTimes::new()
+                .set_accessed(long_ago)
+                .set_modified(long_ago),
+        )
+        .unwrap();
     assert_eq!(
         carry_over(before.path(), cache.path(), &BTreeSet::new(), BUDGET),
         0
@@ -395,4 +405,20 @@ async fn an_ask_that_panics_is_unanswered_and_stops_the_pass() {
         Swept::default()
     );
     assert!(old.exists());
+}
+
+#[test]
+fn a_build_before_s_file_written_a_moment_ago_is_carried_over_and_left_where_it_is() {
+    let before = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let fresh = seen(before.path(), "bb11", MIB, Duration::from_secs(5));
+    carry_over(before.path(), cache.path(), &BTreeSet::new(), BUDGET);
+    assert!(
+        cache.path().join(SEEN).join("bb11.assets").exists(),
+        "carried over"
+    );
+    assert!(
+        fresh.exists(),
+        "an older vmm may name it before it maps it: it stays where it is"
+    );
 }
