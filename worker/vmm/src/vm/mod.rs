@@ -167,6 +167,10 @@ pub struct Vm {
     /// How long the last pause took, from the order until every processor
     /// was out of the machine, in microseconds.
     paused_us: std::sync::atomic::AtomicU64,
+    /// The machine's clocks as they read when its processors were last held
+    /// still (a pause, or a start or a restore left paused), put back at its
+    /// resume: what the machine counts for itself leaves the pause out.
+    still: Mutex<Option<arch::Still>>,
     /// Whether the machine's processors are held paused: the connections to
     /// init count no silence of its while they are ([`crate::call`]).
     paused: tokio::sync::watch::Sender<bool>,
@@ -1243,6 +1247,10 @@ impl Built {
             maker.joins.hold();
         }
         gate.set(wanted);
+        let still = match wanted {
+            Wanted::Pause => Some(arch::still(&vm, &vcpus.iter().collect::<Vec<_>>())?),
+            _ => None,
+        };
         let processors = Processors::start(gate, vcpus, buses.clone(), endings)?;
         steps.mark("started");
         if how == How::Carried {
@@ -1310,6 +1318,7 @@ impl Built {
         steps.log(how.said());
         Ok(Vm {
             paused_us: std::sync::atomic::AtomicU64::new(0),
+            still: Mutex::new(still),
             paused,
             processors,
             root,
@@ -1611,6 +1620,17 @@ impl Vm {
         let started = std::time::Instant::now();
         self.maker.joins.hold();
         let paused = self.processors.pause();
+        if paused == vcpu::Paused::Whole {
+            let mut still = lock(&self.still);
+            if still.is_none() {
+                match self.with_vcpus(arch::still) {
+                    Ok(read) => *still = Some(read),
+                    Err(error) => tracing::warn!(
+                        "the machine's clocks are not read at its pause: it will count the pause: {error:#}"
+                    ),
+                }
+            }
+        }
         self.paused_us.store(
             u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
             std::sync::atomic::Ordering::Relaxed,
@@ -1644,9 +1664,32 @@ impl Vm {
         {
             tracing::warn!("the machine is resumed without its clock put right: {error:#}");
         }
+        if let Some(still) = lock(&self.still).take()
+            && let Err(error) = self.with_vcpus(|vm, vcpus| arch::run_on(vm, vcpus, &still))
+        {
+            tracing::warn!(
+                "the machine's clocks are not set back at its resume: it counts the pause: {error:#}"
+            );
+        }
         self.paused.send_replace(false);
         self.processors.resume();
         Ok(())
+    }
+
+    /// Runs `with` on the machine and each of its processors, held: only
+    /// while they are parked, as at a pause.
+    fn with_vcpus<T>(
+        &self,
+        with: impl FnOnce(&kvm_ioctls::VmFd, &[&kvm_ioctls::VcpuFd]) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let held: Vec<_> = self
+            .processors
+            .vcpus()
+            .iter()
+            .map(|vcpu| lock(vcpu))
+            .collect();
+        let vcpus: Vec<&kvm_ioctls::VcpuFd> = held.iter().map(|vcpu| &**vcpu).collect();
+        with(&self.vm, &vcpus)
     }
 
     /// The blocks whose link went down and that could not be had back.
