@@ -2450,6 +2450,16 @@ impl Engine {
             end = pooled;
         }
         let segment = self.shared.segment;
+        // A part that ended early in the middle of the copy (a power loss
+        // took its end) stops the read back there; parts after it that hold
+        // batches are not read, and are cut away below with all past the end.
+        // What the pool had of them was read from it above.
+        if phase == Phase::Live {
+            let past = store.parts_with_batches_past(end, layer_tag);
+            if !past.is_empty() {
+                tracing::error!(layer = %name, end, parts = ?past, "a part of this layer's log on this worker's disk ends early, and parts after it hold batches: the log is taken to end where that part ends, and what those parts hold that the pool has not is lost");
+            }
+        }
         // Where the copy's log ends, nothing past it is left to be read on
         // into once the layer carries on.
         if phase == Phase::Live {

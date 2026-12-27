@@ -1118,6 +1118,40 @@ impl LayerStore {
             .and_then(|mut places| places.remove(&ordinal)))
     }
 
+    /// Whether `len` bytes at `address` of the log's own part on this
+    /// worker's disk lie wholly in its file: for reading the log back, which
+    /// takes a part that ends early for the end of what was written there.
+    /// Below `local_from` the log is read from the pool, which holds it whole.
+    pub(super) fn holds_locally(&self, address: u64, len: u64) -> bool {
+        if address < self.local_from() {
+            return true;
+        }
+        let within = address % self.segment;
+        self.existing(self.ordinal(address))
+            .ok()
+            .and_then(|file| file.metadata().ok())
+            .is_some_and(|found| within.saturating_add(len) <= found.len())
+    }
+
+    /// The parts of the log's own copy past the segment `end` lies in that
+    /// begin with a batch of the layer tagged `tag`: what a read back that
+    /// stopped at a part ending early (a power loss's) leaves unread.
+    pub(super) fn parts_with_batches_past(&self, end: u64, tag: u64) -> Vec<u32> {
+        let at = self.ordinal(end);
+        self.ordinal_files()
+            .into_iter()
+            .filter(|ordinal| *ordinal > at)
+            .filter(|ordinal| {
+                let address = u64::from(*ordinal) * self.segment + super::format::BLOCK_U64;
+                let mut block = vec![0; super::format::BLOCK];
+                self.holds_locally(address, block.len() as u64)
+                    && self.read_local(address, &mut block).is_ok()
+                    && super::format::Descriptor::decode(&block)
+                        .is_ok_and(|descriptor| descriptor.tag == tag)
+            })
+            .collect()
+    }
+
     pub fn has_ordinal(&self, ordinal: u32) -> bool {
         let start = u64::from(ordinal) * self.segment;
         if start >= self.local_from() {

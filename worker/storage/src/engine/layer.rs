@@ -2899,11 +2899,21 @@ pub trait LogBytes {
     fn read_payload(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
         self.read(at, into)
     }
+    /// Whether `len` bytes at `at` lie wholly in what the log's part there
+    /// holds: false where the part ends before them, as a part made and not
+    /// yet given its size, or cut short, does when its server ended.
+    fn reads_whole(&self, _at: u64, _len: u64) -> bool {
+        true
+    }
 }
 
 impl LogBytes for Arc<LayerStore> {
     fn has(&self, ordinal: u32) -> bool {
         self.has_ordinal(ordinal)
+    }
+
+    fn reads_whole(&self, at: u64, len: u64) -> bool {
+        self.holds_locally(at, len)
     }
 
     fn read(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
@@ -2970,6 +2980,10 @@ impl Replay {
         if !log.has(self.ordinal(self.at)) {
             return Ok(Batch::Absent);
         }
+        // A part that ends before a descriptor holds none: the log's end.
+        if !log.reads_whole(self.at, BLOCK_U64) {
+            return Ok(Batch::Absent);
+        }
         let mut block = vec![0; BLOCK];
         log.read(self.at, &mut block)?;
         let descriptor = match Descriptor::decode(&block) {
@@ -2986,6 +3000,10 @@ impl Replay {
             return Ok(Batch::Unpushed);
         }
         let mut payload = vec![0; descriptor.payload_blocks as usize * BLOCK];
+        // A batch whose payload goes past the part's end was cut short.
+        if !log.reads_whole(self.at + BLOCK_U64, payload.len() as u64) {
+            return Ok(Batch::Torn);
+        }
         log.read_payload(self.at + BLOCK_U64, &mut payload)?;
         let mut offset = 0usize;
         let sound = descriptor.entries.iter().all(|entry| match entry.kind {

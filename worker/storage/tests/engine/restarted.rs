@@ -1632,3 +1632,129 @@ fn a_live_layer_taken_over_here_is_followed_by_nothing_an_older_freeze_here_made
     drop(disk);
     let _ = again.stop();
 }
+
+/// The file of the log's next segment, made and not yet sized when its
+/// storage server was killed (an empty file), is the end of what was written
+/// there: the next start serves the disk with every flushed write, and the
+/// file has its length again or is gone.
+#[test]
+fn a_part_of_the_log_made_and_not_yet_sized_when_its_server_ended_is_its_end() {
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let first = place.worker("worker-0");
+    let disk = first.warm(&volume).expect("warm");
+    let mut model = Model::new(SIZE);
+    scribble(&mut model, &disk, 81, 20);
+    disk.flush().expect("a flush");
+    drop(disk);
+    away(&first, Away::Killed);
+    let dir = place.dir.path().join("worker-0").join("layers").join("v-0");
+    let last = std::fs::read_dir(&dir)
+        .expect("the layer's dir")
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .max()
+        .expect("a segment of the log");
+    let next = dir.join((last + 1).to_string());
+    std::fs::File::create(&next).expect("the next segment, not yet sized");
+    let again = place.worker("worker-0");
+    let disk = again
+        .warm(&volume)
+        .expect("the disk is served after the start");
+    model.check(&disk);
+    if let Ok(found) = std::fs::metadata(&next) {
+        assert_eq!(found.len(), place.segment, "the part has its length again");
+    }
+    drop(disk);
+    let _ = again.stop();
+}
+
+/// The part of the log a cut at the log's end left short, its server ended
+/// before it gave the part its length again: the next start takes where the
+/// part ends for the end of what was written there, serves the disk with
+/// every flushed write, and gives the part its length.
+#[test]
+fn a_part_of_the_log_cut_short_when_its_server_ended_is_its_end() {
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let first = place.worker("worker-0");
+    let disk = first.warm(&volume).expect("warm");
+    let mut model = Model::new(SIZE);
+    scribble(&mut model, &disk, 82, 20);
+    disk.flush().expect("a flush");
+    let end = stats(&first, "v-0").end;
+    drop(disk);
+    away(&first, Away::Killed);
+    // As `cut_past` leaves it between its two lengths.
+    let part = place
+        .dir
+        .path()
+        .join("worker-0")
+        .join("layers")
+        .join("v-0")
+        .join((end / place.segment).to_string());
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&part)
+        .and_then(|file| file.set_len(end % place.segment))
+        .expect("the part cut short");
+    let again = place.worker("worker-0");
+    let disk = again
+        .warm(&volume)
+        .expect("the disk is served after the start");
+    model.check(&disk);
+    assert_eq!(
+        std::fs::metadata(&part).expect("the part").len(),
+        place.segment,
+        "the part has its length again"
+    );
+    drop(disk);
+    let _ = again.stop();
+}
+
+/// A part in the middle of the log that ends early (a power loss took its
+/// end), parts after it holding batches: the read back stops there, and
+/// what the pool has of the log is read from it, so that the disk reads as
+/// written; nothing is made up.
+#[test]
+fn a_part_in_the_middle_of_the_log_that_ends_early_stops_its_read_back_and_the_pool_has_the_rest() {
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let first = place.worker("worker-0");
+    let disk = first.warm(&volume).expect("warm");
+    let mut model = Model::new(SIZE);
+    while stats(&first, "v-0").end < 3 * place.segment {
+        scribble(&mut model, &disk, 83 + stats(&first, "v-0").end, 20);
+    }
+    disk.flush().expect("a flush");
+    settle(&first);
+    drop(disk);
+    away(&first, Away::Killed);
+    let middle = place
+        .dir
+        .path()
+        .join("worker-0")
+        .join("layers")
+        .join("v-0")
+        .join("1");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&middle)
+        .and_then(|file| file.set_len(0))
+        .expect("the middle part cut short");
+    let again = place.worker("worker-0");
+    let disk = again
+        .warm(&volume)
+        .expect("the disk is served after the start");
+    model.check(&disk);
+    drop(disk);
+    let _ = again.stop();
+}
