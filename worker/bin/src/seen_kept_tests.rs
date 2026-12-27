@@ -273,3 +273,101 @@ fn the_free_room_of_a_directory_s_disk_is_read() {
     assert!(free_at(here.path()).is_some_and(|free| free > 0));
     assert_eq!(free_at(Path::new("/no/such/place")), None);
 }
+
+#[test]
+fn a_file_mapped_in_a_cache_reached_through_a_link_stays_whatever_the_budget() {
+    let disk = tempfile::tempdir().unwrap();
+    let real = disk.path().join("moved");
+    std::fs::create_dir_all(&real).unwrap();
+    let linked = disk.path().join("vmm-assets");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let path = seen(&linked, "ad01", MIB, 30 * HOUR);
+    let unmapped = seen(&linked, "ad02", MIB, 30 * HOUR);
+    let file = File::open(&path).unwrap();
+    // SAFETY: a private read-only mapping of a file this test made and keeps.
+    let mapping = unsafe {
+        libc::mmap(
+            std::ptr::null_mut(),
+            4096,
+            libc::PROT_READ,
+            libc::MAP_PRIVATE,
+            std::os::fd::AsRawFd::as_raw_fd(&file),
+            0,
+        )
+    };
+    assert_ne!(mapping, libc::MAP_FAILED);
+    // A mapping marks the file read: set back to long unused, so that only
+    // its being mapped keeps it.
+    let long_ago = SystemTime::now() - 30 * HOUR;
+    file.set_times(
+        FileTimes::new()
+            .set_accessed(long_ago)
+            .set_modified(long_ago),
+    )
+    .unwrap();
+    let mapped = mapped_under(&linked.join(SEEN));
+    let swept = sweep(&linked, &mapped, 0, SystemTime::now(), &|| Some(0));
+    // SAFETY: the mapping made above, of that length.
+    unsafe { libc::munmap(mapping, 4096) };
+    assert!(
+        path.exists(),
+        "the mapped file stays, though the cache is reached through a link"
+    );
+    assert!(!unmapped.exists(), "the unmapped one goes: {swept:?}");
+}
+
+#[test]
+fn a_file_a_vmm_names_through_a_link_is_kept_as_the_one_the_cache_holds() {
+    let disk = tempfile::tempdir().unwrap();
+    let real = disk.path().join("moved");
+    std::fs::create_dir_all(&real).unwrap();
+    let linked = disk.path().join("vmm-assets");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let named = seen(&linked, "ae01", MIB, 30 * HOUR);
+    // The vmm names it by the cache's path as configured; the sweep is given
+    // the cache resolved.
+    let swept = sweep(
+        &real,
+        &BTreeSet::from([named.clone()]),
+        0,
+        SystemTime::now(),
+        &|| Some(0),
+    );
+    assert!(named.exists(), "{swept:?}");
+}
+
+#[tokio::test]
+async fn a_vmm_that_listens_and_does_not_say_in_time_stops_the_pass_and_one_gone_does_not() {
+    let vmms = tempfile::tempdir().unwrap();
+    // A vmm that listens and says nothing: held, as in the middle of a
+    // capture, for longer than the worker asks.
+    let slow = vmms.path().join("vmm.slow.sock");
+    let listening = std::os::unix::net::UnixListener::bind(&slow).unwrap();
+    // What is left of a vmm that ended: its socket, nothing listening.
+    let gone = vmms.path().join("vmm.gone.sock");
+    drop(std::os::unix::net::UnixListener::bind(&gone).unwrap());
+    let named = named_by_vmms(vmms.path()).await;
+    assert_eq!(
+        named.unanswered,
+        BTreeSet::from([slow.clone()]),
+        "{named:?}"
+    );
+    assert!(named.files.is_empty());
+    let cache = tempfile::tempdir().unwrap();
+    let old = seen(cache.path(), "af01", MIB, 30 * HOUR);
+    let swept = pass(cache.path(), None, &named, 0, &|| Some(0));
+    assert_eq!(
+        swept,
+        Swept::default(),
+        "nothing is removed while a vmm has not said"
+    );
+    assert!(old.exists());
+    drop(listening);
+    let named = named_by_vmms(vmms.path()).await;
+    assert!(
+        named.unanswered.is_empty(),
+        "sockets nothing listens on stop nothing: {named:?}"
+    );
+    let swept = pass(cache.path(), None, &named, 0, &|| Some(0));
+    assert_eq!(swept.removed, vec![old.clone()], "the pass goes on");
+}

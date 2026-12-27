@@ -188,6 +188,41 @@ pub fn opened_as(path: &Path, wanted: &SeenName) -> Result<Opened, Unseen> {
     Ok(opened)
 }
 
+/// The files under `directory` some process here maps, as /proc/*/maps
+/// says. The kernel prints a mapping's path with every link in it resolved,
+/// so `directory` is resolved too before the two are compared: a cache
+/// reached through a link (a directory moved to another disk and linked
+/// back) is found mapped as well.
+pub fn mapped_under(directory: &Path) -> std::collections::BTreeSet<PathBuf> {
+    let directory = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+    let mut mapped = std::collections::BTreeSet::new();
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return mapped;
+    };
+    for process in processes.filter_map(Result::ok) {
+        if !process
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        let Ok(maps) = std::fs::read_to_string(process.path().join("maps")) else {
+            continue;
+        };
+        for line in maps.lines() {
+            let Some(at) = line.find('/') else {
+                continue;
+            };
+            let path = Path::new(line[at..].trim_end_matches(" (deleted)"));
+            if path.starts_with(&directory) {
+                mapped.insert(path.to_path_buf());
+            }
+        }
+    }
+    mapped
+}
+
 pub fn kept(cache: &Path, name: &SeenName) -> PathBuf {
     cache.join(SEEN).join(format!("{name}.assets"))
 }
