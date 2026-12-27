@@ -11,9 +11,24 @@ use super::*;
 const GIB: u64 = 1 << 30;
 const NO_ROOM: &str = "the host has no room for its memory: ";
 
-fn refusing(staged: &Staged, errno: Option<i32>, kept_and_room: Option<(u64, u64)>) {
+/// What the module holds: `keep` machines may hold, `in_memory` they hold,
+/// and `room` left in the file to put memory away in.
+fn held(keep: u64, in_memory: u64, room: u64) -> Option<crate::memory::PutAwayHeld> {
+    Some(crate::memory::PutAwayHeld {
+        keep,
+        in_memory,
+        put_away: 8 * GIB,
+        room,
+    })
+}
+
+fn refusing(
+    staged: &Staged,
+    errno: Option<i32>,
+    put_away_held: Option<crate::memory::PutAwayHeld>,
+) {
     *staged.memories.refusing_brings.lock().unwrap() = errno;
-    *staged.memories.kept_and_room.lock().unwrap() = kept_and_room;
+    *staged.memories.put_away_held.lock().unwrap() = put_away_held;
 }
 
 fn brings(staged: &Staged) -> usize {
@@ -42,7 +57,7 @@ async fn a_wake_the_module_has_no_room_for_waits_hibernated_saying_so_and_orders
     staged
         .until_phase("mch-no-room", model::Phase::Hibernated)
         .await;
-    refusing(&staged, Some(libc::ENOSPC), Some((GIB, 0)));
+    refusing(&staged, Some(libc::ENOSPC), held(GIB, GIB, 0));
     let before = brings(&staged);
     staged.wake("mch-no-room").await;
     let why = until_worker_says("mch-no-room", NO_ROOM).await;
@@ -52,6 +67,11 @@ async fn a_wake_the_module_has_no_room_for_waits_hibernated_saying_so_and_orders
     );
     let ordered = brings(&staged) - before;
     assert_eq!(ordered, 1, "the layer is ordered once");
+    assert_eq!(
+        staged.memories.let_go_bringing().len(),
+        1,
+        "what the refused bring laid in the module is let go"
+    );
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(
         brings(&staged) - before,
@@ -70,7 +90,7 @@ async fn a_wake_the_module_has_no_room_for_waits_hibernated_saying_so_and_orders
         "and is still wanted woken"
     );
     // Room is made on the host: the layer is ordered again, and comes.
-    refusing(&staged, None, Some((GIB, 2 * GIB)));
+    refusing(&staged, None, held(GIB, GIB, 2 * GIB));
     staged
         .until_phase("mch-no-room", model::Phase::Running)
         .await;
@@ -82,7 +102,7 @@ async fn a_wake_the_module_has_no_room_for_waits_hibernated_saying_so_and_orders
 async fn a_start_from_a_point_the_module_has_no_room_for_is_called_off_saying_so() {
     let staged = Staged::up(58).await;
     a_point_of_a_machine_gone(&staged, "mch-no-room-src", "pnt-no-room", "dsk-no-room-new").await;
-    refusing(&staged, Some(libc::ENOSPC), Some((GIB, 0)));
+    refusing(&staged, Some(libc::ENOSPC), held(GIB, GIB, 0));
     let before = brings(&staged);
     staged
         .propose(cluster::change::Change::CreateMachine(
@@ -142,7 +162,7 @@ async fn a_hand_in_refused_another_way_is_ordered_again_as_before() {
         .await;
     // A module of a build before answers EFBIG for want of room and for a
     // write past the layer's end alike: a failure that passes.
-    refusing(&staged, Some(libc::EFBIG), Some((GIB, 0)));
+    refusing(&staged, Some(libc::EFBIG), held(GIB, GIB, 0));
     let before = brings(&staged);
     staged.wake("mch-big").await;
     tokio::time::timeout(PATIENCE, async {
@@ -156,7 +176,38 @@ async fn a_hand_in_refused_another_way_is_ordered_again_as_before() {
         worker_says("mch-big").is_none_or(|why| !why.contains(NO_ROOM)),
         "and nothing says the host has no room"
     );
-    refusing(&staged, None, Some((GIB, 0)));
+    refusing(&staged, None, held(GIB, GIB, 0));
     staged.until_phase("mch-big", model::Phase::Running).await;
+    staged.down().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_the_module_had_no_room_for_goes_through_once_a_machine_there_lets_memory_go() {
+    let staged = Staged::up(60).await;
+    staged.machine("mch-no-room-freed", SMALL).await;
+    staged.hibernate("mch-no-room-freed").await;
+    staged
+        .until_phase("mch-no-room-freed", model::Phase::Hibernated)
+        .await;
+    refusing(&staged, Some(libc::ENOSPC), held(GIB, GIB, 0));
+    let before = brings(&staged);
+    staged.wake("mch-no-room-freed").await;
+    until_worker_says("mch-no-room-freed", NO_ROOM).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        brings(&staged) - before,
+        1,
+        "ordered once while the module holds as it did"
+    );
+    // A machine there stops: what machines hold falls, the file's room is
+    // as it was, and the module now takes the layer.
+    refusing(&staged, None, held(GIB, GIB / 2, 0));
+    staged
+        .until_phase("mch-no-room-freed", model::Phase::Running)
+        .await;
+    assert!(
+        brings(&staged) - before >= 2,
+        "ordered again once what the module holds changed"
+    );
     staged.down().await;
 }

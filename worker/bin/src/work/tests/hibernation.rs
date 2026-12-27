@@ -106,6 +106,8 @@ struct Kept {
     saved: Vec<MemoryLayerName>,
     wrong: Vec<String>,
     merged: usize,
+    /// The layers let go while they were being brought, in order.
+    let_go_bringing: Vec<MemoryLayerName>,
 }
 
 /// The host's memory module, as the worker and the storage server see it: a
@@ -129,9 +131,8 @@ pub(super) struct Memories {
     /// The errno every hand-in of memory is answered with, as a module that
     /// refuses it does: none, it takes it.
     pub(super) refusing_brings: Arc<Mutex<Option<i32>>>,
-    /// What the module says machines may hold here and the room its file to
-    /// put memory away in has left.
-    pub(super) kept_and_room: Arc<Mutex<Option<(u64, u64)>>>,
+    /// What the module says it holds where it puts memory away.
+    pub(super) put_away_held: Arc<Mutex<Option<crate::memory::PutAwayHeld>>>,
     /// What the host has available for machines' memory, as a host whose
     /// module puts nothing away says it: none, as one that puts memory away.
     pub(super) available: Arc<Mutex<Option<u64>>>,
@@ -145,11 +146,15 @@ impl Memories {
     fn brought(&self) -> Vec<MemoryLayerName> {
         self.kept.lock().unwrap().brought.clone()
     }
+
+    pub(super) fn let_go_bringing(&self) -> Vec<MemoryLayerName> {
+        self.kept.lock().unwrap().let_go_bringing.clone()
+    }
 }
 
 impl Memory for Memories {
-    fn kept_and_room(&self) -> Option<(u64, u64)> {
-        *self.kept_and_room.lock().unwrap()
+    fn put_away_held(&self) -> Option<crate::memory::PutAwayHeld> {
+        *self.put_away_held.lock().unwrap()
     }
 
     fn available(&self) -> Option<u64> {
@@ -292,6 +297,10 @@ impl Memory for Memories {
             .any(|(under, own, _)| own == layer || under.contains(layer))
         {
             return Ok(Outcome::InUse);
+        }
+        if kept.bringing.remove(layer).is_some() {
+            kept.let_go_bringing.push(layer.clone());
+            return Ok(Outcome::Done);
         }
         Ok(match kept.here.remove(layer) {
             Some(_) => Outcome::Done,

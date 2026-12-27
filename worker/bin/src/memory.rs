@@ -26,6 +26,17 @@ pub enum Outcome {
     InUse,
 }
 
+/// What the host module holds where it puts memory away, in bytes: what
+/// machines may hold in memory (the keep this worker set), what they hold
+/// there now, what is put away, and the room the file has left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PutAwayHeld {
+    pub keep: u64,
+    pub in_memory: u64,
+    pub put_away: u64,
+    pub room: u64,
+}
+
 pub trait Memory: Send + Sync + 'static {
     fn create(
         &self,
@@ -62,11 +73,11 @@ pub trait Memory: Send + Sync + 'static {
         None
     }
 
-    /// What machines may hold of the host's memory here (the module's keep)
-    /// and the room its file to put memory away in has left, in bytes: what
-    /// a layer the module has no room for is told against. None where
-    /// nothing is put away, or where it is not known.
-    fn kept_and_room(&self) -> Option<(u64, u64)> {
+    /// What the host module holds where it puts memory away: what a layer it
+    /// had no room for is told against, and any change of which may have
+    /// made room for it. None where nothing is put away, or where it is not
+    /// known.
+    fn put_away_held(&self) -> Option<PutAwayHeld> {
         None
     }
 
@@ -876,10 +887,15 @@ impl Memory for Module {
         }
     }
 
-    fn kept_and_room(&self) -> Option<(u64, u64)> {
+    fn put_away_held(&self) -> Option<PutAwayHeld> {
         let keep = self.keep?;
         let held = control().ok()?.held().ok()?;
-        Some((keep, held.room.0))
+        Some(PutAwayHeld {
+            keep,
+            in_memory: held.in_memory.0,
+            put_away: held.put_away.0,
+            room: held.room.0,
+        })
     }
 
     fn create(

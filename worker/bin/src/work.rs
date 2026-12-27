@@ -1180,7 +1180,9 @@ struct Shared<C, P> {
     /// with what machines might hold here and the room the file to put
     /// memory away in had left then: none is ordered again while those stay
     /// as they were.
-    no_room: Mutex<BTreeMap<MemoryLayerName, Option<(u64, u64)>>>,
+    no_room: Mutex<BTreeMap<MemoryLayerName, Option<crate::memory::PutAwayHeld>>>,
+    /// What the host module held when it was last asked, and when.
+    put_away_looked: Mutex<Option<(Instant, Option<crate::memory::PutAwayHeld>)>>,
     /// The machines whose last came straight and which are not yet run here,
     /// nor failed to: a move's run is answered only once each has.
     landing: Landing,
@@ -1549,6 +1551,9 @@ impl EndedStarting {
 fn is_a_start(wanted: &Machine) -> bool {
     wanted.phase == Phase::Stopped
 }
+
+/// How long one look at what the host module holds is taken for all.
+const PUT_AWAY_LOOKED: Duration = Duration::from_secs(1);
 
 /// A layer of a machine's memory the host module has no room for however
 /// long it is waited for: its bring is not ordered again until the host
@@ -1997,10 +2002,29 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         }
     }
 
+    /// What the host module holds where it puts memory away, asked of it at
+    /// most once a [`PUT_AWAY_LOOKED`]: every machine waiting on room, and
+    /// the words that say why, read the same look.
+    fn put_away_now(&self) -> Option<crate::memory::PutAwayHeld> {
+        let mut looked = lock(&self.put_away_looked);
+        if let Some((at, held)) = *looked
+            && at.elapsed() < PUT_AWAY_LOOKED
+        {
+            return held;
+        }
+        let held = self.parts.memory.put_away_held();
+        *looked = Some((Instant::now(), held));
+        held
+    }
+
     /// Why the host has no room for `layers` as the module said, with the
     /// figures: the layers' size, what machines may hold here (keep) and the
-    /// room the file to put memory away in has left.
-    fn no_room_why(&self, layers: &[MemoryLayerName]) -> String {
+    /// room the file to put memory away in has left, as `held` says them.
+    fn no_room_why(
+        &self,
+        layers: &[MemoryLayerName],
+        held: Option<crate::memory::PutAwayHeld>,
+    ) -> String {
         let state = self.parts.cluster.state();
         let size: u64 = layers
             .iter()
@@ -2011,12 +2035,12 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                     .saturating_mul(state.segment)
             })
             .fold(0, u64::saturating_add);
-        match self.parts.memory.kept_and_room() {
-            Some((keep, room)) => format!(
+        match held {
+            Some(held) => format!(
                 "the host has no room for its memory: {} GiB of it to bring, while machines here may hold {} GiB and the file to put memory away in has {} GiB left",
                 crate::fits::gib(size),
-                crate::fits::gib(keep),
-                crate::fits::gib(room)
+                crate::fits::gib(held.keep),
+                crate::fits::gib(held.room)
             ),
             None => format!(
                 "the host has no room for its memory: {} GiB of it to bring",
@@ -2026,27 +2050,29 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     }
 
     /// Why `layers` are not brought, when the module said it had no room
-    /// for one of them and the host is as it was then: nothing is ordered.
+    /// for one of them and it holds now just what it held then: nothing is
+    /// ordered. Any change of what it holds (a machine that stopped, pages
+    /// put away or brought back, room in its file) may have made room, and
+    /// such a layer is tried again.
     fn still_no_room(&self, layers: &[MemoryLayerName]) -> Option<String> {
-        let now = self.parts.memory.kept_and_room();
+        let now = self.put_away_now();
         let mut kept = lock(&self.no_room);
         let refused: Vec<MemoryLayerName> = layers
             .iter()
             .filter(|layer| kept.get(*layer).is_some_and(|then| *then == now))
             .cloned()
             .collect();
-        // What changed since is tried again.
         for layer in layers {
             if kept.get(layer).is_some_and(|then| *then != now) {
                 kept.remove(layer);
             }
         }
         drop(kept);
-        (!refused.is_empty()).then(|| self.no_room_why(&refused))
+        (!refused.is_empty()).then(|| self.no_room_why(&refused, now))
     }
 
     /// Notes the layers of `layers` the storage server said the module has
-    /// no room for, with the host as it is now; their why, when any.
+    /// no room for, with what it holds as it is now; their why, when any.
     fn note_no_room(&self, layers: &[MemoryLayerName]) -> Option<String> {
         let refused: Vec<MemoryLayerName> = self.parts.link.heard.read(|heard| {
             layers
@@ -2058,14 +2084,31 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         if refused.is_empty() {
             return None;
         }
-        let now = self.parts.memory.kept_and_room();
+        // What the refused bring laid in the module before it was refused is
+        // let go: it is no whole layer, nothing lies on it, and its pages
+        // take the very room the layer lacks. Ordered again, it is laid anew
+        // whole. Only then is what the module holds noted, so that the let-go
+        // itself is not taken for a change.
+        for layer in &refused {
+            lock(&self.bringing).remove(layer);
+            match self.parts.memory.forget(layer) {
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%layer, "what a refused bring laid in the host module is not let go: {error:#}");
+                }
+            }
+        }
+        // Asked afresh: what the refusal is held against is what the
+        // module holds after it.
+        let now = self.parts.memory.put_away_held();
+        *lock(&self.put_away_looked) = Some((Instant::now(), now));
         let mut kept = lock(&self.no_room);
         for layer in &refused {
             kept.insert(layer.clone(), now);
         }
         drop(kept);
-        let why = self.no_room_why(&refused);
-        tracing::warn!(layers = ?refused, "{why}: it is not ordered again until that changes");
+        let why = self.no_room_why(&refused, now);
+        tracing::warn!(layers = ?refused, "{why}: it is not ordered again until what the module holds changes");
         Some(why)
     }
 
@@ -3351,6 +3394,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 unsettled_said: Mutex::default(),
                 too_little_said: Mutex::default(),
                 no_room: Mutex::default(),
+                put_away_looked: Mutex::default(),
                 landing: Arc::default(),
                 runs: Arc::default(),
                 longest: LONGEST,
