@@ -23,7 +23,7 @@ use crate::netlink::{AddressChanges, Change, Kind, Netlink};
 use crate::system;
 use crate::{
     CardName, ConnectedRoute, Connections, Edge, Endpoint, Error, HostKind, NetRoute, OutsideFlow,
-    Place, Position, PublicFlow, Routes, Scope, Settings, TapName, Vni,
+    Place, Position, PublicFlow, ReplyRoute, Routes, Scope, Settings, TapName, Vni,
 };
 use crate::{boundary, naming, outside};
 
@@ -31,7 +31,7 @@ pub const TUNNEL: &str = "virtax-net-tun";
 pub const DEVICE: &str = "virtax-net0";
 pub const FABRIC_TUNNEL: &str = "virtax-net-fab";
 
-const MAPS: [&str; 35] = [
+const MAPS: [&str; 36] = [
     names::NAMES_DEVICES,
     names::NAMES_SCOPES,
     names::NETS,
@@ -64,6 +64,7 @@ const MAPS: [&str; 35] = [
     names::CONFIG,
     names::TRACE,
     names::ANSWERS,
+    names::POINTED,
     names::ANSWERED_FROM,
     names::FROM_WORKER,
     names::SEGMENTS,
@@ -238,6 +239,9 @@ pub struct Network {
     written: Vec<(&'static str, usize)>,
     /// The programs' drops by reason, as last asked.
     dropped: Vec<u64>,
+    /// The public ports and what each pointed at, as the last apply wrote
+    /// them to [`names::POINTED`]; none before the first.
+    pointed: Option<HashSet<maps::Pointed>>,
     /// The nodes' and this host's own addresses, as the programs see them.
     nodes: Arc<Mutex<Nodes>>,
     /// The addresses the outside card's translation was last written for:
@@ -438,6 +442,7 @@ impl Network {
             connected_writes: 0,
             written: Vec::new(),
             dropped: Vec::new(),
+            pointed: None,
             nodes,
             translated: None,
             unanswered: false,
@@ -907,6 +912,78 @@ impl Network {
         Ok(())
     }
 
+    /// Keeps the worker's view of the public ports where the programs read
+    /// it ([`names::POINTED`]): they keep a flow's answers only under a port
+    /// that points at the flow's machine and port there, so that what an
+    /// ingress node that has not heard yet still carries, or what a carry
+    /// brings, gives the machine nothing to answer under. The answers kept
+    /// already are walked at the first look, for what the map kept from
+    /// before, and then whenever a port stopped pointing where it did: a
+    /// port taken away, or given to another machine, here or elsewhere,
+    /// leaves nothing of the first machine's under it. Nothing is written
+    /// before the worker's view names every port, once the sweep may run.
+    fn keep_pointed(&mut self, replies: &[ReplyRoute]) -> Result<(), Error> {
+        if self.pointed.is_none() && !self.may_sweep {
+            return Ok(());
+        }
+        let now: HashSet<maps::Pointed> = replies.iter().filter_map(pointed).collect();
+        if self.pointed.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        let failed = |name| move |source| Error::Map { name, source };
+        let mut view = table::<maps::Pointed, u8>(&mut self.ebpf, names::POINTED)?;
+        let held: Vec<maps::Pointed> = view
+            .keys()
+            .collect::<Result<_, _>>()
+            .map_err(failed(names::POINTED))?;
+        let mut walk = self.pointed.is_none();
+        for gone in held.iter().filter(|held| !now.contains(*held)) {
+            match view.remove(gone) {
+                Ok(()) | Err(MapError::KeyNotFound) => walk = true,
+                Err(source) => return Err(failed(names::POINTED)(source)),
+            }
+        }
+        let held: HashSet<maps::Pointed> = held.into_iter().collect();
+        let mut left_out = 0usize;
+        for new in now.iter().filter(|new| !held.contains(*new)) {
+            if view.insert(new, &1, 0).is_err() {
+                left_out += 1;
+            }
+        }
+        if left_out > 0 {
+            warn!(
+                left_out,
+                most = maps::most::POINTED,
+                "public ports do not fit the worker's view where its programs read it: their answers go back through the ingress node"
+            );
+        }
+        if walk {
+            let mut answers = table::<maps::FlowKey, maps::Back>(&mut self.ebpf, names::ANSWERS)?;
+            let unpointed: Vec<maps::FlowKey> = answers
+                .iter()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(failed(names::ANSWERS))?
+                .into_iter()
+                .filter(|(key, public)| !now.contains(&answered_under(key, public)))
+                .map(|(key, _)| key)
+                .collect();
+            for key in &unpointed {
+                match answers.remove(key) {
+                    Ok(()) | Err(MapError::KeyNotFound) => {}
+                    Err(source) => return Err(failed(names::ANSWERS)(source)),
+                }
+            }
+            if !unpointed.is_empty() {
+                info!(
+                    gone = unpointed.len(),
+                    "answers kept under public ports that no longer point at their machine are forgotten: nothing of those flows leaves under those ports"
+                );
+            }
+        }
+        self.pointed = Some(now);
+        Ok(())
+    }
+
     /// Forgets every flow's answers kept under a public address outside this
     /// worker's ranges whose answers leave from it, and says how many: the
     /// map outlives the program, and the ranges may have shrunk since.
@@ -1359,6 +1436,9 @@ impl Network {
 
     pub fn apply(&mut self, routes: &Routes) -> Result<(), Error> {
         let started = std::time::Instant::now();
+        // First, and its failure told only once the rest is applied: it
+        // depends on nothing else here, and no failure elsewhere skips it.
+        let pointed = self.keep_pointed(&routes.replies);
         self.links_unwritten = match self.keep_the_links() {
             Ok(()) => false,
             Err(error) => {
@@ -1648,6 +1728,7 @@ impl Network {
             self.bring_ranges(&routes.connected)?;
             self.connected_applied = Some(applied);
         }
+        pointed?;
         self.written = vec![
             (names::NETS, nets.len()),
             (names::EGRESS, egresses.len()),
@@ -2004,6 +2085,14 @@ impl Network {
     /// from the worker; the others' answers go back through the ingress
     /// node. Says how many that refused.
     fn carry_answers(&mut self, public: &[PublicFlow]) -> Result<usize, Error> {
+        let view: HashSet<maps::Pointed> =
+            table::<maps::Pointed, u8>(&mut self.ebpf, names::POINTED)?
+                .keys()
+                .collect::<Result<_, _>>()
+                .map_err(|source| Error::Map {
+                    name: names::POINTED,
+                    source,
+                })?;
         let mut answers = table::<maps::FlowKey, maps::Back>(&mut self.ebpf, names::ANSWERS)?;
         let mut refused = 0;
         for flow in public {
@@ -2013,6 +2102,7 @@ impl Network {
                     .answered_from
                     .iter()
                     .any(|block| block.contains(*under.ip()))
+                    && view.contains(&answered_under(&key, &entries::back(*under)))
             });
             let done = match ours {
                 Some(under) => answers.insert(&key, &entries::back(under), 0),
@@ -2032,7 +2122,7 @@ impl Network {
         if refused > 0 {
             warn!(
                 refused,
-                "carried answers under public addresses in none of this worker's ranges whose answers leave from it go back through the ingress node"
+                "carried answers under public addresses in none of this worker's ranges whose answers leave from it, or under ports its view does not have pointing at their machine, go back through the ingress node"
             );
         }
         Ok(refused)
@@ -2195,10 +2285,37 @@ fn pinned_meanwhile(error: &MapError) -> bool {
     )
 }
 
+/// What `reply` says its public port points at, when it is an IPv4 port.
+fn pointed(reply: &ReplyRoute) -> Option<maps::Pointed> {
+    let public = reply.public?;
+    Some(maps::Pointed {
+        machine: reply.address.octets(),
+        public: public.ip().octets(),
+        machine_port: reply.port.to_be_bytes(),
+        public_port: public.port().to_be_bytes(),
+        protocol: entries::protocol(reply.protocol),
+        _pad: [0; 3],
+    })
+}
+
+/// The public port the answers of flow `key` are kept under in `public`,
+/// with the machine's address and port it is to point at.
+fn answered_under(key: &maps::FlowKey, public: &maps::Back) -> maps::Pointed {
+    maps::Pointed {
+        machine: key.machine,
+        public: public.address,
+        machine_port: key.machine_port,
+        public_port: public.port,
+        protocol: key.protocol,
+        _pad: [0; 3],
+    }
+}
+
 /// How long a network waits for another to let go of its pin directory, as
 /// the program it replaces ends: an upgrade or a restart of the same node.
 #[cfg(not(test))]
 const PINS_WAIT: Duration = Duration::from_secs(10);
+
 #[cfg(test)]
 const PINS_WAIT: Duration = Duration::from_millis(500);
 

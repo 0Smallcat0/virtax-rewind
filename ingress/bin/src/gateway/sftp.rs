@@ -820,8 +820,14 @@ impl Handler for Answering {
     }
 
     async fn remove(&mut self, id: u32, filename: SftpString) -> Answer<Status> {
+        let path = home_if_empty(filename);
+        // A file or a symlink alone, as sftp's remove is: a directory, even
+        // an empty one, goes by rmdir.
+        if self.entry(path.clone()).await?.kind == EntryType::Directory {
+            return Err(failure("this is a directory"));
+        }
         self.init
-            .remove(home_if_empty(filename), false)
+            .remove(path, false)
             .await
             .map_err(|failed| refused(&failed))?;
         Ok(ok(id))
@@ -1053,6 +1059,59 @@ mod tests {
         let raw = russh_sftp::client::RawSftpSession::new(client);
         raw.init().await.unwrap();
         raw
+    }
+
+    /// What stands in for init where the gateway is tried answers remove as
+    /// init does: the files API's own cases, the same ones init's test runs.
+    #[tokio::test]
+    async fn the_stand_in_for_init_answers_each_case_of_remove_as_init_does() {
+        use virtax_init_proto::remove_cases::{Answer, CASES, lay};
+        let root = tempfile::tempdir().unwrap();
+        let init = Backend::fake(root.path().to_path_buf())
+            .init(&MachineId::from("m"))
+            .files(None);
+        for (n, case) in CASES.iter().enumerate() {
+            let name = format!("case-{n}");
+            let at = root.path().join(&name);
+            lay(case.laid, &at);
+            let answer = init
+                .remove(format!("/{name}").into_bytes(), case.recursive)
+                .await;
+            match (case.answer, answer) {
+                (Answer::Removed, Ok(_)) => {
+                    assert!(at.symlink_metadata().is_err(), "{case:?}");
+                }
+                (Answer::NotEmpty, Err(FileFailed::NotEmpty(_))) => {
+                    assert!(at.exists(), "{case:?}");
+                }
+                (Answer::NotFound, Err(FileFailed::NotFound(_))) => {}
+                (_, answer) => panic!("{case:?}: {answer:?}"),
+            }
+        }
+    }
+
+    /// An sftp rmdir removes an empty directory and refuses one that is
+    /// not; an sftp remove takes a file or a symlink, never a directory.
+    #[tokio::test]
+    async fn rmdir_removes_an_empty_directory_and_remove_no_directory() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("empty")).unwrap();
+        std::fs::create_dir_all(root.path().join("full/deeper")).unwrap();
+        std::fs::write(root.path().join("full/deeper/leaf"), b"x").unwrap();
+        std::fs::create_dir(root.path().join("kept")).unwrap();
+        std::os::unix::fs::symlink("kept", root.path().join("to-kept")).unwrap();
+        let raw = raw(Backend::fake(root.path().to_path_buf())).await;
+
+        assert_eq!(code_of(raw.remove("/kept").await), StatusCode::Failure);
+        assert!(root.path().join("kept").is_dir());
+        assert_eq!(code_of(raw.remove("/to-kept").await), StatusCode::Ok);
+        assert!(root.path().join("to-kept").symlink_metadata().is_err());
+        assert!(root.path().join("kept").is_dir());
+
+        assert_eq!(code_of(raw.rmdir("/empty").await), StatusCode::Ok);
+        assert!(!root.path().join("empty").exists());
+        assert_ne!(code_of(raw.rmdir("/full").await), StatusCode::Ok);
+        assert!(root.path().join("full/deeper/leaf").exists());
     }
 
     fn asked(change: impl FnOnce(&mut FileAttributes)) -> FileAttributes {

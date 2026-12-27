@@ -1925,6 +1925,10 @@ mod slowed {
             self.0.node()
         }
 
+        fn seen_agreed(&self) -> impl std::future::Future<Output = bool> + Send {
+            self.0.seen_agreed()
+        }
+
         fn state(&self) -> Arc<State> {
             self.0.state()
         }
