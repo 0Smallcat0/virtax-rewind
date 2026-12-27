@@ -48,12 +48,15 @@ pub fn said(state: &State, status: Status) -> Status {
 /// What a refused machine asked of placement: its processors, the memory
 /// it adds to a worker's, the worker it named if it named one, and the
 /// worker it is kept off (a move's own).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Asked<'a> {
     pub cpus: u32,
     pub more: u64,
     pub named: Option<&'a str>,
     pub not: Option<&'a str>,
+    /// Where the memory under the machine is found, which placement counts
+    /// from the thirteenth rules.
+    pub under: virtax_cluster::apply::Under,
 }
 
 impl<'a> Asked<'a> {
@@ -70,6 +73,7 @@ impl<'a> Asked<'a> {
             more: shape.memory,
             named: None,
             not: None,
+            under: virtax_cluster::apply::Under::Machine(machine.to_owned()),
         }
     }
 
@@ -88,11 +92,16 @@ impl<'a> Asked<'a> {
                 .map_or((0, 0), |shape| (shape.cpus, shape.memory)),
             None => (0, 0),
         };
+        let under = match start.and_then(|start| start.from.as_ref()) {
+            Some(From::Point(from)) => virtax_cluster::apply::Under::Point(from.point.clone()),
+            _ => virtax_cluster::apply::Under::Nothing,
+        };
         Self {
             cpus,
             more,
             named,
             not: None,
+            under,
         }
     }
 }
@@ -139,7 +148,14 @@ pub fn said_of_named(state: &State, status: Status, asked: Asked<'_>) -> Status 
 /// the record says it from the thirteenth rules; none when one of them is
 /// short of nothing placement weighs here, or there is none.
 fn room_why(state: &State, asked: Asked<'_>) -> Option<String> {
-    virtax_cluster::apply::why_short(state, asked.named, asked.not, asked.cpus, asked.more)
+    virtax_cluster::apply::why_short(
+        state,
+        asked.named,
+        asked.not,
+        asked.cpus,
+        asked.more,
+        &asked.under,
+    )
 }
 
 #[cfg(test)]

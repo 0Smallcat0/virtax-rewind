@@ -193,7 +193,14 @@ fn the_words_name_the_first_workers_by_name_and_how_many_more_whatever_order_the
         format!("{worker} has 2.0 GiB free of 2.0 GiB and the machine needs 4.0 GiB")
     };
     assert_eq!(
-        why_short(&state, None, None, 1, 4 * GIB),
+        why_short(
+            &state,
+            None,
+            None,
+            1,
+            4 * GIB,
+            &place::Under::Machine(String::from("m1"))
+        ),
         Some(format!(
             "every worker lacks free memory: {}",
             ["w-a", "w-b", "w-c", "w-d", "w-e"].map(clause).join("; ")

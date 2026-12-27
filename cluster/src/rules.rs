@@ -161,8 +161,11 @@ pub fn twelfth_number(rules: u32) -> bool {
 /// neither its phase nor its wanted phase. A machine that waits because no
 /// worker can take it says, in its waiting, which workers are short and of
 /// what (`apply::short_of_whom`, from the reckoning a refusal's figures come
-/// from), and a drain says the same of a machine it cannot move. The raise
-/// to them repairs nothing.
+/// from), and a drain says the same of a machine it cannot move. On a worker
+/// that puts no memory away, placement gives a machine its own memory and
+/// every layer of memory under it, a layer several machines there have under
+/// them once (`apply::place`). The raise to them repairs nothing, and moves
+/// or stops nothing already placed.
 pub const THIRTEENTH: u32 = 13;
 
 /// Whether `state` applies changes by the thirteenth rules or newer.

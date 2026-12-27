@@ -3319,6 +3319,9 @@ fn lines_up(point: &model::Point, ours: &[model::device::Kind]) -> Result<(), Re
 mod placement_tests;
 
 #[cfg(test)]
+mod placement_point_tests;
+
+#[cfg(test)]
 mod fifth_tests;
 
 /// From the eleventh rules: a net of a machine made from `point` that leaves
@@ -3430,6 +3433,11 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         memory: start.memory,
         reach: place::Reach::of(&devices),
         needs,
+        under: match &start.from {
+            Some(point) => place::Under::Point(point.id.clone()),
+            None => place::Under::Nothing,
+        },
+        memo: None,
     };
     let unready = start
         .from
@@ -3462,8 +3470,8 @@ fn create_machine(state: &mut State, change: proto::CreateMachine) -> Applied {
         disks: &made_with,
     };
     let on = match unready {
-        Some(theirs) if change.on.is_empty() => place::on(state, &theirs, need, None, from)?,
-        _ => place::near(state, &change.on, need, open, from)?,
+        Some(theirs) if change.on.is_empty() => place::on(state, &theirs, &need, None, from)?,
+        _ => place::near(state, &change.on, &need, open, from)?,
     };
     let boot = model::device::Kind::Block(model::BlockDevice {
         name: String::from(BOOT_BLOCK),
@@ -3580,8 +3588,13 @@ fn settle_unplaced(state: &mut State) {
         .into_iter()
         .map(|machine| machine.id.clone())
         .collect();
-    let mut reckoned: std::collections::BTreeMap<(String, u32, u64), Option<String>> =
-        std::collections::BTreeMap::new();
+    // One reckoning of what every pick reads, for the whole pass: right
+    // while the pass places nothing, and reckoned again after it does.
+    let memo = std::rc::Rc::new(place::Memo::default());
+    let mut reckoned: std::collections::BTreeMap<
+        (String, u32, u64, std::collections::BTreeSet<String>),
+        Option<String>,
+    > = std::collections::BTreeMap::new();
     for machine in unsettled.iter().filter_map(|id| made.get(id)) {
         let id = machine.id.as_str();
         let stuck = machine.on.is_none()
@@ -3589,12 +3602,16 @@ fn settle_unplaced(state: &mut State) {
             || !matches!(machine.wanted(), Phase::Running | Phase::Paused);
         if machine.moving.is_some() && stuck {
             let _ = change_machine(state, id, |machine| machine.moving = None);
+            memo.placed();
             reckoned.clear();
         }
         if machine.on.is_some() || !matches!(machine.wanted(), Phase::Running | Phase::Paused) {
             continue;
         }
-        let need = place::Need::of_machine(state, machine);
+        let need = place::Need {
+            memo: Some(std::rc::Rc::clone(&memo)),
+            ..place::Need::of_machine(state, machine)
+        };
         let disks = disks_of(machine);
         let named = state
             .table::<AskedOn>()
@@ -3610,11 +3627,12 @@ fn settle_unplaced(state: &mut State) {
                 })
         };
         let from = machine.from.clone();
-        let _ = match place::to_start(state, &named, need, &disks, from.as_deref()) {
+        let _ = match place::to_start(state, &named, &need, &disks, from.as_deref()) {
             Ok(place::Placing::Waits(why)) if says(state, &why) => Ok(()),
             Ok(placing) => {
                 if matches!(placing, place::Placing::On(_)) {
                     state.delete::<AskedOn>(&String::from(id));
+                    memo.placed();
                     // What a worker is given changed: what each is short
                     // of is reckoned again.
                     reckoned.clear();
@@ -3624,10 +3642,17 @@ fn settle_unplaced(state: &mut State) {
             Err(_) => {
                 // From the thirteenth rules the machine's waiting says which
                 // workers are short and of what, from a refusal's reckoning,
-                // once for each size and worker named in this pass.
+                // once for each size, worker named and the layers under the
+                // machine in this pass: machines with the same under them
+                // share one.
                 let short = match crate::rules::thirteenth(state) {
                     true => reckoned
-                        .entry((named.clone(), need.cpus, need.memory))
+                        .entry((
+                            named.clone(),
+                            need.cpus,
+                            need.memory,
+                            memo.layers_of(state, &need.under),
+                        ))
                         .or_insert_with(|| {
                             place::short_of_whom(
                                 state,
@@ -3635,6 +3660,7 @@ fn settle_unplaced(state: &mut State) {
                                 None,
                                 need.cpus,
                                 need.memory,
+                                &need.under,
                             )
                         })
                         .clone(),
@@ -3645,7 +3671,7 @@ fn settle_unplaced(state: &mut State) {
                     None if named.is_empty() => String::from("no worker has room for it"),
                     None => format!("{named} has no room for it"),
                 };
-                let fabric = place::only_the_fabric_why(state, &named, need);
+                let fabric = place::only_the_fabric_why(state, &named, &need);
                 let why = match fabric {
                     Some(fabric) => format!("{room}: {fabric}"),
                     None => room,
@@ -3719,7 +3745,7 @@ fn start(state: &mut State, change: proto::StartMachine) -> Applied {
         _ => place::to_start(
             state,
             &change.on,
-            need,
+            &need,
             &disks_of(machine),
             machine.from.as_deref(),
         )?,
@@ -3885,7 +3911,7 @@ fn wake(state: &mut State, change: proto::WakeMachine) -> Applied {
     let placing = place::to_start(
         state,
         &change.on,
-        need,
+        &need,
         &disks_of(machine),
         machine.from.as_deref(),
     )?;
@@ -3946,7 +3972,7 @@ fn move_machine(state: &mut State, change: proto::MoveMachine) -> Applied {
     let to = match place::on(
         state,
         &change.to,
-        need,
+        &need,
         from.as_deref(),
         place::MadeFrom::NOTHING,
     ) {
@@ -3960,7 +3986,14 @@ fn move_machine(state: &mut State, change: proto::MoveMachine) -> Applied {
             let short = || {
                 crate::rules::thirteenth(state)
                     .then(|| {
-                        place::short_of_whom(state, None, from.as_deref(), need.cpus, need.memory)
+                        place::short_of_whom(
+                            state,
+                            None,
+                            from.as_deref(),
+                            need.cpus,
+                            need.memory,
+                            &need.under,
+                        )
                     })
                     .flatten()
             };
@@ -6284,7 +6317,9 @@ mod order_tests;
 mod overlap_tests;
 mod place;
 /// What a worker is short of for a machine, as placement judges it: for the words a caller is told.
-pub use place::{SHORTS_NAMED, Short, short_of, short_of_whom, why_short};
+pub use place::{
+    Reckoned, SHORTS_NAMED, Short, Under, reckon, short_of, short_of_whom, under_machine, why_short,
+};
 
 pub mod fabric;
 
