@@ -4354,6 +4354,7 @@ fn settings(address: &str) -> Vec<init::NetSettings> {
         largest: 1450,
         name_servers: vec!["10.64.0.1".into()],
         routes: Vec::new(),
+        former: String::new(),
     }]
 }
 
@@ -7482,6 +7483,7 @@ async fn a_layer_of_memory_held_already_from_an_earlier_try_is_brought_again_who
         why_ended: None,
         faulted: false,
         ended: None,
+        forget_again: None,
     };
     hand.bring(None, std::slice::from_ref(&layer))
         .await

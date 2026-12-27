@@ -233,6 +233,7 @@ fn hand(shared: &Arc<Shared<Local, FakeProcesses>>) -> Hand<Local, FakeProcesses
         why_ended: None,
         faulted: false,
         ended: None,
+        forget_again: None,
     }
 }
 

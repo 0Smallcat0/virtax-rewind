@@ -552,7 +552,9 @@ impl Engine {
         // as at an open of it live. Forgotten before anything of it is
         // opened: a link that cannot be read fails the take-over with
         // nothing opened, to be tried again.
-        self.shared.followers.forget(&tail.live)?;
+        self.shared
+            .followers
+            .forget(&self.shared.layers_root, &tail.live)?;
         let mut guard = follower.state();
         let following: &mut Following = &mut guard;
         following.carry(&[], &segments);
@@ -1026,6 +1028,7 @@ impl Engine {
                 .keys()
                 .next_back()
                 .map_or(0, |last| (u64::from(*last) + 1) * segment);
+            self.shared.refuse_unread_store(live.as_str())?;
             let store = LayerStore::open(
                 &self.shared.layers_root,
                 live.as_str(),
