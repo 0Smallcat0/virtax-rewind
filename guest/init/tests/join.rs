@@ -1029,3 +1029,74 @@ async fn a_replace_by_a_library_without_the_mark_ends_the_kept_commands_as_befor
     );
     assert!(running.stop().await.success());
 }
+
+async fn forget(channel: &Channel, name: &str) -> Result<bool, Code> {
+    InitClient::new(channel.clone())
+        .forget(virtax_init_proto::init::ForgetRequest {
+            exec: name.to_owned(),
+        })
+        .await
+        .map(|answer| answer.into_inner().forgotten)
+        .map_err(|status| status.code())
+}
+
+/// A kept command whose caller has had its end is forgotten when the caller
+/// says so: nothing of what it wrote is kept, and a join of it finds none. One
+/// that still runs is left as it is.
+#[tokio::test]
+async fn a_kept_command_is_forgotten_once_its_caller_has_had_its_end() {
+    let assets = assets();
+    let (running, channel) = start(&assets).await;
+    for n in 0..3 {
+        let name = format!("ended-{n}");
+        let (_send, mut answers) = exec(
+            &channel,
+            kept(
+                &name,
+                "head -c 5000000 /dev/zero | tr '\\0' a; exit 0",
+                false,
+            ),
+        )
+        .await
+        .expect("the command starts");
+        let mut seen = Seen::default();
+        to_the_end(&mut answers, &mut seen).await;
+        assert_eq!(seen.exited, Some(exited::Exited::Code(0)), "{seen:?}");
+        assert_eq!(seen.had, 5_000_000);
+    }
+    let (_typing, mut answers) = join_having(&channel, "ended-0", Some(0))
+        .await
+        .expect("kept until its caller says it had its end");
+    let mut seen = Seen::default();
+    to_the_end(&mut answers, &mut seen).await;
+    assert_eq!(seen.had, 4 << 20, "its last 4 MiB are kept");
+    for n in 0..3 {
+        let name = format!("ended-{n}");
+        assert_eq!(forget(&channel, &name).await, Ok(true), "{name}");
+        assert_eq!(
+            join(&channel, &name)
+                .await
+                .map(|_| ())
+                .map_err(|status| status.code()),
+            Err(Code::NotFound),
+            "{name} is forgotten at once"
+        );
+        assert_eq!(forget(&channel, &name).await, Err(Code::NotFound));
+    }
+
+    let (_send, mut answers) = exec(&channel, kept("runs", "echo started; sleep 30", false))
+        .await
+        .expect("the command starts");
+    let mut seen = Seen::default();
+    until(&mut answers, &mut seen, "started").await;
+    assert_eq!(forget(&channel, "runs").await, Ok(false), "a running one");
+    drop(answers);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (_typing, mut answers) = join_having(&channel, "runs", Some(0))
+        .await
+        .expect("still kept, as it was");
+    let mut joined = Seen::default();
+    until(&mut answers, &mut joined, "started").await;
+    assert_eq!(forget(&channel, "nothing").await, Err(Code::NotFound));
+    assert!(running.stop().await.success());
+}
