@@ -984,7 +984,7 @@ async fn run_loaded(
                 },
             )
             .await?;
-            real.overcommits(own.overcommit);
+            real.overcommits(own.overcommit());
             let network = match flags.network {
                 true => Some(Networked {
                     said: endpoint.as_ref().map(|configured| {
@@ -1238,11 +1238,13 @@ async fn serve<C: cluster::Cluster>(
     let worker = work::Worker::new(work::Parts {
         cluster: cluster.clone(),
         link,
-        memory: Arc::new(memory::Module::new(
-            move_reader,
-            move_self_check,
-            putting_away,
-        )),
+        memory: Arc::new(
+            memory::Module::new(move_reader, move_self_check, putting_away).keeping(
+                own.put_away
+                    .as_ref()
+                    .map(|put_away| away::keep(put_away, measure::host_memory())),
+            ),
+        ),
         processes,
         paths,
         spare: usize::try_from(own.worker().spare)?,
