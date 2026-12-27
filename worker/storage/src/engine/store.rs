@@ -593,6 +593,13 @@ fn absent(error: &io::Error) -> bool {
 
 /// The bytes of the file at `path`; None only when it is not there. Any
 /// other failure to read it is said, never taken as no file.
+///
+/// The rule for every read of the worker's own files (a layer's record,
+/// parts, links, checkpoints, markers): it goes through here, or answers a
+/// `Result` of its own. A failure to read is never turned into a default
+/// (none, empty, short, another layer's): nothing on the worker's disk is
+/// removed, cut, cleared or let go because it could not be read; only what
+/// was read and found to end is the end.
 pub fn read_unless_gone(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
