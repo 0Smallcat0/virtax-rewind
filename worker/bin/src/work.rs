@@ -3213,11 +3213,26 @@ fn say_reset(id: &MachineId, reset: &[String]) {
     waiting::says(id, waiting::Source::Reset, why);
 }
 
+/// A vmm asked what it holds gave no answer at all: no reply within
+/// [`ASKING`], or a connection that failed under the question. One that
+/// answered, even with an error, said something.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct SaidNothing(String);
+
 async fn holding(orders: &mut Orders) -> anyhow::Result<Holding> {
     let answer = tokio::time::timeout(ASKING, orders.holding(vmm::HoldingRequest::default()))
         .await
-        .context("the vmm does not answer")?
-        .map_err(refused("say what it holds"))?
+        .map_err(|_| SaidNothing(String::from("the vmm does not answer")))?
+        .map_err(|status| match status.code() {
+            tonic::Code::Unavailable | tonic::Code::Unknown | tonic::Code::Cancelled => {
+                anyhow::Error::new(SaidNothing(format!(
+                    "the vmm's connection failed: {}",
+                    status.message()
+                )))
+            }
+            _ => refused("say what it holds")(status),
+        })?
         .into_inner();
     Ok(match answer.holding {
         Some(vmm::holding_answer::Holding::Busy(busy)) => {
@@ -8141,7 +8156,28 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
             }
             Job::Reconcile { wanted, captures } => {
-                let looked = self.look(id).await;
+                let looked = match self.look(id).await {
+                    // A vmm there that has said nothing for as many looks
+                    // as a vmm may take no connection is hung whole: a
+                    // machine wanted stopped is given up from it, as
+                    // stopped by a fault, which ends it by its pid when it
+                    // takes no connection either. A machine wanted
+                    // otherwise keeps its vmm, looked at again.
+                    Err(error)
+                        if wanted.wanted == Phase::Stopped
+                            && self.running.as_ref().is_some_and(|running| {
+                                crate::vmm::silent_looks(&running.socket)
+                                    >= crate::vmm::UNREACHED_TRIES
+                            }) =>
+                    {
+                        tracing::warn!(%id, "the machine is wanted stopped and its vmm, there, has said nothing for {} looks in a row: it is given up from it, its log kept ({error:#})", crate::vmm::UNREACHED_TRIES);
+                        if let Some(running) = self.running.as_mut() {
+                            running.phase = Phase::Stopped;
+                        }
+                        Ok(())
+                    }
+                    looked => looked,
+                };
                 let mut failures: Vec<(PointId, Unthrough)> = Vec::new();
                 // In the order they were asked, the lowest top first: a later
                 // point's hold would otherwise have to freeze an earlier one's
@@ -8349,6 +8385,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Ok(Holding::Machine(held, phase, has, boots, lost, reset, _, why_ended, faulted))
                 if held == *id =>
             {
+                crate::vmm::answered_look(&running.socket);
                 running.phase = phase;
                 running.has = has;
                 self.why_ended = why_ended;
@@ -8372,12 +8409,22 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
             }
             Ok(_) => {
+                crate::vmm::answered_look(&running.socket);
                 tracing::warn!(%id, "the vmm no longer holds the machine");
                 running.phase = Phase::Stopped;
             }
             Err(error) if crate::vmm::listened(&running.socket) => {
+                // Only a vmm that gave no answer at all is counted toward
+                // being hung whole: one that answered with an error is not.
+                if error.downcast_ref::<SaidNothing>().is_none() {
+                    crate::vmm::answered_look(&running.socket);
+                    bail!(
+                        "its vmm does not say what it holds, but it is there and answers: it is looked at again later ({error:#})"
+                    );
+                }
+                let looks = crate::vmm::silent_look(&running.socket);
                 bail!(
-                    "its vmm does not say what it holds, but it is there: it is looked at again later ({error:#})"
+                    "its vmm does not say what it holds, but it is there ({looks} looks in a row): it is looked at again later ({error:#})"
                 );
             }
             Err(error) => {
@@ -11623,7 +11670,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             doing: crate::state::Doing::Hibernation,
             point: None,
         });
-        self.give_up_machine(id, Leaving::Stays, VmmLog::Goes)
+        self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
             .await?;
         self.let_disks_go(id, wanted).await?;
         self.report(id, Phase::Stopped);
@@ -12844,21 +12891,27 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             waiting::forget(id);
         }
         if let Some(running) = self.running.take() {
-            self.sockets_remove(id);
-            runs::gone(&self.shared.runs, id);
             let within = match running.phase {
                 Phase::Stopped => crate::vmm::STOPPED,
                 Phase::Running | Phase::Paused | Phase::Hibernated => crate::vmm::ENDING,
             };
-            match log {
+            let ended = match log {
                 VmmLog::Goes => {
                     self.parts
                         .processes
                         .end_as_asked(&running.socket, within)
-                        .await?;
+                        .await
                 }
-                VmmLog::Kept => self.parts.processes.end(&running.socket, within).await?,
+                VmmLog::Kept => self.parts.processes.end(&running.socket, within).await,
+            };
+            // A vmm that did not end is still this machine's: it is ended at
+            // a later pass, and is not forgotten meanwhile.
+            if let Err(error) = ended {
+                self.running = Some(running);
+                return Err(error);
             }
+            self.sockets_remove(id);
+            runs::gone(&self.shared.runs, id);
         }
         // Only once its vmm has ended: a vmm that could not be ended may still
         // run the machine slowed, and keeps the mark that says so.
@@ -13412,6 +13465,12 @@ async fn ask_ends_until_gone<C: Cluster>(
             Err(error) if crate::inside::unknown_to_init(&error) => {
                 tracing::info!(%machine, "the machine's init does not say how its command ended: it is asked again once its library is replaced");
                 return;
+            }
+            // Paused: nothing is asked until the vmm says the pause is over,
+            // and then at once, so that an end then is reported then.
+            Err(error) if crate::inside::paused(&error) => {
+                pause = ENDS_AGAIN;
+                crate::inside::until_resumed(socket).await;
             }
             Err(error) => {
                 if !crate::vmm::listened(socket) {

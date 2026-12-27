@@ -119,6 +119,47 @@ static ENDED_HERE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 static SIGNALLED: Mutex<std::collections::BTreeMap<PathBuf, i32>> =
     Mutex::new(std::collections::BTreeMap::new());
 
+/// The vmms this worker started in this run of it, by their sockets, with
+/// the pid each was started as: kept until its process is waited for, so a
+/// pid named here is never another process's.
+static SPAWNED: Mutex<std::collections::BTreeMap<PathBuf, nix::unistd::Pid>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// How many tries in a row found each vmm there but not reached, by its
+/// socket.
+static UNREACHED: Mutex<std::collections::BTreeMap<PathBuf, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// How many looks in a row found each vmm there but saying nothing of what
+/// it holds, by its socket.
+static SILENT_LOOKS: Mutex<std::collections::BTreeMap<PathBuf, u32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Notes one more look in a row that found the vmm of `socket` there but
+/// saying nothing; how many there have been.
+pub fn silent_look(socket: &Path) -> u32 {
+    let mut silent = held(&SILENT_LOOKS);
+    let looks = silent.entry(socket.to_owned()).or_default();
+    *looks += 1;
+    *looks
+}
+
+/// Forgets the looks that found the vmm of `socket` saying nothing: it said
+/// what it holds, or it is gone.
+pub fn answered_look(socket: &Path) {
+    held(&SILENT_LOOKS).remove(socket);
+}
+
+/// How many looks in a row found the vmm of `socket` there but saying
+/// nothing.
+pub fn silent_looks(socket: &Path) -> u32 {
+    held(&SILENT_LOOKS).get(socket).copied().unwrap_or(0)
+}
+
+/// How many tries in a row may find a vmm there but taking no connection
+/// before the worker ends it by the pid it started it as.
+pub const UNREACHED_TRIES: u32 = 3;
+
 fn held<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -220,10 +261,14 @@ impl Processes for Program {
             .with_context(|| format!("{} does not start", self.program.display()))?;
         if let Some(pid) = child.id() {
             crate::oom::said("a vmm", pid, crate::oom::VMM);
+            if let Ok(pid) = i32::try_from(pid) {
+                held(&SPAWNED).insert(socket.to_owned(), nix::unistd::Pid::from_raw(pid));
+            }
         }
         let socket = socket.to_owned();
         tokio::spawn(async move {
             let ended = child.wait().await;
+            held(&SPAWNED).remove(&socket);
             let ours = held(&ENDED_HERE).remove(&socket);
             let signal = ended
                 .as_ref()
@@ -319,6 +364,9 @@ fn peer(socket: &Path) -> anyhow::Result<nix::unistd::Pid> {
 enum Ended {
     Here,
     Gone,
+    /// Ended by the pid it was started as, after it took no connection for
+    /// [`UNREACHED_TRIES`] tries in a row: a fault, its log kept.
+    Unreached,
 }
 
 async fn end(socket: &Path, within: Duration) -> anyhow::Result<Ended> {
@@ -329,25 +377,102 @@ async fn end(socket: &Path, within: Duration) -> anyhow::Result<Ended> {
         // which keeps its socket and is ended at a later try.
         Err(error) if !listened(socket) => {
             tracing::warn!("{error:#}");
+            held(&UNREACHED).remove(socket);
             let _ = std::fs::remove_file(socket);
             return Ok(Ended::Gone);
         }
-        Err(error) => {
-            return Err(error.context("the vmm is there but cannot be reached to be ended"));
-        }
+        Err(error) => return unreached(socket, within, error).await,
     };
+    held(&UNREACHED).remove(socket);
+    answered_look(socket);
+    ended_by_its_pid(socket, pid, within).await?;
+    tracing::info!(%pid, socket = %socket.display(), "a vmm is ended");
+    Ok(Ended::Here)
+}
+
+/// A vmm there that took no connection to be ended (`error`): tried again,
+/// and after [`UNREACHED_TRIES`] tries in a row ended by the pid this worker
+/// started it as. One not started in this run of the worker (found after a
+/// restart) has no pid known here: it is not ended, and every try says so.
+async fn unreached(socket: &Path, within: Duration, error: anyhow::Error) -> anyhow::Result<Ended> {
+    let tries = {
+        let mut unreached = held(&UNREACHED);
+        let tries = unreached.entry(socket.to_owned()).or_default();
+        *tries += 1;
+        *tries
+    };
+    if tries < UNREACHED_TRIES {
+        return Err(error.context(format!(
+            "the vmm is there but takes no connection to be ended ({tries} of {UNREACHED_TRIES} tries): it is tried again"
+        )));
+    }
+    let Some(pid) = held(&SPAWNED).get(socket).copied() else {
+        return Err(error.context(format!(
+            "the vmm is there but has taken no connection to be ended for {tries} tries, and this run of the worker did not start it, so its pid is not known here: it is not ended, and it is tried again"
+        )));
+    };
+    tracing::warn!(%pid, socket = %socket.display(), tries, "a vmm takes no connection: it is ended by the pid it was started as, and its log is kept");
+    ended_by_its_pid(socket, pid, within).await?;
+    held(&UNREACHED).remove(socket);
+    Ok(Ended::Unreached)
+}
+
+/// How long a vmm killed is given to be gone: what a process killed takes
+/// to unmap a large guest's memory and close its devices, seconds at most;
+/// one there longer is held in the host's kernel.
+pub const GONE_WITHIN: Duration = Duration::from_secs(10);
+
+/// Whether the process `pid` is gone: the kernel has no such process. One
+/// killed is still there as long as it is in the kernel, and as a zombie
+/// until it is waited for: this worker waits for its own vmms at once, and
+/// init for one an earlier run started.
+fn gone(pid: nix::unistd::Pid) -> bool {
+    nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH)
+}
+
+/// Ends the process `pid`, the vmm of `socket`: asked, then killed if it is
+/// still there `within` that time, and waited for until it is gone, for at
+/// most [`GONE_WITHIN`]. Only once it is gone does its socket go: a vmm that
+/// outlives its kill may still write what its machine had, so its end fails
+/// and nothing of its machine is let go until it is gone.
+async fn ended_by_its_pid(
+    socket: &Path,
+    pid: nix::unistd::Pid,
+    within: Duration,
+) -> anyhow::Result<()> {
+    ended_by_its_pid_within(socket, pid, within, GONE_WITHIN).await
+}
+
+async fn ended_by_its_pid_within(
+    socket: &Path,
+    pid: nix::unistd::Pid,
+    within: Duration,
+    gone_within: Duration,
+) -> anyhow::Result<()> {
     held(&ENDED_HERE).insert(socket.to_owned());
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM)?;
     let started = Instant::now();
-    while nix::sys::signal::kill(pid, None).is_ok() && started.elapsed() < within {
+    while !gone(pid) && started.elapsed() < within {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    if nix::sys::signal::kill(pid, None).is_ok() {
-        nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL)?;
+    if !gone(pid) {
+        match nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let killed = Instant::now();
+        while !gone(pid) && killed.elapsed() < gone_within {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if !gone(pid) {
+            bail!(
+                "its vmm (pid {pid}) was killed and is still there {} s later, held in the host's kernel: nothing of its machine is let go while it may still write, and it is tried again; the host is to be looked at",
+                gone_within.as_secs()
+            );
+        }
     }
     let _ = std::fs::remove_file(socket);
-    tracing::info!(%pid, socket = %socket.display(), "a vmm is ended");
-    Ok(Ended::Here)
+    Ok(())
 }
 
 /// Where the vmm of `socket` writes what it says.
@@ -571,13 +696,34 @@ mod tests {
         let socket = vmms.path().join("vmm.full.sock");
         let kept = log(vmms.path(), "vmm.full", Duration::ZERO);
         // A listener that takes no connection, its backlog filled: a connect
-        // fails, though it listens.
+        // fails, though it listens. This run of the worker did not start it.
         let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
         listener.set_nonblocking(true).expect("non-blocking");
+        let _held = backlog_filled(&socket);
+        assert!(listened(&socket), "it still listens");
+        for tries in 1..=UNREACHED_TRIES + 1 {
+            let ended = program()
+                .end_as_asked(&socket, Duration::from_secs(1))
+                .await;
+            let error = format!("{:#}", ended.expect_err("not ended: tried again later"));
+            assert_eq!(
+                error.contains("its pid is not known here"),
+                tries >= UNREACHED_TRIES,
+                "try {tries}: {error}"
+            );
+        }
+        assert!(socket.exists(), "its socket stays");
+        assert!(kept.exists(), "and so does its log");
+        drop(listener);
+    }
+
+    /// Connections to `socket` held until its listener's backlog is full,
+    /// so that the next connect fails at once.
+    fn backlog_filled(socket: &Path) -> Vec<std::os::fd::OwnedFd> {
         use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect};
-        let address = UnixAddr::new(&socket).expect("an address");
+        let address = UnixAddr::new(socket).expect("an address");
         let mut held = Vec::new();
-        let full = loop {
+        loop {
             let stream = nix::sys::socket::socket(
                 AddressFamily::Unix,
                 SockType::Stream,
@@ -587,22 +733,128 @@ mod tests {
             .expect("a socket");
             match connect(std::os::fd::AsRawFd::as_raw_fd(&stream), &address) {
                 Ok(()) => held.push(stream),
-                Err(nix::errno::Errno::EAGAIN) => break true,
-                Err(_) => break false,
+                Err(nix::errno::Errno::EAGAIN) => return held,
+                Err(error) => panic!("the backlog does not fill: {error}"),
             }
-            if held.len() > 10_000 {
-                break false;
-            }
+            assert!(held.len() < 10_000, "the backlog does not fill");
+        }
+    }
+
+    /// A program that stands in for the vmm: it listens on the socket it is
+    /// given orders on and takes no connection, as a vmm that stopped
+    /// accepting does.
+    fn takes_no_connection(directory: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = directory.join("stuck-vmm");
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nexec python3 -c 'import socket, sys, time\ns = socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\ns.listen(1)\ntime.sleep(60)' \"$2\"\n",
+        )
+        .expect("the program");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("runs");
+        program
+    }
+
+    #[tokio::test]
+    async fn a_vmm_this_worker_started_that_takes_no_connection_is_ended_by_its_pid_keeping_its_log()
+     {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.stuck.sock");
+        let program = Program {
+            program: takes_no_connection(vmms.path()),
+            blocks: PathBuf::from("/nonexistent/blocks"),
+            assets: None,
         };
-        assert!(full, "the backlog fills");
-        assert!(listened(&socket), "it still listens");
-        let ended = program()
+        program.spawn(&socket).expect("started");
+        let started = Instant::now();
+        while !listened(&socket) {
+            assert!(started.elapsed() < Duration::from_secs(10), "it listens");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let _held = backlog_filled(&socket);
+        for tries in 1..UNREACHED_TRIES {
+            let ended = program.end_as_asked(&socket, Duration::from_secs(1)).await;
+            assert!(ended.is_err(), "try {tries}: tried again later");
+            assert!(socket.exists());
+        }
+        program
             .end_as_asked(&socket, Duration::from_secs(1))
-            .await;
-        assert!(ended.is_err(), "not ended: tried again later");
-        assert!(socket.exists(), "its socket stays");
-        assert!(kept.exists(), "and so does its log");
-        drop(listener);
+            .await
+            .expect("ended at its last try, by its pid");
+        assert!(!socket.exists(), "its socket goes");
+        assert!(
+            log_of(&socket).exists(),
+            "a vmm that took no connection keeps its log: a fault"
+        );
+        let started = Instant::now();
+        while held(&SPAWNED).contains_key(&socket) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "its process is gone"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            program.signalled(&socket),
+            None,
+            "the signal that ended it is the worker's own"
+        );
+    }
+
+    /// A process that ignores SIGTERM and is waited for only `lingers` after
+    /// it started: as the kernel keeps a process killed until it is waited
+    /// for, it stands for a vmm that outlives its SIGKILL until then.
+    fn ignoring_sigterm(lingers: Duration) -> (nix::unistd::Pid, std::thread::JoinHandle<()>) {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 1; done"])
+            .spawn()
+            .expect("a process");
+        let pid = nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("a pid"));
+        std::thread::sleep(Duration::from_millis(200));
+        let waiter = std::thread::spawn(move || {
+            std::thread::sleep(lingers);
+            let _ = child.wait();
+        });
+        (pid, waiter)
+    }
+
+    #[tokio::test]
+    async fn a_vmm_killed_is_ended_only_once_it_is_gone() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.lingers.sock");
+        std::fs::write(&socket, b"").expect("its socket");
+        let (pid, waiter) = ignoring_sigterm(Duration::from_millis(1500));
+        let started = Instant::now();
+        ended_by_its_pid_within(
+            &socket,
+            pid,
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("ended once it is gone");
+        assert!(
+            started.elapsed() >= Duration::from_millis(1200),
+            "it waited for the process to be gone: {:?}",
+            started.elapsed()
+        );
+        assert!(!socket.exists(), "its socket goes once it is gone");
+        waiter.join().expect("waited for");
+
+        let socket = vmms.path().join("vmm.stays.sock");
+        std::fs::write(&socket, b"").expect("its socket");
+        let (pid, waiter) = ignoring_sigterm(Duration::from_secs(3));
+        let error = ended_by_its_pid_within(
+            &socket,
+            pid,
+            Duration::from_millis(200),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect_err("still there after its kill: not ended");
+        assert!(format!("{error:#}").contains("still there"), "{error:#}");
+        assert!(socket.exists(), "its socket stays while it may still write");
+        waiter.join().expect("waited for");
     }
 
     #[tokio::test]

@@ -1500,7 +1500,8 @@ impl Layer {
                 !live.contains(ordinal)
                     && !reached.contains(ordinal)
                     && !given_back.contains(ordinal)
-                    && (self.store.has_ordinal(*ordinal) || self.store.place(*ordinal).is_some())
+                    && (self.store.has_ordinal(*ordinal).unwrap_or(true)
+                        || self.store.place(*ordinal).is_some())
             })
             .count() as u64
     }
@@ -2892,18 +2893,28 @@ impl Layer {
 /// Where a replay reads a layer's log: this worker's store, or the pool's
 /// places of a layer another worker writes.
 pub trait LogBytes {
-    fn has(&self, ordinal: u32) -> bool;
+    fn has(&self, ordinal: u32) -> Result<bool, StoreError>;
     fn read(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError>;
     /// Reads the payload of a batch whose descriptor read back whole: where
     /// a reader may read on ahead, as more batches likely follow.
     fn read_payload(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
         self.read(at, into)
     }
+    /// Whether `len` bytes at `at` lie wholly in what the log's part there
+    /// holds: false where the part ends before them, as a part made and not
+    /// yet given its size, or cut short, does when its server ended.
+    fn reads_whole(&self, _at: u64, _len: u64) -> Result<bool, StoreError> {
+        Ok(true)
+    }
 }
 
 impl LogBytes for Arc<LayerStore> {
-    fn has(&self, ordinal: u32) -> bool {
+    fn has(&self, ordinal: u32) -> Result<bool, StoreError> {
         self.has_ordinal(ordinal)
+    }
+
+    fn reads_whole(&self, at: u64, len: u64) -> Result<bool, StoreError> {
+        self.holds_locally(at, len)
     }
 
     fn read(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
@@ -2928,6 +2939,9 @@ enum Batch {
     Unpushed,
     Torn,
     Absent,
+    /// The part of the log ends before what would be read next: made and
+    /// not yet sized, or cut short, when its server ended.
+    Short,
 }
 
 /// A replay of a layer's log that can be taken further as the log grows.
@@ -2937,6 +2951,8 @@ pub struct Replay {
     pub seq: u64,
     pub ends: BTreeMap<u32, u64>,
     pub from: u64,
+    /// Whether the read back ended at a part of the log that ends early.
+    pub ended_short: bool,
     tag: u64,
     segment: u64,
 }
@@ -2957,6 +2973,7 @@ impl Replay {
             seq,
             ends: BTreeMap::new(),
             from: at,
+            ended_short: false,
             tag: layer_tag,
             segment,
         }
@@ -2967,8 +2984,12 @@ impl Replay {
     }
 
     fn batch(&self, log: &dyn LogBytes, through: Option<u64>) -> Result<Batch, StoreError> {
-        if !log.has(self.ordinal(self.at)) {
+        if !log.has(self.ordinal(self.at))? {
             return Ok(Batch::Absent);
+        }
+        // A part that ends before a descriptor holds none: the log's end.
+        if !log.reads_whole(self.at, BLOCK_U64)? {
+            return Ok(Batch::Short);
         }
         let mut block = vec![0; BLOCK];
         log.read(self.at, &mut block)?;
@@ -2986,6 +3007,10 @@ impl Replay {
             return Ok(Batch::Unpushed);
         }
         let mut payload = vec![0; descriptor.payload_blocks as usize * BLOCK];
+        // A batch whose payload goes past the part's end was cut short.
+        if !log.reads_whole(self.at + BLOCK_U64, payload.len() as u64)? {
+            return Ok(Batch::Short);
+        }
         log.read_payload(self.at + BLOCK_U64, &mut payload)?;
         let mut offset = 0usize;
         let sound = descriptor.entries.iter().all(|entry| match entry.kind {
@@ -3029,18 +3054,24 @@ impl Replay {
     /// in the next.
     pub fn through_end(&mut self, log: &dyn LogBytes) -> Result<(), StoreError> {
         let mut turned = false;
+        let mut short = false;
         loop {
             match self.batch(log, None)? {
                 Batch::Whole(descriptor) => {
                     self.apply(&descriptor);
                     turned = false;
+                    short = false;
                 }
-                Batch::Unpushed | Batch::Torn | Batch::Absent if turned => {
+                missed @ (Batch::Unpushed | Batch::Torn | Batch::Absent | Batch::Short)
+                    if turned =>
+                {
                     let ordinal = self.ordinal(self.at) - 1;
                     self.at = self.ends.remove(&ordinal).unwrap_or(self.at);
+                    self.ended_short = short || matches!(missed, Batch::Short);
                     return Ok(());
                 }
-                Batch::Unpushed | Batch::Torn | Batch::Absent => {
+                missed @ (Batch::Unpushed | Batch::Torn | Batch::Absent | Batch::Short) => {
+                    short = matches!(missed, Batch::Short);
                     let ordinal = self.ordinal(self.at);
                     self.ends.insert(ordinal, self.at);
                     self.at = (u64::from(ordinal) + 1) * self.segment + BLOCK_U64;
@@ -3058,14 +3089,14 @@ impl Replay {
                 return Ok(Stopped::Caught);
             }
             let ordinal = self.ordinal(self.at);
-            if !log.has(ordinal) {
+            if !log.has(ordinal)? {
                 return Ok(Stopped::Lacks(ordinal));
             }
             match self.batch(log, Some(through))? {
                 Batch::Whole(descriptor) => self.apply(&descriptor),
                 Batch::Unpushed => return Ok(Stopped::Caught),
                 Batch::Torn => return Ok(Stopped::Broken(self.at)),
-                Batch::Absent => {
+                Batch::Absent | Batch::Short => {
                     let next = (u64::from(ordinal) + 1) * self.segment + BLOCK_U64;
                     if through < next {
                         return Ok(Stopped::Broken(self.at));
@@ -3087,6 +3118,7 @@ impl Replay {
             seq: self.seq,
             ends: BTreeMap::new(),
             from: self.at,
+            ended_short: false,
             tag: self.tag,
             segment: self.segment,
         };
@@ -3347,7 +3379,15 @@ pub fn newest_checkpoint(
     let mut found = Vec::new();
     if let Some(dir) = dir {
         for slot in 0..2u8 {
-            let Ok(stream) = fs::read(local_slot(dir, slot)) else {
+            // A slot that cannot be read is said: an older checkpoint would
+            // have the log read back from parts given back since.
+            let path = local_slot(dir, slot);
+            let Some(stream) =
+                super::store::read_unless_gone(&path).map_err(|source| EngineError::Io {
+                    what: format!("reading checkpoint {}", path.display()),
+                    source,
+                })?
+            else {
                 continue;
             };
             found.extend(decoded(layer_tag, slot, |from, into| {
@@ -3527,7 +3567,7 @@ fn write_checkpoint(
     let last = layer.store.ordinal(snapshot.safe.saturating_sub(1));
     for ordinal in first..=last {
         if u64::from(ordinal + 1) * shared.segment > layer.store.local_from()
-            && layer.store.has_ordinal(ordinal)
+            && layer.store.has_ordinal(ordinal)?
         {
             layer
                 .store
@@ -4415,7 +4455,8 @@ fn give_back(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                 !given_back.contains(ordinal)
                     && !live.contains(ordinal)
                     && !newest.ordinals.contains(ordinal)
-                    && (layer.store.has_ordinal(*ordinal) || layer.store.place(*ordinal).is_some())
+                    && (layer.store.has_ordinal(*ordinal).unwrap_or(true)
+                        || layer.store.place(*ordinal).is_some())
             })
             .collect()
     };
@@ -5534,12 +5575,17 @@ pub fn not_frozen(layer: &Layer, refused: u64) {
 
 /// Where frozen layer `name`'s freeze recorded it ends, in its `dir`, if it
 /// did.
-pub fn recorded_frozen_at(dir: &Path, name: &str) -> Option<u64> {
-    fs::read(dir.join(FROZEN))
-        .ok()
+/// A failure to read the record but its absence is said.
+pub fn recorded_frozen_at(dir: &Path, name: &str) -> Result<Option<u64>, EngineError> {
+    let path = dir.join(FROZEN);
+    let record = super::store::read_unless_gone(&path).map_err(|source| EngineError::Io {
+        what: format!("reading {}", path.display()),
+        source,
+    })?;
+    Ok(record
         .and_then(|record| Pushed::decode(&record).ok())
         .filter(|marker| marker.tag == tag(name))
-        .map(|marker| marker.through)
+        .map(|marker| marker.through))
 }
 
 fn record_safely(layer: &Layer, file: &str, end: u64) -> Result<(), EngineError> {
@@ -5780,5 +5826,22 @@ mod tests {
                 .expect("a read")
                 .is_none()
         );
+    }
+
+    /// A checkpoint kept on this worker's disk that cannot be read fails the
+    /// look for the newest, never taken as none.
+    #[test]
+    fn a_checkpoint_here_that_cannot_be_read_is_never_taken_as_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("a temporary dir");
+        let slot = local_slot(dir.path(), 0);
+        fs::write(&slot, [0u8; 4096]).expect("a write");
+        fs::set_permissions(&slot, fs::Permissions::from_mode(0o000)).expect("a mode");
+        if fs::read(&slot).is_ok() {
+            return;
+        }
+        assert!(newest_checkpoint(Some(dir.path()), &BTreeMap::new(), 4 << 20, 1).is_err());
+        fs::set_permissions(&slot, fs::Permissions::from_mode(0o644)).expect("a mode");
+        assert!(newest_checkpoint(Some(dir.path()), &BTreeMap::new(), 4 << 20, 1).is_ok());
     }
 }
