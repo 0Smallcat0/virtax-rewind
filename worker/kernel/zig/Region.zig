@@ -30,6 +30,10 @@ pins: u32,
 /// meanwhile, and a second call taking them in between left a writable PTE
 /// unmarked, for a freeze to pass over.
 listing: u32,
+/// 1 from just before a freeze marks every page mapped below until no fault
+/// that loaded the chain before it can still run: a copy-up then keeps the
+/// bit it would clear (see clearMappedBelow).
+freezing: u32,
 /// The write() calls laying into the region now: counted under the module's
 /// lock, so that a map, under that lock too, never makes the region part of a
 /// memory while one of them lays.
@@ -85,6 +89,7 @@ pub fn create(under: []const *Layer, name: abi.Name, pages: u64) error{OutOfMemo
         .memory = null,
         .pins = 0,
         .listing = 0,
+        .freezing = 0,
         .writing = 0,
         .at = 0,
         .next = all,
@@ -194,10 +199,24 @@ pub fn markMappedBelow(region: *Region, index: u64) void {
     _ = @atomicRmw(u64, &region.below[index / 64], .Or, bit, .monotonic);
 }
 
+/// Called under the page's bucket, by a copy-up into the own layer of the
+/// chain the fault loaded. While a freeze is under way that chain may be the
+/// one before it, whose own layer is below from the freeze on, with the page
+/// mapped where this fault maps it: the bit is then set again. The freeze
+/// raises `freezing` and makes it seen (a full barrier) before it marks the
+/// words, and this clears the bit and makes that seen (a full barrier)
+/// before it reads `freezing`: either it reads 1 and sets the bit again, or
+/// the freeze's marking of the word comes after its clear. Bits only ever
+/// err toward a zap more, and that only for a page copied up during the
+/// freeze into the new own layer, which no copy-up displaces before the
+/// next freeze marks every page again.
 pub fn clearMappedBelow(region: *Region, index: u64) void {
     const bit = @as(u64, 1) << @intCast(index % 64);
     if (@atomicLoad(u64, &region.below[index / 64], .monotonic) & bit == 0) return;
     _ = @atomicRmw(u64, &region.below[index / 64], .And, ~bit, .monotonic);
+    kernel.fullBarrier();
+    if (@atomicLoad(u32, &region.freezing, .monotonic) != 0)
+        _ = @atomicRmw(u64, &region.below[index / 64], .Or, bit, .monotonic);
 }
 
 pub fn mayMapBelow(region: *const Region, index: u64) bool {
@@ -207,9 +226,11 @@ pub fn mayMapBelow(region: *const Region, index: u64) bool {
 
 /// At a freeze: the own layer's pages are below from now on, and may be
 /// mapped anywhere the region is, writable too until the protect reaches
-/// them.
+/// them. Faults in flight set and clear bits of the same words as this
+/// marks them, so each word is stored atomically: an or or an and of a
+/// fault lands wholly before or wholly after the store, never inside it.
 pub fn markAllMappedBelow(region: *Region) void {
-    @memset(region.below[0..region.words], ~@as(u64, 0));
+    for (region.below[0..region.words]) |*word| @atomicStore(u64, word, ~@as(u64, 0), .monotonic);
 }
 
 /// Marks a page given back as written, so that `written` tells it: what the

@@ -20,8 +20,7 @@ const Copying = struct {
     /// the fault's own mapping has it, or a read fault of the region mapped
     /// it, or a freeze left it there. Other regions that map it (machines
     /// started from the same point) have it in mappings of their own.
-    pub fn before(copying: *Copying, original: *kernel.Page) void {
-        _ = original;
+    pub fn before(copying: *Copying) void {
         if (copying.current == null and !copying.region.mayMapBelow(copying.index)) return;
         copying.region.zap(copying.index, 1);
         copying.zapped = true;
