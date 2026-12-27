@@ -3096,6 +3096,197 @@ fn whatever_the_local_table_delivers_here_a_machine_reaches_not() {
 
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn whatever_any_table_delivers_here_a_machine_reaches_not() {
+    isolated("tables", |settings| {
+        sh("ip route add local 100.65.0.9 dev lo table main
+            ip route add local 100.66.0.0/24 dev lo table 1000
+            ip rule add to 100.66.0.0/24 lookup 1000");
+        let mut network = Network::open(settings).expect("the network opens");
+        let name = tap("vx-tables");
+        let address = Ipv4Addr::new(10, 1, 2, 3);
+        network
+            .tap(&name, crate::Scope::Cluster, address)
+            .expect("the tap");
+        network.apply(&routes(&name)).expect("apply");
+        let ifindex = system::index(name.as_str()).expect("the tap's index");
+        let added = Ipv4Addr::new(100, 67, 0, 1);
+        sh("ip route add local 100.67.0.1 dev lo table main");
+        assert!(
+            comes_to(&mut network, |here| here.contains(&added)),
+            "a local route added later to a table but local is kept within {COMES_WITHIN:?}"
+        );
+        for to in [
+            Ipv4Addr::new(100, 65, 0, 9),
+            Ipv4Addr::new(100, 66, 0, 0),
+            Ipv4Addr::new(100, 66, 0, 77),
+            Ipv4Addr::new(100, 66, 0, 255),
+            added,
+        ] {
+            for (what, frame) in [
+                (
+                    "udp",
+                    udp_frame((address, 4444), (to, 9999), b"to the host"),
+                ),
+                ("tcp syn", tcp_frame((address, 4444), (to, 22), 0x02)),
+                ("tcp ack", tcp_frame((address, 4444), (to, 22), 0x10)),
+                ("tcp rst", tcp_frame((address, 4444), (to, 22), 0x04)),
+            ] {
+                assert_eq!(
+                    decided(&mut network, ifindex, &frame),
+                    SHOT,
+                    "{what} to {to}"
+                );
+            }
+        }
+        let outside = udp_frame(
+            (address, 4444),
+            (Ipv4Addr::new(100, 66, 1, 1), 9999),
+            b"out",
+        );
+        assert_ne!(decided(&mut network, ifindex, &outside), SHOT);
+    });
+}
+
+/// `ip` commands for local ranges `from..to` of table main, one /24 each.
+fn local_ranges(verb: &str, from: u32, to: u32) -> String {
+    (from..to)
+        .map(|at| {
+            format!(
+                "route {verb} local 100.{}.{}.0/24 dev lo table main\n",
+                64 + at / 256,
+                at % 256
+            )
+        })
+        .collect()
+}
+
+fn ip_batch(commands: &str) {
+    let mut ip = std::process::Command::new("ip")
+        .args(["-batch", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("ip runs");
+    std::io::Write::write_all(ip.stdin.as_mut().expect("its input"), commands.as_bytes())
+        .expect("written");
+    assert!(ip.wait().expect("ip ends").success(), "ip -batch");
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn more_ranges_than_the_programs_keep_are_refused_and_the_last_ones_kept() {
+    let most = virtax_network_maps::most::WIDE;
+    isolated("too-many", |settings| {
+        ip_batch(&local_ranges("add", 0, most + 1));
+        match Network::open(settings.clone()) {
+            Err(crate::Error::TooManyRanges { held, most: told }) => {
+                assert_eq!((held, told), (most as usize + 1, most));
+            }
+            Err(error) => panic!("refused for something else: {error}"),
+            Ok(_) => panic!("a network opened that keeps a range from the machines not"),
+        }
+        ip_batch(&local_ranges("del", most, most + 1));
+        let mut network = Network::open(settings).expect("the network opens at the cap");
+        assert_eq!(wide_held(&mut network), most);
+        ip_batch(&local_ranges("add", most, most + 1));
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            wide_held(&mut network),
+            most,
+            "a new set that does not fit leaves the last one kept"
+        );
+        ip_batch(&local_ranges("del", 0, 2));
+        let started = std::time::Instant::now();
+        while wide_held(&mut network) != most - 1 && started.elapsed() < COMES_WITHIN {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            wide_held(&mut network),
+            most - 1,
+            "one that fits again is taken"
+        );
+    });
+}
+
+fn wide_ranges(network: &mut Network) -> BTreeSet<(Address, u32)> {
+    aya::maps::LpmTrie::<_, Address, u8>::try_from(
+        network.ebpf.map_mut(names::WIDE).expect("the wide ranges"),
+    )
+    .expect("a trie")
+    .keys()
+    .map(|key| {
+        let key = key.expect("a key");
+        (key.data(), key.prefix_len())
+    })
+    .collect()
+}
+
+/// Waits until the wide ranges held are as `wanted` says, or for as long
+/// as anything that comes takes; says whether they came to be.
+fn wide_comes_to(
+    network: &mut Network,
+    wanted: impl Fn(&BTreeSet<(Address, u32)>) -> bool,
+) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < COMES_WITHIN {
+        if wanted(&wide_ranges(network)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn at_the_cap_a_range_the_host_still_delivers_goes_only_once_what_replaces_it_is_in() {
+    let most = virtax_network_maps::most::WIDE;
+    let eight = ([198, 0, 0, 0], 8);
+    let sixteen = ([198, 18, 0, 0], 16);
+    let low = ([198, 0, 0, 0], 9);
+    let high = ([198, 128, 0, 0], 9);
+    isolated("cap-first", |settings| {
+        ip_batch(&local_ranges("add", 0, most - 1));
+        sh("ip route add local 198.18.0.0/16 dev lo table main");
+        let mut network = Network::open(settings).expect("the network opens at the cap");
+        assert_eq!(wide_held(&mut network), most);
+
+        sh("ip route add local 198.0.0.0/8 dev lo table main
+            ip route del local 198.18.0.0/16 dev lo table main");
+        assert!(
+            wide_comes_to(&mut network, |held| held.contains(&eight)
+                && !held.contains(&sixteen)),
+            "a range the new one covers goes first, and the new one is taken"
+        );
+        assert_eq!(wide_held(&mut network), most);
+
+        ip_batch(&local_ranges("del", 0, 1));
+        assert!(wide_comes_to(&mut network, |held| held.len() == most as usize - 1));
+        sh("ip route add local 198.0.0.0/9 dev lo table main
+            ip route add local 198.128.0.0/9 dev lo table main
+            ip route del local 198.0.0.0/8 dev lo table main");
+        std::thread::sleep(Duration::from_secs(1));
+        let held = wide_ranges(&mut network);
+        assert!(
+            held.contains(&eight) && !(held.contains(&low) && held.contains(&high)),
+            "with no room for both halves, the range that covers them stays: {:?}",
+            held.iter()
+                .filter(|(first, _)| first[0] == 198)
+                .collect::<Vec<_>>()
+        );
+
+        ip_batch(&local_ranges("del", 1, 2));
+        assert!(
+            wide_comes_to(&mut network, |held| held.contains(&low)
+                && held.contains(&high)
+                && !held.contains(&eight)),
+            "once a range nothing new needs goes, both halves are taken and the whole let go"
+        );
+        assert_eq!(wide_held(&mut network), most - 1);
+    });
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn a_restart_never_lets_go_of_the_hosts_addresses_while_the_old_programs_run() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     isolated("restart", |settings| {

@@ -687,7 +687,8 @@ impl Side {
         // The program's own stop: its peers are served until it ends.
         let stop = bench_stop.child_token();
         let (peers, asked) = crate::peers::peers();
-        let proof = virtax_cluster::proof::NodeProof::new(common.node_key.as_ref());
+        let proof = virtax_cluster::proof::NodeProof::new(Some(&common.node_key))
+            .expect("a key a call can carry");
         // Its peers and its reach, as its program serves them: the worker a
         // machine moved from asks this one whether it runs it.
         let (sockets, landing, runs) = (
@@ -1923,6 +1924,10 @@ mod slowed {
     impl crate::cluster::Cluster for Slowed {
         fn node(&self) -> &NodeName {
             self.0.node()
+        }
+
+        fn seen_agreed(&self) -> impl std::future::Future<Output = bool> + Send {
+            self.0.seen_agreed()
         }
 
         fn state(&self) -> Arc<State> {
@@ -3623,6 +3628,20 @@ async fn a_move_asked_of_a_run_that_ended_unseen_moves_the_run_started_again_fro
         .move_to(machine, "worker-1", Hold::Generous)
         .await
         .expect("the move is asked");
+    // worker-0's own node holds the move before the worker starts again: one
+    // that applies it only later starts the machine again from its disks
+    // first, the late case the release after 0.1.24 mends.
+    tokio::time::timeout(PATIENCE, async {
+        while crate::cluster::Cluster::state(&*bench.sides[0].real)
+            .machines
+            .get(&MachineId::from(machine))
+            .is_none_or(|placed| placed.moving.is_none())
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("worker-0's node holds the move");
     let side = &mut bench.sides[0];
     side.start_worker(&bench.common, &bench.stop);
     let settled = tokio::time::timeout(PATIENCE, async {

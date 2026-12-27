@@ -441,8 +441,22 @@ impl MapHeader {
         })
     }
 
-    pub fn stream_bytes(&self) -> u64 {
-        BLOCK_U64 + (self.extents * EXTENT_BYTES as u64).next_multiple_of(BLOCK_U64)
+    /// The bytes after the header that the extents it claims take, as a
+    /// stream holds them: none where no count of extents can be that many.
+    pub fn body_bytes(&self) -> Option<u64> {
+        self.extents
+            .checked_mul(EXTENT_BYTES as u64)?
+            .checked_next_multiple_of(BLOCK_U64)
+    }
+
+    /// The length of the body to read after the header, when a stream of
+    /// `held` bytes can hold it whole: the count of extents is a claim,
+    /// never allocated for past what is there.
+    pub fn body_within(&self, held: u64) -> Option<usize> {
+        let body = self.body_bytes()?;
+        (body <= held.checked_sub(BLOCK_U64)?)
+            .then(|| usize::try_from(body).ok())
+            .flatten()
     }
 }
 
@@ -462,7 +476,7 @@ pub fn encode_map(tag: u64, log_end: u64, next_seq: u64, extents: &[Extent]) -> 
     };
     let mut stream = header.encode();
     stream.extend_from_slice(&body);
-    stream.resize(header.stream_bytes() as usize, 0);
+    stream.resize(BLOCK + body.len().next_multiple_of(BLOCK), 0);
     stream
 }
 
@@ -509,20 +523,29 @@ pub struct MemoryIndex {
 }
 
 impl MemoryIndex {
-    pub fn data_bytes(pages: &[Pages]) -> u64 {
-        pages.iter().map(|run| run.size.0).sum()
+    /// The bytes the runs of `pages` hold: none where they add up to more
+    /// than a count of bytes can be.
+    pub fn data_bytes(pages: &[Pages]) -> Option<u64> {
+        pages
+            .iter()
+            .try_fold(0u64, |sum, run| sum.checked_add(run.size.0))
     }
 
-    pub fn pieces(pages: &[Pages]) -> u64 {
-        Self::data_bytes(pages).div_ceil(PIECE)
+    pub fn pieces(pages: &[Pages]) -> Option<u64> {
+        Some(Self::data_bytes(pages)?.div_ceil(PIECE))
     }
 
-    pub fn data_at(pages: &[Pages]) -> u64 {
-        let index = pages.len() as u64 * 16 + Self::pieces(pages) * 4;
-        BLOCK_U64 + index.next_multiple_of(BLOCK_U64)
+    pub fn data_at(pages: &[Pages]) -> Option<u64> {
+        let runs = u64::try_from(pages.len()).ok()?.checked_mul(16)?;
+        let index = runs.checked_add(Self::pieces(pages)?.checked_mul(4)?)?;
+        BLOCK_U64.checked_add(index.checked_next_multiple_of(BLOCK_U64)?)
     }
 
-    pub fn encode(&self) -> Vec<u8> {
+    /// The index as the pool holds it: none where its runs add up to more
+    /// than a count of bytes can be.
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let data_bytes = Self::data_bytes(&self.pages)?;
+        let data_at = Self::data_at(&self.pages)?;
         let mut body = Vec::new();
         for run in &self.pages {
             body.extend_from_slice(&run.from.0.to_le_bytes());
@@ -537,14 +560,14 @@ impl MemoryIndex {
         put.u16(4, VERSION);
         put.u64(8, self.tag);
         put.u64(16, self.pages.len() as u64);
-        put.u64(24, Self::data_bytes(&self.pages));
+        put.u64(24, data_bytes);
         put.u64(32, PIECE);
-        put.u64(40, Self::data_at(&self.pages));
+        put.u64(40, data_at);
         put.u32(48, crc(&body));
         sealed_block(&mut block);
         block.extend_from_slice(&body);
-        block.resize(Self::data_at(&self.pages) as usize, 0);
-        block
+        block.resize(usize::try_from(data_at).ok()?, 0);
+        Some(block)
     }
 
     pub fn decode_header(block: &[u8]) -> Result<MemoryHeader, FormatError> {
@@ -572,7 +595,7 @@ impl MemoryIndex {
             .map_err(|_| FormatError::Invalid("too many pieces"))?;
         let len = runs
             .checked_mul(16)
-            .and_then(|runs| runs.checked_add(pieces * 4))
+            .and_then(|runs| runs.checked_add(pieces.checked_mul(4)?))
             .ok_or(FormatError::Invalid("a memory index too large"))?;
         let body = body.get(..len).ok_or(FormatError::Truncated)?;
         if crc(body) != header.crc {
@@ -590,7 +613,8 @@ impl MemoryIndex {
         for index in 0..pieces {
             crcs.push(get.u32(runs * 16 + index * 4)?);
         }
-        if Self::data_bytes(&pages) != header.data_bytes || Self::data_at(&pages) != header.data_at
+        if Self::data_bytes(&pages) != Some(header.data_bytes)
+            || Self::data_at(&pages) != Some(header.data_at)
         {
             return Err(FormatError::Invalid("a memory index does not add up"));
         }
@@ -612,8 +636,12 @@ pub struct MemoryHeader {
 }
 
 impl MemoryHeader {
-    pub fn index_bytes(&self) -> u64 {
-        self.runs * 16 + self.data_bytes.div_ceil(PIECE) * 4
+    /// The bytes of the index the header claims: none where no index can be
+    /// that long.
+    pub fn index_bytes(&self) -> Option<u64> {
+        self.runs
+            .checked_mul(16)?
+            .checked_add(self.data_bytes.div_ceil(PIECE).checked_mul(4)?)
     }
 }
 
@@ -1025,7 +1053,10 @@ mod tests {
         let stream = encode_map(tag("l"), 12288, 3, &extents);
         assert_eq!(stream.len(), 2 * BLOCK);
         let header = MapHeader::decode(&stream[..BLOCK]).expect("decodes");
-        assert_eq!(header.stream_bytes(), stream.len() as u64);
+        assert_eq!(
+            header.body_bytes().map(|body| body + BLOCK_U64),
+            Some(stream.len() as u64)
+        );
         assert_eq!(
             decode_extents(&header, &stream[BLOCK..]),
             Ok(extents.clone())
@@ -1060,10 +1091,10 @@ mod tests {
             crcs: vec![1, 2, 3, 4],
             pages: pages.clone(),
         };
-        let stream = index.encode();
-        assert_eq!(stream.len() as u64, MemoryIndex::data_at(&pages));
+        let stream = index.encode().expect("an index");
+        assert_eq!(Some(stream.len() as u64), MemoryIndex::data_at(&pages));
         let header = MemoryIndex::decode_header(&stream[..BLOCK]).expect("decodes");
-        assert_eq!(header.index_bytes(), 2 * 16 + 4 * 4);
+        assert_eq!(header.index_bytes(), Some(2 * 16 + 4 * 4));
         assert_eq!(MemoryIndex::decode(&header, &stream[BLOCK..]), Ok(index));
         flips_are_caught(&stream, BLOCK, |bad| {
             MemoryIndex::decode_header(bad).is_ok()
@@ -1141,5 +1172,36 @@ mod tests {
             }],
         };
         assert_eq!(Saving::decode(&saving.encode()), Ok(saving));
+    }
+    /// An index whose runs, 2^63 bytes and 2^63 + 4096, add up unchecked to
+    /// the 4096 bytes its header says: it does not decode.
+    #[test]
+    fn an_index_whose_runs_add_up_past_any_count_of_bytes_does_not_decode() {
+        let pages = [(0u64, 1u64 << 63), (1 << 63, (1 << 63) + 4096)];
+        let mut body = Vec::new();
+        for (from, size) in pages {
+            body.extend_from_slice(&from.to_le_bytes());
+            body.extend_from_slice(&size.to_le_bytes());
+        }
+        body.extend_from_slice(&0u32.to_le_bytes());
+        let mut block = vec![0; BLOCK];
+        let mut put = Put { bytes: &mut block };
+        put.bytes(0, b"VXMM");
+        put.u16(4, VERSION);
+        put.u64(8, 1);
+        put.u64(16, 2);
+        put.u64(24, 4096);
+        put.u64(32, PIECE);
+        put.u64(40, 2 * BLOCK_U64);
+        put.u32(48, crc(&body));
+        sealed_block(&mut block);
+        let header = MemoryIndex::decode_header(&block).expect("a header");
+        assert!(
+            matches!(
+                MemoryIndex::decode(&header, &body),
+                Err(FormatError::Invalid(_))
+            ),
+            "an index whose runs cannot be added up does not decode"
+        );
     }
 }

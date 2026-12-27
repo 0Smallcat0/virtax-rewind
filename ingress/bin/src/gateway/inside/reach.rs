@@ -784,6 +784,7 @@ impl Reach {
         path: FilePath,
         mode: Option<u32>,
         size: Option<u64>,
+        new: bool,
         mut bytes: mpsc::Receiver<Bytes>,
     ) -> Result<Entry, FileFailed> {
         let (send, said) = mpsc::channel(SAID_WAITING);
@@ -793,6 +794,7 @@ impl Reach {
             size,
             bytes: None,
             user: user.map(str::to_owned),
+            new: new.then_some(true),
         };
         let _ = send.send(Bytes::from(first.encode_to_vec())).await;
         tokio::spawn(async move {
@@ -1215,6 +1217,9 @@ fn file_failure(path: &[u8], user: Option<&str>, status: &Status) -> FileFailed 
         (Code::FailedPrecondition, "the file system cannot be written") => {
             FileFailed::ReadOnly(path)
         }
+        (Code::FailedPrecondition, message) if message == super::NO_NEW_FILE => {
+            FileFailed::NoNewFile(path)
+        }
         (Code::FailedPrecondition, _) => FileFailed::Exists(path),
         (Code::InvalidArgument, "symlinks on the path lead in a circle") => FileFailed::Loop(path),
         (Code::InvalidArgument, "a name on the path is too long") => FileFailed::TooLong(path),
@@ -1228,6 +1233,26 @@ fn file_failure(path: &[u8], user: Option<&str>, status: &Status) -> FileFailed 
 fn no_such_user(status: &tonic::Status) -> Option<String> {
     virtax_program::failure_detail::<wire::NoSuchUser>(status, "virtax.init.NoSuchUser")
         .map(|missing| missing.user)
+}
+
+#[cfg(test)]
+mod failing {
+    use super::*;
+
+    /// A new file a file system cannot put only where nothing is reaches the
+    /// person in those words, never as something already at the path.
+    #[test]
+    fn a_new_file_a_file_system_cannot_put_alone_is_said_in_its_own_words() {
+        let status = Status::failed_precondition(super::super::NO_NEW_FILE);
+        let failed = file_failure(b"/lock", None, &status);
+        assert_eq!(failed, FileFailed::NoNewFile(b"/lock".to_vec()));
+        assert_eq!(failed.to_string(), super::super::NO_NEW_FILE);
+        let other = Status::failed_precondition("something else");
+        assert_eq!(
+            file_failure(b"/lock", None, &other),
+            FileFailed::Exists(b"/lock".to_vec())
+        );
+    }
 }
 
 #[cfg(test)]
