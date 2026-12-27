@@ -145,6 +145,7 @@ struct Reply {
     protocol: Carried,
     port: u16,
     ingress: Ipv4Addr,
+    public: std::net::SocketAddrV4,
 }
 
 fn settings(host: &Host) -> anyhow::Result<Settings> {
@@ -271,6 +272,7 @@ fn routes(host: &Host) -> anyhow::Result<Routes> {
                     protocol: transport(reply.protocol)?,
                     port: reply.port,
                     ingress: reply.ingress,
+                    public: reply.public,
                 })
             })
             .collect::<anyhow::Result<_>>()?,

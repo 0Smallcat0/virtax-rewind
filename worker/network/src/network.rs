@@ -23,7 +23,7 @@ use crate::netlink::{AddressChanges, Change, Kind, Netlink};
 use crate::system;
 use crate::{
     CardName, ConnectedRoute, Connections, Edge, Endpoint, Error, HostKind, NetRoute, OutsideFlow,
-    Place, Position, PublicFlow, Routes, Scope, Settings, TapName, Vni,
+    Place, Position, PublicFlow, ReplyRoute, Routes, Scope, Settings, TapName, Vni,
 };
 use crate::{boundary, naming, outside};
 
@@ -238,6 +238,9 @@ pub struct Network {
     written: Vec<(&'static str, usize)>,
     /// The programs' drops by reason, as last asked.
     dropped: Vec<u64>,
+    /// The public ports and what each pointed at, as the last apply left
+    /// them; none before the first.
+    pointed: Option<HashSet<Pointed>>,
     /// The nodes' and this host's own addresses, as the programs see them.
     nodes: Arc<Mutex<Nodes>>,
     /// The addresses the outside card's translation was last written for:
@@ -438,6 +441,7 @@ impl Network {
             connected_writes: 0,
             written: Vec::new(),
             dropped: Vec::new(),
+            pointed: None,
             nodes,
             translated: None,
             unanswered: false,
@@ -904,6 +908,54 @@ impl Network {
                 "answers kept under public addresses no longer in this worker's ranges whose answers leave from it go back through the ingress node"
             );
         }
+        Ok(())
+    }
+
+    /// Forgets every flow's answers kept under a public port that no longer
+    /// points at the flow's machine and port, as the ingress node's own
+    /// look at its ports does: a port taken away, or given to another
+    /// machine, here or elsewhere, leaves nothing of the first machine's
+    /// under it. The answers are walked at the first apply once the sweep
+    /// may run, for what the map kept from before, when the worker's view
+    /// names every port; and then only when a port stopped pointing where
+    /// it did.
+    fn forget_answers_unpointed(&mut self, replies: &[ReplyRoute]) -> Result<(), Error> {
+        if self.pointed.is_none() && !self.may_sweep {
+            return Ok(());
+        }
+        let now: HashSet<Pointed> = replies.iter().map(Pointed::of).collect();
+        let walk = self
+            .pointed
+            .as_ref()
+            .is_none_or(|before| before.difference(&now).next().is_some());
+        if walk {
+            let failed = |source| Error::Map {
+                name: names::ANSWERS,
+                source,
+            };
+            let mut answers = table::<maps::FlowKey, maps::Back>(&mut self.ebpf, names::ANSWERS)?;
+            let unpointed: Vec<maps::FlowKey> = answers
+                .iter()
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(failed)?
+                .into_iter()
+                .filter(|(key, public)| !now.contains(&Pointed::answered(key, public)))
+                .map(|(key, _)| key)
+                .collect();
+            for key in &unpointed {
+                match answers.remove(key) {
+                    Ok(()) | Err(MapError::KeyNotFound) => {}
+                    Err(source) => return Err(failed(source)),
+                }
+            }
+            if !unpointed.is_empty() {
+                info!(
+                    gone = unpointed.len(),
+                    "answers kept under public ports that no longer point at their machine are forgotten: nothing of those flows leaves under those ports"
+                );
+            }
+        }
+        self.pointed = Some(now);
         Ok(())
     }
 
@@ -1648,6 +1700,7 @@ impl Network {
             self.bring_ranges(&routes.connected)?;
             self.connected_applied = Some(applied);
         }
+        self.forget_answers_unpointed(&routes.replies)?;
         self.written = vec![
             (names::NETS, nets.len()),
             (names::EGRESS, egresses.len()),
@@ -2195,10 +2248,37 @@ fn pinned_meanwhile(error: &MapError) -> bool {
     )
 }
 
+/// A public port and the machine's address and port it points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Pointed {
+    machine: SocketAddrV4,
+    protocol: u8,
+    public: SocketAddrV4,
+}
+
+impl Pointed {
+    fn of(reply: &ReplyRoute) -> Self {
+        Self {
+            machine: SocketAddrV4::new(reply.address, reply.port),
+            protocol: entries::protocol(reply.protocol),
+            public: reply.public,
+        }
+    }
+
+    fn answered(key: &maps::FlowKey, public: &maps::Back) -> Self {
+        Self {
+            machine: SocketAddrV4::new(key.machine.into(), u16::from_be_bytes(key.machine_port)),
+            protocol: key.protocol,
+            public: SocketAddrV4::new(public.address.into(), u16::from_be_bytes(public.port)),
+        }
+    }
+}
+
 /// How long a network waits for another to let go of its pin directory, as
 /// the program it replaces ends: an upgrade or a restart of the same node.
 #[cfg(not(test))]
 const PINS_WAIT: Duration = Duration::from_secs(10);
+
 #[cfg(test)]
 const PINS_WAIT: Duration = Duration::from_millis(500);
 
