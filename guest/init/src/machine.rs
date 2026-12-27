@@ -125,7 +125,7 @@ fn now(devices: &Devices, mount: &Mount, mark: &disks::Mark) -> io::Result<Now> 
     if !disks::there(mark.id)? {
         return Ok(Now::Gone);
     }
-    let reached = disks::top(Path::new(&mount.at)) == Some(mark.id);
+    let reached = disks::top(Path::new(&mount.at))? == Some(mark.id);
     let left = devices.number(&mount.block) != Some(mark.disk);
     Ok(match (left, reached) {
         (true, true) => Now::Left,
@@ -136,9 +136,10 @@ fn now(devices: &Devices, mount: &Mount, mark: &disks::Mark) -> io::Result<Now> 
 }
 
 impl Changed {
-    /// Lets go of a disk whose mount is the one its path reaches.
-    fn unmount(&mut self, mount: Mount) -> Result<(), Unmade> {
-        match disks::unmount(Path::new(&mount.at)) {
+    /// Lets go of a disk whose mount is the one its path reaches: with its
+    /// mark, only that mount.
+    fn unmount(&mut self, mount: Mount, mark: Option<&disks::Mark>) -> Result<(), Unmade> {
+        match disks::unmount(Path::new(&mount.at), mark.map(|mark| mark.id)) {
             Ok(how) => {
                 tracing::info!(block = %mount.block, at = %mount.at, ?how, "a disk is let go");
                 self.unmounted.push(mount);
@@ -206,13 +207,13 @@ impl Changed {
             // from an older library) is let go by its path, as it was.
             let Some(mark) = marks.get(&mount.at) else {
                 if !keep {
-                    self.unmount(mount)?;
+                    self.unmount(mount, None)?;
                 }
                 continue;
             };
             match now(&devices, &mount, mark)? {
                 Now::There if keep => {}
-                Now::There => self.unmount(mount)?,
+                Now::There => self.unmount(mount, Some(mark))?,
                 Now::Under if keep => {}
                 Now::Under => {
                     return Err(Unmade::Busy {
@@ -232,7 +233,7 @@ impl Changed {
                     // as init mounted it) leaves its file system shut down
                     // at its path: it is detached, with nothing synced, and
                     // mounted again when the disk is back.
-                    disks::detach(at)?;
+                    disks::detach(at, Some(mark.id))?;
                     let back = devices.number(&mount.block).is_some();
                     tracing::warn!(block = %mount.block, at = %mount.at, back, "a disk left the machine while mounted: it is let go");
                     self.unmounted.push(mount.clone());
@@ -1761,20 +1762,23 @@ impl Machine {
             );
             self.log.write(Stream::Errors, said.as_bytes());
         }
-        let mounted: Vec<Mount> = {
+        let (mounted, marks) = {
             let mut state = self.state();
             state.stopping = true;
-            state.mounted.clone()
+            (state.mounted.clone(), state.marks.clone())
         };
         let dropped = self.state().dropped;
         let released = tokio::task::spawn_blocking(move || {
             nix::unistd::sync();
             for mount in mounted.iter().rev() {
-                if let Err(error) = disks::let_go(Path::new(&mount.at)) {
-                    tracing::warn!(at = %mount.at, %error, "cannot let go of a disk");
+                let mark = marks.get(&mount.at).map(|mark| mark.id);
+                if let Err(error) = disks::let_go(Path::new(&mount.at), mark) {
+                    // What was written before the stop is written out by the
+                    // sync above; the disk is not made read-only.
+                    tracing::warn!(at = %mount.at, %error, "a disk cannot be let go by its way: it stays writable until the machine ends");
                 }
             }
-            if dropped && let Err(error) = disks::let_go(Path::new("/")) {
+            if dropped && let Err(error) = disks::let_go(Path::new("/"), None) {
                 tracing::warn!(%error, "cannot let go of the boot disk");
             }
         })
