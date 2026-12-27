@@ -437,7 +437,8 @@ fn file_status(failed: FileFailed) -> Status {
         | FileFailed::NotRegular(_)
         | FileFailed::Busy(_)
         | FileFailed::CrossDevice(_)
-        | FileFailed::ReadOnly(_) => Status::failed_precondition(reason),
+        | FileFailed::ReadOnly(_)
+        | FileFailed::NoNewFile(_) => Status::failed_precondition(reason),
         FileFailed::Loop(_)
         | FileFailed::TooLong(_)
         | FileFailed::BadPath
