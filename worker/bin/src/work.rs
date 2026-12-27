@@ -1657,6 +1657,9 @@ struct Back {
     failed: bool,
     /// The machine's vmm ended as the machine started, with the reason it gave.
     ended: Option<Option<String>>,
+    /// A coming machine whose forget did not finish, its vmm not ended: it
+    /// is asked again, from the worker it was to come from.
+    forget_again: Option<NodeName>,
 }
 
 enum Job {
@@ -1707,6 +1710,9 @@ struct Hand<C, P> {
     /// The machine's vmm ended as the machine started, before it ran, with
     /// the reason it gave.
     ended: Option<Option<String>>,
+    /// A forget of the machine coming here that did not finish: it is
+    /// asked again.
+    forget_again: Option<NodeName>,
 }
 
 fn raft_position(triggered: Option<&crate::triggers::Triggered>, at: u64) -> i64 {
@@ -4252,6 +4258,21 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 Ok(back) => {
                     slot.running = back.running;
                     slot.quiet = back.quiet;
+                    if let Some(from) = back.forget_again {
+                        let (answer, _) = tokio::sync::oneshot::channel();
+                        self.asks
+                            .entry(id.clone())
+                            .or_default()
+                            .push_back(crate::peers::Asking {
+                                asked: crate::peers::Asked::Forget {
+                                    machine: id.clone(),
+                                    from,
+                                    attempt: None,
+                                },
+                                answer,
+                                since: Instant::now(),
+                            });
+                    }
                     self.captured.extend(back.captured);
                     if let Some(why_ended) = back.ended {
                         let ended =
@@ -4526,6 +4547,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
             why_ended: None,
             faulted: false,
             ended: None,
+            forget_again: None,
         };
         let (id, state) = (id.clone(), Arc::clone(state));
         slot.busy = Some(tokio::spawn(async move {
@@ -7472,7 +7494,9 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     /// Ends the vmm kept for a coming machine, which then is taken by
     /// another: one built ahead, or being built, maps the regions made for
     /// its pages.
-    async fn end_kept(&self, id: &MachineId) {
+    /// A vmm that does not end stays the coming machine's, and the end
+    /// fails: nothing it may still map is let go, and it is tried again.
+    async fn end_kept(&self, id: &MachineId) -> anyhow::Result<()> {
         let kept = lock(&self.expecting)
             .get_mut(id)
             .and_then(|expected| expected.vmm.take());
@@ -7483,17 +7507,23 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             }
             .await
         {
-            tracing::warn!(%id, socket = %socket.display(), "the vmm kept for a coming machine does not end: {error:#}");
+            tracing::warn!(%id, socket = %socket.display(), "the vmm kept for a coming machine does not end; it is kept, and nothing it may map is let go: {error:#}");
+            if let Some(expected) = lock(&self.expecting).get_mut(id) {
+                expected.vmm.get_or_insert(socket);
+            }
+            return Err(error.context("the vmm kept for the coming machine does not end"));
         }
+        Ok(())
     }
 
     /// Ends the vmm kept for a coming machine unless it was left as it was,
     /// so that the regions made for its pages can be let go.
-    async fn unprepare(&self, id: &MachineId, received: &Receiving) {
+    async fn unprepare(&self, id: &MachineId, received: &Receiving) -> anyhow::Result<()> {
         let untouched = matches!(decide(&received.prepared), Prepared::Not(_));
         if !untouched {
-            self.end_kept(id).await;
+            self.end_kept(id).await?;
         }
+        Ok(())
     }
 
     /// Whether any of `layers` is still lacking here; each lacking one is
@@ -7570,21 +7600,27 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     }
 
     /// Lets go of what was made here for a coming machine's pages.
-    async fn stop_receiving(self: &Arc<Self>, id: &MachineId) {
+    /// A vmm kept for it that does not end keeps all of it as it is: the
+    /// regions it may map are not let go, and the stop fails.
+    async fn stop_receiving(self: &Arc<Self>, id: &MachineId) -> anyhow::Result<()> {
         let machine = self.receive_lock(id);
         let _receiving = machine.lock().await;
         let Some(received) = self.receiving.lock().await.remove(id) else {
-            return;
+            return Ok(());
         };
+        if let Err(error) = self.unprepare(id, &received).await {
+            self.receiving.lock().await.insert(id.clone(), received);
+            return Err(error);
+        }
         {
             let mut bringing = lock(&self.bringing);
             for layer in received.regions.iter().flat_map(|region| &region.under) {
                 bringing.remove(layer);
             }
         }
-        self.unprepare(id, &received).await;
         self.parts.memory.unmap(&memory_name(id));
         self.let_go_of(id, &received.regions).await;
+        Ok(())
     }
 
     /// Removes regions made here for machine `id`'s pages, and gives up the
@@ -7906,16 +7942,25 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     /// the frozen layer of the worker it moved from whose pages round 0 sent.
     /// That layer is then not brought from the pool. Without one named, the
     /// regions made for its pages are let go, and `regions` stay as they are.
-    async fn carry_rounds(&self, id: &MachineId, regions: &[Region]) -> Vec<Region> {
+    async fn carry_rounds(
+        &self,
+        id: &MachineId,
+        regions: &[Region],
+    ) -> anyhow::Result<Vec<Region>> {
         let machine = self.receive_lock(id);
         let receiving = machine.lock().await;
         let received = self.receiving.lock().await.remove(id);
         drop(receiving);
         let Some(received) = received else {
-            return regions.to_vec();
+            return Ok(regions.to_vec());
         };
         let started = Instant::now();
-        self.unprepare(id, &received).await;
+        // A vmm kept for it that does not end may still map these regions:
+        // they stay as they are, and the start fails, to be tried again.
+        if let Err(error) = self.unprepare(id, &received).await {
+            self.receiving.lock().await.insert(id.clone(), received);
+            return Err(error);
+        }
         self.parts.memory.unmap(&memory_name(id));
         let mut sent: BTreeMap<u64, MemoryLayerName> = BTreeMap::new();
         for HeldRegion {
@@ -7961,7 +8006,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             })
             .collect();
         tracing::info!(%id, layers = sent.len(), took_us = started.elapsed().as_micros(), "the pages sent straight stand in place of the layers they were sent from");
-        regions
+        Ok(regions)
     }
 
     /// Has the storage server bring the state of `point`, which a machine
@@ -8186,6 +8231,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             quiet: None,
             failed,
             ended: self.ended.take(),
+            forget_again: self.forget_again.take(),
         }
     }
 
@@ -8714,9 +8760,24 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             .await
         {
-            tracing::warn!(socket = %socket.display(), "the vmm held for a machine that is not coming does not end: {error:#}");
+            // It may still map what was made for the machine: it stays
+            // expected, nothing of it is let go, and the forget is asked
+            // again at a later pass.
+            tracing::warn!(%id, socket = %socket.display(), "the vmm held for a machine that is not coming does not end; it is kept, nothing it may map is let go, and it is forgotten again later: {error:#}");
+            if let Some(expected) = removed {
+                lock(&self.expecting).insert(id.clone(), expected);
+            }
+            self.forget_again = Some(from.clone());
+            return;
         }
-        self.shared.stop_receiving(id).await;
+        if let Err(error) = self.shared.stop_receiving(id).await {
+            tracing::warn!(%id, "what was made for the machine's pages is kept: {error:#}");
+            if let Some(expected) = removed {
+                lock(&self.expecting).insert(id.clone(), expected);
+            }
+            self.forget_again = Some(from.clone());
+            return;
+        }
         self.forget_attempts();
         let Some(expected) = removed else {
             return;
@@ -10271,7 +10332,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             if adopted.is_some() {
                 durable::Window::ends(window);
-                self.shared.end_kept(id).await;
+                if let Err(not) = self.shared.end_kept(id).await {
+                    return Err(error.context(format!(
+                        "and what was made of it here is not given up yet: {not:#}"
+                    )));
+                }
                 if let Err(not) = self.give_up_machine(id, Leaving::Stays, VmmLog::Kept).await {
                     tracing::warn!(%id, "what this worker made of a machine whose disks it could not open is not given up yet: {not:#}");
                     return Err(error.context(format!(
@@ -10328,7 +10393,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             (Some(Prepared::Failed(why)), _) => {
                 tracing::info!(%id, "the machine is taken and started by another vmm: {why}");
-                self.shared.end_kept(id).await;
+                // The vmm built ahead may still map its regions: no other
+                // takes the machine until it is gone.
+                self.shared.end_kept(id).await?;
                 None
             }
             _ => None,
@@ -10421,9 +10488,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         window: &mut Option<durable::Window>,
     ) -> anyhow::Result<HeldMachine> {
         let regions: Vec<Region> = match from {
-            Some(taken) => self.carry_rounds(id, &taken.memory).await,
+            Some(taken) => self.carry_rounds(id, &taken.memory).await?,
             None => {
-                self.shared.stop_receiving(id).await;
+                self.shared.stop_receiving(id).await?;
                 vec![Region {
                     at: 0,
                     size: wanted.most().memory,

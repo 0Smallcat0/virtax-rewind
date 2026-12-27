@@ -897,7 +897,11 @@ async fn a_first_build_ahead_answered_after_the_decision_leaves_nothing_built_ah
         "decided in {took:?}"
     );
     assert!(matches!(prepared, Prepared::Failed(_)), "{prepared:?}");
-    arriving.shared.end_kept(&MachineId::from("m")).await;
+    arriving
+        .shared
+        .end_kept(&MachineId::from("m"))
+        .await
+        .expect("the vmm being built is ended");
     arriving.processes.starts.gate.released.cancel();
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
@@ -948,5 +952,51 @@ async fn a_build_ahead_that_takes_seconds_and_ends_before_the_switch_is_used() {
     assert_eq!(prepared, Prepared::Ready);
     assert!(took < Duration::from_millis(500), "decided in {took:?}");
     assert!(arriving.built_ahead());
+    arriving.end().await;
+}
+
+/// A vmm built ahead for a coming machine that does not end stays its
+/// machine's: its socket is kept, what was made for the machine's pages is
+/// not let go, and the stop fails, to be tried again. Once it ends, all of
+/// it goes.
+#[tokio::test]
+async fn a_vmm_built_ahead_that_does_not_end_keeps_what_was_made_for_its_machine() {
+    let gained = gained(Gain::Library);
+    let mut arriving = arriving(&gained.name, Source::Shows(gained.file.clone())).await;
+    let (prepared, _) = arriving.prepared().await;
+    assert_eq!(prepared, Prepared::Ready);
+    assert!(arriving.built_ahead());
+    let id = MachineId::from("m");
+    let kept = || {
+        crate::work::lock(&arriving.shared.expecting)
+            .get(&id)
+            .and_then(|expected| expected.vmm.clone())
+    };
+    let socket = kept().expect("a vmm is kept for the coming machine");
+    arriving.processes.ends_fail.store(true, Ordering::SeqCst);
+    arriving
+        .shared
+        .stop_receiving(&id)
+        .await
+        .expect_err("its vmm does not end: the stop fails");
+    assert_eq!(
+        kept(),
+        Some(socket.clone()),
+        "the vmm is still the coming machine's"
+    );
+    assert!(
+        arriving.shared.receiving.lock().await.contains_key(&id),
+        "what was made for its pages is kept"
+    );
+    assert!(arriving.built_ahead(), "the vmm is there");
+    arriving.processes.ends_fail.store(false, Ordering::SeqCst);
+    arriving
+        .shared
+        .stop_receiving(&id)
+        .await
+        .expect("tried again, it ends");
+    assert_eq!(kept(), None);
+    assert!(!arriving.shared.receiving.lock().await.contains_key(&id));
+    assert!(!arriving.built_ahead(), "no vmm is left built ahead");
     arriving.end().await;
 }

@@ -192,6 +192,7 @@ impl Alone {
             why_ended: None,
             faulted: false,
             ended: None,
+            forget_again: None,
         }
     }
 
