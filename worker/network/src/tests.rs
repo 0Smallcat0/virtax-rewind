@@ -2944,6 +2944,66 @@ fn whatever_any_table_delivers_here_a_machine_reaches_not() {
     });
 }
 
+/// `ip` commands for local ranges `from..to` of table main, one /24 each.
+fn local_ranges(verb: &str, from: u32, to: u32) -> String {
+    (from..to)
+        .map(|at| {
+            format!(
+                "route {verb} local 100.{}.{}.0/24 dev lo table main\n",
+                64 + at / 256,
+                at % 256
+            )
+        })
+        .collect()
+}
+
+fn ip_batch(commands: &str) {
+    let mut ip = std::process::Command::new("ip")
+        .args(["-batch", "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("ip runs");
+    std::io::Write::write_all(ip.stdin.as_mut().expect("its input"), commands.as_bytes())
+        .expect("written");
+    assert!(ip.wait().expect("ip ends").success(), "ip -batch");
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn more_ranges_than_the_programs_keep_are_refused_and_the_last_ones_kept() {
+    let most = virtax_network_maps::most::WIDE;
+    isolated("too-many", |settings| {
+        ip_batch(&local_ranges("add", 0, most + 1));
+        match Network::open(settings.clone()) {
+            Err(crate::Error::TooManyRanges { held, most: told }) => {
+                assert_eq!((held, told), (most as usize + 1, most));
+            }
+            Err(error) => panic!("refused for something else: {error}"),
+            Ok(_) => panic!("a network opened that keeps a range from the machines not"),
+        }
+        ip_batch(&local_ranges("del", most, most + 1));
+        let mut network = Network::open(settings).expect("the network opens at the cap");
+        assert_eq!(wide_held(&mut network), most);
+        ip_batch(&local_ranges("add", most, most + 1));
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            wide_held(&mut network),
+            most,
+            "a new set that does not fit leaves the last one kept"
+        );
+        ip_batch(&local_ranges("del", 0, 2));
+        let started = std::time::Instant::now();
+        while wide_held(&mut network) != most - 1 && started.elapsed() < COMES_WITHIN {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            wide_held(&mut network),
+            most - 1,
+            "one that fits again is taken"
+        );
+    });
+}
+
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn a_restart_never_lets_go_of_the_hosts_addresses_while_the_old_programs_run() {
