@@ -177,6 +177,53 @@ pub struct Vm {
     /// Whether the machine's processors are held paused: the connections to
     /// init count no silence of its while they are ([`crate::call`]).
     paused: tokio::sync::watch::Sender<bool>,
+    /// Whether the processors run, for the nets plugged in again, which
+    /// wait on it.
+    running: Arc<Running>,
+    /// The threads that plug nets in again: ended and awaited when the
+    /// machine goes.
+    replugs: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Vm {
+    fn drop(&mut self) {
+        self.running.end();
+        self.hotplug.stop();
+        for replug in self.replugs.drain(..) {
+            let _ = replug.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod running_tests {
+    use std::time::Duration;
+
+    use super::Running;
+
+    /// A net plugged in again waits while the machine is paused, goes on
+    /// once it runs, and gives up once it ends.
+    #[test]
+    fn what_waits_for_the_machine_to_run_waits_while_it_is_paused() {
+        let running = std::sync::Arc::new(Running::new(false));
+        let waiting = {
+            let running = running.clone();
+            std::thread::spawn(move || running.runs_after(Duration::ZERO))
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiting.is_finished(), "a paused machine is waited for");
+        running.set(true);
+        assert!(waiting.join().expect("the wait"));
+        let waiting = {
+            let running = running.clone();
+            std::thread::spawn(move || running.runs_after(Duration::from_secs(3600)))
+        };
+        running.end();
+        assert!(
+            !waiting.join().expect("the wait"),
+            "an ending machine is not waited for"
+        );
+    }
 }
 
 /// What each step of taking a machine's state took, in microseconds, in
@@ -379,7 +426,22 @@ impl Maker {
         u16::from(self.cpus)
     }
 
-    fn place(&self, slot: usize, label: Label, mut device: Box<dyn Backend>) -> anyhow::Result<()> {
+    fn place(&self, slot: usize, label: Label, device: Box<dyn Backend>) -> anyhow::Result<()> {
+        let transport = self.function(slot, label, device)?;
+        anyhow::ensure!(
+            lock(&self.root).place(slot, transport),
+            "the PCI slot {slot} is taken"
+        );
+        Ok(())
+    }
+
+    /// The function `device` is in slot `slot`, ready to go in there.
+    fn function(
+        &self,
+        slot: usize,
+        label: Label,
+        mut device: Box<dyn Backend>,
+    ) -> anyhow::Result<Box<dyn pci::Function>> {
         let on = |act: fn(&mut pci::Root, usize)| {
             let root = Arc::downgrade(&self.root);
             let label = label.clone();
@@ -412,11 +474,7 @@ impl Maker {
             bar,
             u32::try_from(slot)? << 3,
         )?;
-        anyhow::ensure!(
-            lock(&self.root).place(slot, Box::new(transport)),
-            "the PCI slot {slot} is taken"
-        );
-        Ok(())
+        Ok(Box::new(transport))
     }
 
     fn add(&self, label: Label, device: Box<dyn Backend>) -> anyhow::Result<usize> {
@@ -514,24 +572,136 @@ impl Maker {
     }
 }
 
+/// How long a machine whose guest kept its old net is left before it is
+/// asked again to let it go.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the machine's processors run, and whether it is ending: what a
+/// net plugged in again waits on, since a guest held paused can let go of
+/// nothing.
+#[derive(Default)]
+pub(crate) struct Running {
+    state: Mutex<(bool, bool)>,
+    changed: std::sync::Condvar,
+}
+
+impl Running {
+    fn new(running: bool) -> Self {
+        Self {
+            state: Mutex::new((running, false)),
+            changed: std::sync::Condvar::new(),
+        }
+    }
+
+    fn set(&self, running: bool) {
+        lock(&self.state).0 = running;
+        self.changed.notify_all();
+    }
+
+    fn end(&self) {
+        lock(&self.state).1 = true;
+        self.changed.notify_all();
+    }
+
+    /// Whether the processors run now.
+    fn runs(&self) -> bool {
+        let (running, ending) = *lock(&self.state);
+        running && !ending
+    }
+
+    /// Waits until the machine runs, for at least `least`; false once it is
+    /// ending.
+    fn runs_after(&self, least: std::time::Duration) -> bool {
+        let until = std::time::Instant::now() + least;
+        let mut state = lock(&self.state);
+        loop {
+            let (running, ending) = *state;
+            if ending {
+                return false;
+            }
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if running && left.is_zero() {
+                return true;
+            }
+            let wait = if running {
+                left
+            } else {
+                std::time::Duration::from_secs(3600)
+            };
+            state = self
+                .changed
+                .wait_timeout(state, wait)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// Plugs the net the machine was saved with in again under its new address,
+/// once the machine runs: the new device goes in the moment the guest lets
+/// the old one go, or the vmm takes it away, under the one lock, so that no
+/// state is taken with neither. A guest that keeps the old one keeps it, and
+/// it alone, and is asked again every [`ASK_AGAIN`] while it runs.
 fn replace_stale(
     maker: &Maker,
     hotplug: &Hotplug,
+    running: &Running,
     slot: usize,
     net: &Net,
     tap: &Tap,
 ) -> anyhow::Result<()> {
-    let ejected = hotplug.eject(slot, EJECT_PATIENCE)?;
-    tracing::info!(net = %net.name, ?ejected, "the net the machine was saved with is gone");
+    if !running.runs_after(std::time::Duration::ZERO) {
+        return Ok(());
+    }
     let (label, device) = maker.net(net, tap)?;
     let new = {
-        let root = lock(&maker.root);
-        root.free_but(slot).with_context(|| root.no_free_slot())?
+        let mut root = lock(&maker.root);
+        root.hold_free_but(slot)
+            .with_context(|| root.no_free_slot())?
     };
-    maker.place(new, label, device)?;
-    hotplug.plugged(new)?;
-    tracing::info!(net = %net.name, address = %net.address, slot = new, "the net is plugged in again under its new address");
-    Ok(())
+    match maker.function(new, label, device) {
+        Ok(function) => hotplug.replace_when_let_go(slot, new, function),
+        Err(error) => {
+            lock(&maker.root).let_go_of_held(new);
+            return Err(error);
+        }
+    }
+    let replaced = keep_asking(hotplug, running, slot, net, new);
+    hotplug.give_up_replacing(slot);
+    replaced
+}
+
+/// Asks the machine to let its old net go until the new one is in, while
+/// it runs; a machine paused meanwhile keeps its old net, taken away from
+/// it by none, and is asked again once it runs.
+fn keep_asking(
+    hotplug: &Hotplug,
+    running: &Running,
+    slot: usize,
+    net: &Net,
+    new: usize,
+) -> anyhow::Result<()> {
+    let mut told = false;
+    loop {
+        let ejected =
+            hotplug.eject_unless(slot, hotplug::patience(EJECT_PATIENCE), || !running.runs())?;
+        if !hotplug.replacing(slot) {
+            tracing::info!(net = %net.name, ?ejected, address = %net.address, slot = new, "the net the machine was saved with is gone, and the net is plugged in again under its new address");
+            return Ok(());
+        }
+        if !told {
+            tracing::warn!(net = %net.name, ?ejected, "the machine's guest keeps the net it was saved with: the machine has that one alone, under its old address, until the guest lets it go, and the new one goes in then; it is asked again while it runs");
+            told = true;
+        }
+        if !running.runs_after(ask_again()) {
+            return Ok(());
+        }
+    }
+}
+
+/// [`ASK_AGAIN`], unless a test of the vmm's own set an unplug's wait.
+fn ask_again() -> std::time::Duration {
+    hotplug::patience(ASK_AGAIN)
 }
 
 fn present(state: &saved::State) -> Vec<usize> {
@@ -1212,6 +1382,8 @@ impl Built {
     /// tells it, and hands the running machine over.
     fn finish(self, wanted: Wanted, how: How) -> anyhow::Result<Vm> {
         let paused = tokio::sync::watch::Sender::new(wanted == Wanted::Pause);
+        let running = Arc::new(Running::new(wanted != Wanted::Pause));
+        let mut replugs = Vec::new();
         let Built {
             shape,
             machine,
@@ -1315,15 +1487,24 @@ impl Built {
                 let Some(tap) = fittings.taps.get(&net.name) else {
                     continue;
                 };
-                let (maker, hotplug, net, tap) =
-                    (maker.clone(), hotplug.clone(), net.clone(), tap.clone());
-                std::thread::Builder::new()
-                    .name("virtax-replug".into())
-                    .spawn(move || {
-                        if let Err(error) = replace_stale(&maker, &hotplug, slot, &net, &tap) {
-                            tracing::error!(net = %net.name, error = format!("{error:#}"), "cannot plug the net in again");
-                        }
-                    })?;
+                let (maker, hotplug, running, net, tap) = (
+                    maker.clone(),
+                    hotplug.clone(),
+                    running.clone(),
+                    net.clone(),
+                    tap.clone(),
+                );
+                replugs.push(
+                    std::thread::Builder::new()
+                        .name("virtax-replug".into())
+                        .spawn(move || {
+                            if let Err(error) =
+                                replace_stale(&maker, &hotplug, &running, slot, &net, &tap)
+                            {
+                                tracing::error!(net = %net.name, error = format!("{error:#}"), "cannot plug the net in again");
+                            }
+                        })?,
+                );
             }
         }
         steps.mark("told");
@@ -1332,6 +1513,8 @@ impl Built {
             paused_us: std::sync::atomic::AtomicU64::new(0),
             still: Mutex::new(still),
             paused,
+            running,
+            replugs,
             processors,
             root,
             serial,
@@ -1630,6 +1813,7 @@ impl Vm {
         // Said before the processors stop, so that an ask of init already on
         // its way is not taken for silence.
         self.paused.send_replace(true);
+        self.running.set(false);
         let started = std::time::Instant::now();
         self.maker.joins.hold();
         let paused = self.processors.pause();
@@ -1686,6 +1870,7 @@ impl Vm {
         }
         self.paused.send_replace(false);
         self.processors.resume();
+        self.running.set(true);
         Ok(())
     }
 
