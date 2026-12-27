@@ -487,3 +487,91 @@ fn a_page_is_unmapped_everywhere_before_it_is_copied_up() {
     removed(&control, vec![(frozen, mapping)]);
     forgotten(&control, [&layer]);
 }
+
+/// Whether a write of the page at `word` unmaps the page anywhere first: the test hook holds the next zap of a range
+/// holding the address, and the write waits for it while it is held.
+fn write_unmaps(word: *mut u64, value: u64) -> bool {
+    use crate::away::{hold_zap_flush, hook};
+    std::fs::write(hook("hold_zap_at"), format!("{}\n", word as usize))
+        .expect("the module watches this process's zaps");
+    std::fs::write(hook("hold_zap_flush"), "1\n").expect("the module holds the next zap");
+    let at = word as usize;
+    let writing = std::thread::spawn(move || {
+        // SAFETY: a word of a live, writable mapping, which outlives the thread.
+        unsafe { (at as *mut u64).write_volatile(value) };
+    });
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut unmapped = false;
+    while Instant::now() < until && !writing.is_finished() {
+        if hold_zap_flush() == 2 {
+            unmapped = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::fs::write(hook("hold_zap_flush"), "0\n").expect("the module lets the zap go");
+    writing.join().expect("the write is done");
+    std::fs::write(hook("hold_zap_at"), "0\n").expect("the module lets this process go");
+    unmapped
+}
+
+/// A region started from a point whose pages another region maps too (the machine the point was taken of, or another
+/// started from it): its write to a page it never mapped copies it up and unmaps nothing, as the page is mapped in no
+/// mapping of this region; its write to a page it read first unmaps that page first, as the copy-up's order asks.
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn a_copy_up_unmaps_the_page_below_only_where_its_own_region_maps_it() {
+    crate::away::test_hooks();
+    let run = std::process::id();
+    let control = crate::common::open().unwrap();
+    let (source, source_mapping) = mapped(&control, 16, &[], &format!("zap-source-{run}"));
+    for index in 0..16 {
+        source_mapping.write(index, 0x11);
+    }
+    let source = freeze(&control, &source);
+    let point = frozen_layer(&source);
+    for index in 0..16 {
+        assert_eq!(
+            source_mapping.page(index)[100],
+            0x11,
+            "the source maps the point's pages"
+        );
+    }
+    let (started, mapping) = mapped(
+        &control,
+        16,
+        std::slice::from_ref(&point),
+        &format!("zap-started-{run}"),
+    );
+    let word = |index: u64| {
+        mapping
+            .address()
+            .0
+            .wrapping_add((index * PAGE) as usize)
+            .cast::<u64>()
+    };
+    assert!(
+        !write_unmaps(word(3), 0x22),
+        "a write to a page this region never mapped unmaps nothing, though the source maps it"
+    );
+    assert_eq!(mapping.page(3)[0], 0x22);
+    assert_eq!(mapping.page(4)[100], 0x11, "a read maps the point's page");
+    assert!(
+        write_unmaps(word(4), 0x33),
+        "a write to a page this region read first unmaps it before it is copied up"
+    );
+    assert_eq!(mapping.page(4)[0], 0x33);
+    assert_eq!(
+        pages(&control.holds(&started.chain.own).unwrap().unwrap()),
+        vec![(3, 2)],
+        "both writes copied their page up"
+    );
+    assert_eq!(
+        source_mapping.page(3)[100],
+        0x11,
+        "the source still reads the point's page"
+    );
+    println!("virtax-try: a copy-up unmapped the page below only where its own region mapped it");
+    removed(&control, vec![(started, mapping), (source, source_mapping)]);
+    forgotten(&control, [&point]);
+}

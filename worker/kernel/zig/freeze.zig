@@ -18,6 +18,7 @@ pub fn region(frozen: *Region, name: abi.Name) Error!void {
     chain.layers[chain.depth] = own;
     chain.depth += 1;
     old.top().is = .shared;
+    frozen.markAllMappedBelow();
     @atomicStore(*Chain, &frozen.chain, chain, .release);
     waitForFaults(frozen);
     retire(old);

@@ -3125,7 +3125,7 @@ fn pinned_to(cpu: usize) {
     }
 }
 
-fn hold_zap_flush() -> u32 {
+pub(crate) fn hold_zap_flush() -> u32 {
     std::fs::read_to_string(hook("hold_zap_flush"))
         .expect("the module says how its zap is held")
         .trim()
