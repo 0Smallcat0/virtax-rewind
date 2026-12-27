@@ -594,7 +594,13 @@ impl wire_files::files_server::Files for FakeFiles {
             }
         });
         self.0
-            .write(first.path, first.mode, first.size, bytes)
+            .write(
+                first.path,
+                first.mode,
+                first.size,
+                first.new.unwrap_or(false),
+                bytes,
+            )
             .await
             .map(|written| Response::new(entry(written)))
             .map_err(file_status)

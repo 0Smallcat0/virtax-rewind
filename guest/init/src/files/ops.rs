@@ -485,6 +485,7 @@ pub(crate) fn write(
     given: &Given,
     mode: Option<u32>,
     size: Option<u64>,
+    new: bool,
     mut arrivals: mpsc::Receiver<Arrived>,
 ) -> Result<Entry, Status> {
     let path = given.bytes();
@@ -499,6 +500,9 @@ pub(crate) fn write(
         Err(Errno::ENOENT) => None,
         Err(errno) => return Err(Failure::At(Kind::of(errno), path.to_vec()).into()),
     };
+    if new && existing.is_some() {
+        return Err(Failure::At(Kind::Exists, path.to_vec()).into());
+    }
     let temporary = Temporary::make(&directory, path)?;
     let mut file = File::from(temporary.opened.try_clone().at(path)?);
     let mut arrived = 0u64;
@@ -537,14 +541,28 @@ pub(crate) fn write(
     let mode = mode.unwrap_or_else(|| existing.as_ref().map_or(NEW_FILE, permissions));
     fchmod(&file, Mode::from_bits_truncate(mode)).at(path)?;
     file.sync_all().at(path)?;
-    renameat2(
+    // A new file is put only where nothing is, the kernel's own test at the
+    // rename: what came there meanwhile refuses it; a file system that
+    // cannot test so refuses it too, never replacing what is there.
+    let flags = match new {
+        true => RenameFlags::RENAME_NOREPLACE,
+        false => RenameFlags::empty(),
+    };
+    match renameat2(
         &directory,
         temporary.name.as_slice(),
         &directory,
         name.as_slice(),
-        RenameFlags::empty(),
-    )
-    .at(path)?;
+        flags,
+    ) {
+        Ok(()) => {}
+        Err(Errno::EINVAL) if new => {
+            return Err(Status::failed_precondition(
+                "this file system cannot put a file only where nothing is: the new file is not written",
+            ));
+        }
+        Err(errno) => return Err(Failure::At(Kind::of(errno), path.to_vec()).into()),
+    }
     temporary.kept();
     Ok(stat(place, given)?)
 }

@@ -784,6 +784,7 @@ impl Reach {
         path: FilePath,
         mode: Option<u32>,
         size: Option<u64>,
+        new: bool,
         mut bytes: mpsc::Receiver<Bytes>,
     ) -> Result<Entry, FileFailed> {
         let (send, said) = mpsc::channel(SAID_WAITING);
@@ -793,6 +794,7 @@ impl Reach {
             size,
             bytes: None,
             user: user.map(str::to_owned),
+            new: new.then_some(true),
         };
         let _ = send.send(Bytes::from(first.encode_to_vec())).await;
         tokio::spawn(async move {

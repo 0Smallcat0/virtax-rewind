@@ -517,13 +517,14 @@ impl Files {
         path: FilePath,
         mode: Option<u32>,
         size: Option<u64>,
+        new: bool,
         bytes: mpsc::Receiver<Bytes>,
     ) -> Result<Entry, FileFailed> {
         match &self.init {
-            Init::Fake(fake, _) => fake.write(path, mode, size, bytes).await,
+            Init::Fake(fake, _) => fake.write(path, mode, size, new, bytes).await,
             Init::Reach(reach) => {
                 reach
-                    .write(self.user.as_deref(), path, mode, size, bytes)
+                    .write(self.user.as_deref(), path, mode, size, new, bytes)
                     .await
             }
         }

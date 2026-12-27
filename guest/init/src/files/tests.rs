@@ -101,12 +101,30 @@ impl Machine {
         size: Option<u64>,
         bytes: &[u8],
     ) -> Result<Entry, tonic::Status> {
+        self.write_as(path, mode, size, None, bytes).await
+    }
+
+    /// A write that asks for a new file: put only where nothing is.
+    async fn write_new(&self, path: &[u8], bytes: &[u8]) -> Result<Entry, tonic::Status> {
+        self.write_as(path, None, Some(bytes.len() as u64), Some(true), bytes)
+            .await
+    }
+
+    async fn write_as(
+        &self,
+        path: &[u8],
+        mode: Option<u32>,
+        size: Option<u64>,
+        new: Option<bool>,
+        bytes: &[u8],
+    ) -> Result<Entry, tonic::Status> {
         let mut messages = vec![WriteRequest {
             path: path.to_vec(),
             mode,
             size,
             bytes: None,
             user: self.user.clone(),
+            new,
         }];
         for chunk in bytes.chunks(1000) {
             messages.push(WriteRequest {
@@ -2395,4 +2413,31 @@ async fn a_directory_browsed_by_a_symlink_is_said_as_stat_says_it() {
     assert_eq!(stat.r#type(), EntryType::Symlink, "{stat:?}");
     assert_eq!(stat.target(), EntryType::Directory, "{stat:?}");
     assert_eq!(entry, stat, "as Stat says");
+}
+
+/// A write that asks for a new file puts it only where nothing is: a path
+/// that holds something is refused as Exists and keeps what it held, and a
+/// path that holds nothing gets the file.
+#[tokio::test]
+async fn a_new_file_is_written_only_where_nothing_is() {
+    let machine = Machine::start().await;
+    fs::write(machine.at("held"), b"first").unwrap();
+    let status = refused(
+        machine.write_new(b"/held", b"second").await,
+        Code::FailedPrecondition,
+    );
+    assert_eq!(path_of::<proto::Exists>(&status, "Exists"), b"/held");
+    assert_eq!(fs::read(machine.at("held")).unwrap(), b"first");
+    machine.write_new(b"/fresh", b"only").await.unwrap();
+    assert_eq!(fs::read(machine.at("fresh")).unwrap(), b"only");
+    let left: Vec<_> = fs::read_dir(machine.at(""))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with('.'))
+        .collect();
+    assert_eq!(
+        left,
+        Vec::<std::ffi::OsString>::new(),
+        "no temporary file is left"
+    );
 }

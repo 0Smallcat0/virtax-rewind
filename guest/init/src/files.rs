@@ -442,12 +442,13 @@ impl virtax_init_proto::files::files_server::Files for Files {
             size,
             bytes,
             user,
+            new,
         } = incoming.message().await?.ok_or(Failure::BadPath)?;
         let given = Given::parse(path)?;
         let place = self.place()?;
         let (arrivals, arrived) = mpsc::channel(8);
         let answered = as_user(place, user, move |place| {
-            ops::write(place, &given, mode, size, arrived)
+            ops::write(place, &given, mode, size, new.unwrap_or(false), arrived)
         });
         let mut next = bytes.map(|chunk| {
             Ok(Some(WriteRequest {
