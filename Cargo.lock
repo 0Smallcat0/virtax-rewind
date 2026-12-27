@@ -5827,6 +5827,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "tracing-subscriber",
+ "url",
  "virtax-bucket",
  "virtax-pool",
  "virtax-program",
