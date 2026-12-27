@@ -1142,6 +1142,12 @@ struct Shared<C, P> {
     /// switch is agreed is never started from its disks for want of what was
     /// sent, which a restart loses.
     arriving: Mutex<BTreeSet<MachineId>>,
+    /// The points asked of a run of a machine here that ended before this
+    /// worker saw it end, its process gone as after this worker started
+    /// again: a capture is of the run it was asked of, so none of them is
+    /// ever taken of the run that follows. Kept beside held.json across this
+    /// worker's restarts, until the state no longer has the point.
+    untaken: Mutex<BTreeSet<PointId>>,
     /// The machines the cluster brought back here from a worker that did not
     /// run them, whose disks and packets are still to be taken back: their
     /// switch is settled already, by the bringing back, so nothing of the
@@ -2390,6 +2396,28 @@ fn arriving_path(held: &std::path::Path) -> PathBuf {
     held.with_file_name("arriving.json")
 }
 
+fn untaken_path(held: &std::path::Path) -> PathBuf {
+    held.with_file_name("untaken.json")
+}
+
+/// The points kept as never to be taken, as a restart finds them: none when
+/// the file is not there; one that is there and does not read stops the
+/// worker, as such a point would otherwise be taken of a later run.
+fn kept_untaken(path: &std::path::Path) -> anyhow::Result<BTreeSet<PointId>> {
+    Ok(
+        durable::read_kept_as::<Vec<String>>(path, "the points never to be taken")?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|id| PointId::from(id.as_str()))
+            .collect(),
+    )
+}
+
+/// Why a capture asked of a run that ended before this worker saw it end is
+/// never taken.
+const RUN_ENDED: &str =
+    "not taken: the machine's run ended before it; the point never becomes ready";
+
 /// The machines kept as arriving here, as a restart finds them: none when the
 /// file is not there; one that is there and does not read stops the worker,
 /// as a machine still arriving would otherwise be started from its disks.
@@ -2426,6 +2454,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
     }
 
     fn prune_arriving(&self, state: &State) {
+        self.untaken(std::iter::empty(), state);
         let node = self.node();
         let holding: BTreeSet<MachineId> = lock(&self.held)
             .0
@@ -2634,6 +2663,29 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             .0
             .get(id)
             .is_some_and(|held| !held.volumes.is_empty())
+    }
+
+    /// Keeps the points `points` as never to be taken, and lets go of those
+    /// the state `state` no longer has, across restarts.
+    fn untaken(&self, points: impl IntoIterator<Item = PointId>, state: &State) {
+        let mut kept = lock(&self.untaken);
+        let before = kept.clone();
+        kept.extend(points);
+        kept.retain(|point| state.points.contains_key(point));
+        if *kept == before {
+            return;
+        }
+        let ids: Vec<&str> = kept.iter().map(|id| id.0.as_str()).collect();
+        let path = untaken_path(&self.parts.paths.held);
+        let written = serde_json::to_vec(&ids)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| {
+                durable::replace(&*self.steps, &path, &bytes, durable::Keeping::Synced)
+                    .map_err(|error| error.to_string())
+            });
+        if let Err(error) = written {
+            tracing::warn!(path = %path.display(), "the points never to be taken are not kept: {error}");
+        }
     }
 
     /// Keeps `id` as arriving here, or no longer, across restarts.
@@ -3064,6 +3116,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         let rests = kept_rests(&rests_path(&parts.paths.held), STILL_AT_MOST_KEPT);
         let left = left_over::load(&left_over::path(&parts.paths.held))?;
         let arriving = kept_arriving(&arriving_path(&parts.paths.held))?;
+        let untaken = kept_untaken(&untaken_path(&parts.paths.held))?;
         let (wake, woken) = tokio::sync::mpsc::unbounded_channel();
         let (to_forget, network_again, taps_here) = match &parts.network {
             Some(network) => {
@@ -3108,6 +3161,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 arrivals: Mutex::default(),
                 unsettled: Mutex::new(arriving.clone()),
                 arriving: Mutex::new(arriving),
+                untaken: Mutex::new(untaken),
                 brought_back: Mutex::default(),
                 taken_here: Mutex::default(),
                 unopened: Mutex::default(),
@@ -8041,6 +8095,23 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 );
                 return Some(Unthrough::NotTried);
             }
+            // A capture asked of a run that ended unseen is never taken.
+            if lock(&self.untaken).contains(&point) {
+                failures.push((point, Unthrough::Failed(String::from(RUN_ENDED))));
+                continue;
+            }
+            // A capture is of a run that has begun what it runs: one taken
+            // before init has begun the machine's program would carry on a
+            // machine that never begins it. It waits, and is tried again.
+            if !self.begun_for_capture(&found.of) {
+                let why = Unthrough::Failed(String::from(NOT_BEGUN));
+                failures.extend(
+                    std::iter::once(point)
+                        .chain(captures.by_ref().map(|(point, _)| point))
+                        .map(|point| (point, why.clone())),
+                );
+                return Some(why);
+            }
             let triggered = self
                 .parts
                 .cluster
@@ -8095,6 +8166,24 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
         }
         None
+    }
+
+    /// Whether the machine `of` has begun what it runs, as far as a capture
+    /// of it goes: its init has answered this run's Begin, or it has none to
+    /// begin.
+    fn begun_for_capture(&self, of: &MachineId) -> bool {
+        let begins = self
+            .parts
+            .cluster
+            .state()
+            .machines
+            .get(of)
+            .is_some_and(|machine| machine.begin.is_some());
+        !begins
+            || self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.begun.load(Ordering::Acquire))
     }
 
     /// Asks the machine's vmm what it holds, and how. A machine that booted
@@ -8653,6 +8742,33 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 waiting::says(id, waiting::Source::Gone, why);
             }
             (None, Phase::Running | Phase::Paused) => {
+                // A machine the cluster has running or paused here whose
+                // process is gone, as after this worker started again: that
+                // run ended unseen. It is started again as before, and no
+                // capture asked of the run that ended is taken of this one.
+                if matches!(wanted.phase, Phase::Running | Phase::Paused)
+                    && wanted.on.as_ref() == Some(&self.node())
+                    && wanted.moving.is_none()
+                    && wanted.arriving.is_none()
+                    && !lock(&self.arriving).contains(id)
+                {
+                    let open: Vec<PointId> = state
+                        .points
+                        .iter()
+                        .filter(|(_, point)| {
+                            point.of == *id
+                                && point.kept == Kept::ForCallers
+                                && point.taken.is_none()
+                                && !point.ready
+                                && !point.failed
+                        })
+                        .map(|(point, _)| point.clone())
+                        .collect();
+                    if !open.is_empty() {
+                        tracing::warn!(%id, points = ?open, "the machine's process is gone: its run ended unseen, and no capture asked of it is taken of the run that follows");
+                    }
+                    self.untaken(open, state);
+                }
                 let (span_name, op) = match &wanted.from {
                     Some(_) => (
                         virtax_program::telemetry::metrics::spans::MACHINE_CARRY_ON,
@@ -13155,6 +13271,9 @@ fn held_steps(
 }
 
 /// Why a capture of a machine did not go through in a pass.
+/// Why a capture of a machine still starting waits.
+const NOT_BEGUN: &str = "its machine has not begun what it runs yet";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unthrough {
     /// It was tried and failed, for this reason.
