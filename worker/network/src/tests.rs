@@ -2893,6 +2893,59 @@ fn whatever_the_local_table_delivers_here_a_machine_reaches_not() {
 
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
+fn whatever_any_table_delivers_here_a_machine_reaches_not() {
+    isolated("tables", |settings| {
+        sh("ip route add local 100.65.0.9 dev lo table main
+            ip route add local 100.66.0.0/24 dev lo table 1000
+            ip rule add to 100.66.0.0/24 lookup 1000");
+        let mut network = Network::open(settings).expect("the network opens");
+        let name = tap("vx-tables");
+        let address = Ipv4Addr::new(10, 1, 2, 3);
+        network
+            .tap(&name, crate::Scope::Cluster, address)
+            .expect("the tap");
+        network.apply(&routes(&name)).expect("apply");
+        let ifindex = system::index(name.as_str()).expect("the tap's index");
+        let added = Ipv4Addr::new(100, 67, 0, 1);
+        sh("ip route add local 100.67.0.1 dev lo table main");
+        assert!(
+            comes_to(&mut network, |here| here.contains(&added)),
+            "a local route added later to a table but local is kept within {COMES_WITHIN:?}"
+        );
+        for to in [
+            Ipv4Addr::new(100, 65, 0, 9),
+            Ipv4Addr::new(100, 66, 0, 0),
+            Ipv4Addr::new(100, 66, 0, 77),
+            Ipv4Addr::new(100, 66, 0, 255),
+            added,
+        ] {
+            for (what, frame) in [
+                (
+                    "udp",
+                    udp_frame((address, 4444), (to, 9999), b"to the host"),
+                ),
+                ("tcp syn", tcp_frame((address, 4444), (to, 22), 0x02)),
+                ("tcp ack", tcp_frame((address, 4444), (to, 22), 0x10)),
+                ("tcp rst", tcp_frame((address, 4444), (to, 22), 0x04)),
+            ] {
+                assert_eq!(
+                    decided(&mut network, ifindex, &frame),
+                    SHOT,
+                    "{what} to {to}"
+                );
+            }
+        }
+        let outside = udp_frame(
+            (address, 4444),
+            (Ipv4Addr::new(100, 66, 1, 1), 9999),
+            b"out",
+        );
+        assert_ne!(decided(&mut network, ifindex, &outside), SHOT);
+    });
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn a_restart_never_lets_go_of_the_hosts_addresses_while_the_old_programs_run() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     isolated("restart", |settings| {
