@@ -3580,6 +3580,8 @@ fn settle_unplaced(state: &mut State) {
         .into_iter()
         .map(|machine| machine.id.clone())
         .collect();
+    let mut reckoned: std::collections::BTreeMap<(String, u32, u64), Option<String>> =
+        std::collections::BTreeMap::new();
     for machine in unsettled.iter().filter_map(|id| made.get(id)) {
         let id = machine.id.as_str();
         let stuck = machine.on.is_none()
@@ -3587,6 +3589,7 @@ fn settle_unplaced(state: &mut State) {
             || !matches!(machine.wanted(), Phase::Running | Phase::Paused);
         if machine.moving.is_some() && stuck {
             let _ = change_machine(state, id, |machine| machine.moving = None);
+            reckoned.clear();
         }
         if machine.on.is_some() || !matches!(machine.wanted(), Phase::Running | Phase::Paused) {
             continue;
@@ -3612,23 +3615,31 @@ fn settle_unplaced(state: &mut State) {
             Ok(placing) => {
                 if matches!(placing, place::Placing::On(_)) {
                     state.delete::<AskedOn>(&String::from(id));
+                    // What a worker is given changed: what each is short
+                    // of is reckoned again.
+                    reckoned.clear();
                 }
                 change_machine(state, id, |machine| placed(machine, placing))
             }
             Err(_) => {
-                // From the thirteenth rules the machine's waiting says what
-                // each worker is short of, as a refusal says it.
-                let short = crate::rules::thirteenth(state)
-                    .then(|| {
-                        place::why_short(
-                            state,
-                            (!named.is_empty()).then_some(named.as_str()),
-                            None,
-                            need.cpus,
-                            need.memory,
-                        )
-                    })
-                    .flatten();
+                // From the thirteenth rules the machine's waiting says which
+                // workers are short and of what, from a refusal's reckoning,
+                // once for each size and worker named in this pass.
+                let short = match crate::rules::thirteenth(state) {
+                    true => reckoned
+                        .entry((named.clone(), need.cpus, need.memory))
+                        .or_insert_with(|| {
+                            place::short_of_whom(
+                                state,
+                                (!named.is_empty()).then_some(named.as_str()),
+                                None,
+                                need.cpus,
+                                need.memory,
+                            )
+                        })
+                        .clone(),
+                    false => None,
+                };
                 let room = match short {
                     Some(short) => short,
                     None if named.is_empty() => String::from("no worker has room for it"),
@@ -3948,7 +3959,9 @@ fn move_machine(state: &mut State, change: proto::MoveMachine) -> Applied {
             // machine stays: what each worker it could go to is short of.
             let short = || {
                 crate::rules::thirteenth(state)
-                    .then(|| place::why_short(state, None, from.as_deref(), need.cpus, need.memory))
+                    .then(|| {
+                        place::short_of_whom(state, None, from.as_deref(), need.cpus, need.memory)
+                    })
                     .flatten()
             };
             let stays = why
@@ -6271,7 +6284,7 @@ mod order_tests;
 mod overlap_tests;
 mod place;
 /// What a worker is short of for a machine, as placement judges it: for the words a caller is told.
-pub use place::{SHORTS_NAMED, Short, short_of, why_short};
+pub use place::{SHORTS_NAMED, Short, short_of, short_of_whom, why_short};
 
 pub mod fabric;
 

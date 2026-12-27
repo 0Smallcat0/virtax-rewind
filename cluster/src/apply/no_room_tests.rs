@@ -1,7 +1,8 @@
-//! From the thirteenth rules the record says why a machine has no room as a
-//! refusal says it: a machine that waits because no worker can take it says
-//! in its waiting what each worker is short of, and a drain says the same of
-//! a machine it cannot move. Below them both say only that no worker has
+//! From the thirteenth rules the record says why a machine has no room from
+//! the reckoning a refusal is made from: a machine that waits because no
+//! worker can take it says in its waiting which workers are short and of
+//! what, and a drain says the same of a machine it cannot move; no figure
+//! that moves as machines run. Below them both say only that no worker has
 //! room.
 
 use super::*;
@@ -36,7 +37,7 @@ fn capacity(state: &mut State, worker: &str, total: u64) {
 
 /// A cluster at `rules` with `workers`, joined in that order, alive, each
 /// with 8 GiB, and a machine m1 of 4 GiB running on the first.
-fn at(rules: u32, workers: &[&str]) -> State {
+pub(super) fn at(rules: u32, workers: &[&str]) -> State {
     let mut state = State::from(proto::State {
         rules,
         ..Default::default()
@@ -134,7 +135,7 @@ fn waiting(state: &State) -> Option<String> {
 
 /// Every worker down to 2 GiB, then m1 off its worker, its disk let go and
 /// wanted running: at the next change it waits for room.
-fn waits_for_room(state: &mut State, workers: &[&str], named: Option<&str>) {
+pub(super) fn waits_for_room(state: &mut State, workers: &[&str], named: Option<&str>) {
     for worker in workers {
         capacity(state, worker, 2 * GIB);
     }
@@ -156,21 +157,12 @@ fn from_the_thirteenth_a_machine_waiting_for_room_says_what_each_worker_is_short
         (12, "no worker has room for it"),
         (
             13,
-            "every worker lacks free memory: w-a has 2.0 GiB free of 2.0 GiB and the machine needs 4.0 GiB; w-b has 2.0 GiB free of 2.0 GiB and the machine needs 4.0 GiB",
+            "no worker has room for it: w-a and w-b lack free memory",
         ),
     ] {
         let mut state = at(rules, &workers);
         waits_for_room(&mut state, &workers, None);
         assert_eq!(waiting(&state).as_deref(), Some(said), "at rules {rules}");
-        assert_eq!(
-            Some(said),
-            (rules == 13)
-                .then(|| place::why_short(&state, None, None, 1, 4 * GIB))
-                .flatten()
-                .as_deref()
-                .or(Some("no worker has room for it")),
-            "the record's words are a refusal's"
-        );
     }
 }
 
@@ -179,10 +171,7 @@ fn from_the_thirteenth_a_machine_waiting_for_the_worker_it_named_says_what_that_
     let workers = ["w-a", "w-b"];
     for (rules, said) in [
         (12, "w-b has no room for it"),
-        (
-            13,
-            "w-b lacks free memory: w-b has 2.0 GiB free of 2.0 GiB and the machine needs 4.0 GiB",
-        ),
+        (13, "w-b has no room for it: it lacks free memory"),
     ] {
         let mut state = at(rules, &workers);
         waits_for_room(&mut state, &workers, Some("w-b"));
@@ -195,19 +184,22 @@ fn the_words_name_the_first_workers_by_name_and_how_many_more_whatever_order_the
     let workers = ["w-e", "w-c", "w-a", "w-d", "w-b"];
     let mut state = at(13, &workers);
     waits_for_room(&mut state, &workers, None);
+    assert_eq!(
+        waiting(&state).as_deref(),
+        Some("no worker has room for it: w-a, w-b and w-c lack free memory, and 2 more")
+    );
+    assert_eq!(SHORTS_NAMED, 3);
     let clause = |worker: &str| {
         format!("{worker} has 2.0 GiB free of 2.0 GiB and the machine needs 4.0 GiB")
     };
     assert_eq!(
-        waiting(&state),
+        why_short(&state, None, None, 1, 4 * GIB),
         Some(format!(
-            "every worker lacks free memory: {}; {}; {}; and 2 more",
-            clause("w-a"),
-            clause("w-b"),
-            clause("w-c")
-        ))
+            "every worker lacks free memory: {}",
+            ["w-a", "w-b", "w-c", "w-d", "w-e"].map(clause).join("; ")
+        )),
+        "a refusal, reckoned the same way, names every worker with its figures"
     );
-    assert_eq!(SHORTS_NAMED, 3);
 }
 
 #[test]
@@ -246,10 +238,61 @@ fn from_the_thirteenth_a_drain_says_what_each_worker_it_could_move_to_is_short_o
                 assert_eq!(
                     waiting(&state),
                     Some(format!(
-                        "{DRAIN_STAYS}every worker lacks free memory: w-b has 2.0 GiB free of 2.0 GiB and the machine needs 4.0 GiB; w-c has 2.0 GiB free of 2.0 GiB and the machine needs 4.0 GiB"
+                        "{DRAIN_STAYS}no worker has room for it: w-b and w-c lack free memory"
                     ))
                 );
             }
         }
     }
+}
+
+/// The record's line moves with what a worker is short of, never with its
+/// figures: a report of more memory in use that leaves every worker short of
+/// the same writes nothing; one that leaves a worker short of something else
+/// changes the line.
+#[test]
+fn the_line_changes_with_what_a_worker_is_short_of_not_with_its_figures() {
+    let workers = ["w-a", "w-b"];
+    let mut state = at(13, &workers);
+    waits_for_room(&mut state, &workers, None);
+    let before = state
+        .table::<Machines>()
+        .get(&String::from("m1"))
+        .cloned()
+        .expect("m1");
+    done(apply_to(
+        &mut state,
+        change(Change::Capacity(proto::Capacity {
+            node: String::from("w-a"),
+            cpus: 64,
+            memory_total: 2 * GIB,
+            memory_in_use: Some(GIB),
+            ..Default::default()
+        })),
+    ));
+    assert_eq!(
+        state.table::<Machines>().get(&String::from("m1")),
+        Some(&before),
+        "the row is as it was"
+    );
+    done(apply_to(
+        &mut state,
+        change(Change::Capacity(proto::Capacity {
+            node: String::from("w-a"),
+            cpus: 64,
+            memory_total: 8 * GIB,
+            memory_in_use: Some(0),
+            overcommit: Some(proto::Overcommit {
+                most: Some(proto::overcommit::Most::Times(0.25)),
+            }),
+            ..Default::default()
+        })),
+    ));
+    assert_eq!(
+        waiting(&state).as_deref(),
+        Some(
+            "no worker has room for it: w-a lacks memory it may still give, w-b lacks free memory"
+        ),
+        "a worker short of something else changes the line"
+    );
 }

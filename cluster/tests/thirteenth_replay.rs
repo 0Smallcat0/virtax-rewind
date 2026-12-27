@@ -329,12 +329,13 @@ fn at_the_thirteenth_each_run_ended_unseen_fails_the_points_not_taken() {
 }
 
 /// At the thirteenth a machine the generator's log leaves waiting for room
-/// says, in its waiting, what each worker is short of, in a refusal's words
-/// (`why_short`), and a drain that cannot move a machine says the same;
-/// at the twelfth the same log says only that no worker has room.
+/// says, in its waiting, which workers are short and of what
+/// (`short_of_whom`, from a refusal's reckoning), and a drain that cannot
+/// move a machine says the same; at the twelfth the same log says only that
+/// no worker has room.
 #[test]
 fn at_the_thirteenth_a_machine_waiting_for_room_says_what_each_worker_is_short_of() {
-    use virtax_cluster::apply::{DRAIN_STAYS, why_short};
+    use virtax_cluster::apply::{DRAIN_STAYS, short_of_whom};
     use virtax_cluster::state::{AskedOn, Machines};
     for seed in SEEDS {
         for rules in [12, 13] {
@@ -357,8 +358,8 @@ fn at_the_thirteenth_a_machine_waiting_for_room_says_what_each_worker_is_short_o
                         None if machine.on.is_none() => (waiting, named.as_deref(), None),
                         None => continue,
                     };
-                    let words = why_short(&state, named, not, shape.cpus, shape.memory);
-                    let lacks = said.contains(" lacks ");
+                    let words = short_of_whom(&state, named, not, shape.cpus, shape.memory);
+                    let lacks = said.contains(" lack");
                     if rules == 12 {
                         assert!(
                             !lacks,
@@ -367,19 +368,16 @@ fn at_the_thirteenth_a_machine_waiting_for_room_says_what_each_worker_is_short_o
                         );
                         continue;
                     }
-                    match (lacks, &words) {
-                        (true, Some(words)) => {
+                    let of_room = said.contains("has room") || said.contains("has no room");
+                    match &words {
+                        Some(words) if of_room => {
                             assert!(
                                 said.starts_with(words.as_str()),
-                                "seed {seed}: {} says {said:?}, a refusal {words:?}",
+                                "seed {seed}: {} says {said:?} where the record's reckoning says {words:?}",
                                 machine.id
                             );
                             short += 1;
                         }
-                        (false, Some(words)) if said.contains("has room") => panic!(
-                            "seed {seed}: {} says {said:?} where a refusal says {words:?}",
-                            machine.id
-                        ),
                         _ => plain += 1,
                     }
                 }

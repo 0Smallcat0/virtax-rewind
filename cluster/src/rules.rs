@@ -159,9 +159,10 @@ pub fn twelfth_number(rules: u32) -> bool {
 /// ended before the worker saw it end, said before it starts the machine
 /// again, fails every point of the machine not yet taken, and changes
 /// neither its phase nor its wanted phase. A machine that waits because no
-/// worker can take it says, in its waiting, what each worker is short of, as
-/// a refusal says it (`apply::why_short`), and a drain says the same of a
-/// machine it cannot move. The raise to them repairs nothing.
+/// worker can take it says, in its waiting, which workers are short and of
+/// what (`apply::short_of_whom`, from the reckoning a refusal's figures come
+/// from), and a drain says the same of a machine it cannot move. The raise
+/// to them repairs nothing.
 pub const THIRTEENTH: u32 = 13;
 
 /// Whether `state` applies changes by the thirteenth rules or newer.
