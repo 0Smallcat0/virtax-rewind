@@ -155,11 +155,13 @@ pub fn twelfth_number(rules: u32) -> bool {
     rules >= TWELFTH
 }
 
-/// The number of the rules from which a disk in doubt is no new machine's:
-/// not its boot disk or a block of a machine made, woken or plugged, not
-/// captured, and no machine is made from a point in doubt, as a copy and a
-/// start were refused from the fifth. The raise to them repairs nothing: a
-/// machine already running over such a disk runs on.
+/// The number of the rules from which a disk in doubt is put to no new use:
+/// no machine is made with it, nor from a point that is doubtful or one of
+/// whose disks is; it is plugged into none; and no machine that has it is
+/// captured; as a copy and a start were refused from the fifth. A machine
+/// that has such a disk already is not touched: it runs on, moves, and is
+/// hibernated and woken as before, so that the raise takes no running
+/// machine away.
 pub const DOUBT_HELD: u32 = 13;
 
 /// Whether `state` applies changes by the [`DOUBT_HELD`] rules or newer.

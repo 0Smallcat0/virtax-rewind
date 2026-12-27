@@ -3879,11 +3879,6 @@ fn wake(state: &mut State, change: proto::WakeMachine) -> Applied {
     if machine.wanted() != Phase::Hibernated {
         return Err(wrong_phase(machine.wanted()));
     }
-    if crate::rules::doubt_held(state)
-        && let Some(doubted) = in_doubt(state, disks_of(machine).iter().map(String::as_str))
-    {
-        return Err(doubted.into());
-    }
     lost::refused(state, disks_of(machine).iter().map(String::as_str))?;
     let need = place::Need::of_machine(state, machine);
     let placing = place::to_start(

@@ -1,7 +1,8 @@
-//! From the [`crate::rules::DOUBT_HELD`] rules a disk in doubt is no new
-//! machine's: not its boot disk or a block of a machine made, woken or
-//! plugged, and not captured; and no machine is made from a point in doubt.
-//! Below them each is applied as a build before them applies it.
+//! From the [`crate::rules::DOUBT_HELD`] rules a disk in doubt is put to no
+//! new use: no machine is made with it or from a point in doubt, it is
+//! plugged into none, and no machine that has it is captured. A machine that
+//! has it already is woken as before. Below them each is applied as a build
+//! before them applies it.
 
 use super::*;
 use prost::Message;
@@ -250,10 +251,10 @@ fn refused_in_doubt(outcome: Outcome, disk: &str) {
     }
 }
 
-/// Below the rules the change is applied as a build before them applies it.
-fn not_refused_in_doubt(outcome: Outcome) {
+/// The change is applied, as a build before the rules applies it.
+fn applied(outcome: Outcome) {
     if let Outcome::Refused(refusal) = outcome {
-        panic!("refused below the rules: {refusal:?}");
+        panic!("refused where it is applied: {refusal:?}");
     }
 }
 
@@ -313,7 +314,7 @@ fn from_the_rules_a_disk_in_doubt_is_neither_a_new_machine_s_boot_disk_nor_its_b
         ),
         "d2",
     );
-    not_refused_in_doubt(apply(
+    applied(apply(
         &mut doubted(AT - 1, &["d2"], false),
         efi_machine("m2", "d2", "10.1.0.3"),
     ));
@@ -322,7 +323,7 @@ fn from_the_rules_a_disk_in_doubt_is_neither_a_new_machine_s_boot_disk_nor_its_b
 #[test]
 fn from_the_rules_a_disk_in_doubt_is_not_plugged() {
     refused_in_doubt(apply(&mut doubted(AT, &["d2"], false), plugged("d2")), "d2");
-    not_refused_in_doubt(apply(&mut doubted(AT - 1, &["d2"], false), plugged("d2")));
+    applied(apply(&mut doubted(AT - 1, &["d2"], false), plugged("d2")));
 }
 
 #[test]
@@ -333,11 +334,13 @@ fn from_the_rules_a_machine_over_a_disk_in_doubt_is_not_captured() {
         crate::apply::capture_refused(&at, "m1").is_some(),
         "control's API is refused the same"
     );
-    not_refused_in_doubt(apply(&mut doubted(AT - 1, &["d1"], false), captured("p2")));
+    applied(apply(&mut doubted(AT - 1, &["d1"], false), captured("p2")));
 }
 
+/// A machine that has a disk in doubt already is not touched by the rules:
+/// hibernated over it, it is woken at them as below them.
 #[test]
-fn from_the_rules_a_machine_hibernated_over_a_disk_in_doubt_is_not_woken() {
+fn a_machine_hibernated_over_a_disk_in_doubt_is_woken_at_the_rules_as_below_them() {
     let at = |rules: u32| {
         let mut state = template();
         hibernated(&mut state);
@@ -347,8 +350,8 @@ fn from_the_rules_a_machine_hibernated_over_a_disk_in_doubt_is_not_woken() {
         state.set_rules(rules);
         state
     };
-    refused_in_doubt(apply(&mut at(AT), woken()), "d1");
-    not_refused_in_doubt(apply(&mut at(AT - 1), woken()));
+    applied(apply(&mut at(AT), woken()));
+    applied(apply(&mut at(AT - 1), woken()));
 }
 
 #[test]
@@ -367,8 +370,58 @@ fn from_the_rules_no_machine_is_made_from_a_point_in_doubt() {
         ),
         "p1-disk",
     );
-    not_refused_in_doubt(apply(
+    applied(apply(
         &mut doubted(AT - 1, &[], true),
         from_point("m2", "p1", "d3", "10.1.0.3"),
     ));
+}
+
+/// A machine that runs over a disk in doubt when the rules come is not
+/// touched by them: it runs on, is hibernated and woken, and moves.
+#[test]
+fn at_the_rules_a_machine_over_a_disk_in_doubt_runs_on_hibernates_wakes_and_moves() {
+    // w2 joins before the rules come, as a worker of this build does.
+    let mut state = template();
+    done::<proto::Member>(apply(
+        &mut state,
+        change(Change::Join(proto::JoinNode {
+            name: String::from("w2"),
+            at: String::from("10.0.0.2"),
+            kind: proto::NodeKind::Worker as i32,
+            applies: None,
+            has: Some(virtax_machine::proto::Has {
+                architecture: virtax_machine::proto::Architecture::X8664 as i32,
+                interrupt_controllers: Vec::new(),
+            }),
+        })),
+    ));
+    let _ = state.update::<crate::state::Disks, _>(&String::from("d1"), |known| {
+        known.doubtful = Some(String::from(WHY));
+    });
+    state.set_rules(AT);
+    let running = |state: &State| {
+        let machine = machine_of(state, "m1").expect("m1");
+        (machine.phase(), machine.wanted())
+    };
+    assert_eq!(
+        running(&state),
+        (Phase::Running, Phase::Running),
+        "it runs on"
+    );
+    hibernated(&mut state);
+    applied(apply(&mut state, woken()));
+    transition(&mut state, "m1", Phase::Running);
+    assert_eq!(running(&state), (Phase::Running, Phase::Running));
+    applied(apply(
+        &mut state,
+        change(Change::MoveMachine(proto::MoveMachine {
+            machine: String::from("m1"),
+            to: String::from("w2"),
+            ..Default::default()
+        })),
+    ));
+    assert_eq!(
+        machine_of(&state, "m1").and_then(|machine| machine.moving.clone()),
+        Some(String::from("w2"))
+    );
 }
