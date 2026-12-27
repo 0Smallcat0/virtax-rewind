@@ -596,6 +596,12 @@ impl Running {
         self.changed.notify_all();
     }
 
+    /// Whether the processors run now.
+    fn runs(&self) -> bool {
+        let (running, ending) = *lock(&self.state);
+        running && !ending
+    }
+
     /// Waits until the machine runs, for at least `least`; false once it is
     /// ending.
     fn runs_after(&self, least: std::time::Duration) -> bool {
@@ -642,13 +648,36 @@ fn replace_stale(
     }
     let (label, device) = maker.net(net, tap)?;
     let new = {
-        let root = lock(&maker.root);
-        root.free_but(slot).with_context(|| root.no_free_slot())?
+        let mut root = lock(&maker.root);
+        root.hold_free_but(slot)
+            .with_context(|| root.no_free_slot())?
     };
-    hotplug.replace_when_let_go(slot, new, maker.function(new, label, device)?);
+    match maker.function(new, label, device) {
+        Ok(function) => hotplug.replace_when_let_go(slot, new, function),
+        Err(error) => {
+            lock(&maker.root).let_go_of_held(new);
+            return Err(error);
+        }
+    }
+    let replaced = keep_asking(hotplug, running, slot, net, new);
+    hotplug.give_up_replacing(slot);
+    replaced
+}
+
+/// Asks the machine to let its old net go until the new one is in, while
+/// it runs; a machine paused meanwhile keeps its old net, taken away from
+/// it by none, and is asked again once it runs.
+fn keep_asking(
+    hotplug: &Hotplug,
+    running: &Running,
+    slot: usize,
+    net: &Net,
+    new: usize,
+) -> anyhow::Result<()> {
     let mut told = false;
     loop {
-        let ejected = hotplug.eject(slot, hotplug::patience(EJECT_PATIENCE))?;
+        let ejected =
+            hotplug.eject_unless(slot, hotplug::patience(EJECT_PATIENCE), || !running.runs())?;
         if !hotplug.replacing(slot) {
             tracing::info!(net = %net.name, ?ejected, address = %net.address, slot = new, "the net the machine was saved with is gone, and the net is plugged in again under its new address");
             return Ok(());

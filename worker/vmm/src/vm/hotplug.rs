@@ -150,11 +150,23 @@ impl Hotplug {
         lock(&self.replacing).contains_key(&slot)
     }
 
+    /// Gives up the device waiting to replace the one at `slot`, and the
+    /// slot held for it: the machine keeps the one it has.
+    pub fn give_up_replacing(&self, slot: usize) {
+        let given_up = lock(&self.replacing).remove(&slot);
+        if let Some((new, function)) = given_up {
+            lock(&self.root).let_go_of_held(new);
+            // Ended once the root's lock is let go (see `eject`).
+            drop(function);
+        }
+    }
+
     /// Puts in the device waiting to replace the one let go of at `slot`,
     /// under `root`'s lock, and notes its plug: the slot it went in at, to be
     /// told once the locks are let go.
     fn replaced(&self, root: &mut Root, slot: usize) -> Option<usize> {
         let (new, function) = lock(&self.replacing).remove(&slot)?;
+        root.let_go_of_held(new);
         if !root.place(new, function) {
             tracing::error!(
                 slot = new,
@@ -186,6 +198,17 @@ impl Hotplug {
     }
 
     pub fn eject(&self, slot: usize, patience: Duration) -> std::io::Result<Ejected> {
+        self.eject_unless(slot, patience, || false)
+    }
+
+    /// As [`Self::eject`], but a device not let go of in time is kept, not
+    /// taken away, while `keep` says so, asked under the root's lock.
+    pub fn eject_unless(
+        &self,
+        slot: usize,
+        patience: Duration,
+        keep: impl Fn() -> bool,
+    ) -> std::io::Result<Ejected> {
         {
             let mut pending = lock(&self.pending);
             pending.down |= bit(slot);
@@ -218,7 +241,7 @@ impl Hotplug {
                 }
                 pending.down &= !bit(slot);
                 drop(pending);
-                if !self.takes_away {
+                if !self.takes_away || keep() {
                     return Ok(Ejected::Kept);
                 }
                 let taken = root.take_away(slot);
@@ -834,9 +857,76 @@ mod tests {
         );
         let old = lock(&root).free().expect("a free slot");
         assert!(lock(&root).place(old, net("eth0")));
-        let new = lock(&root).free_but(old).expect("another free slot");
+        let new = lock(&root).hold_free_but(old).expect("another free slot");
         hotplug.replace_when_let_go(old, new, net("eth0"));
         (root, hotplug, old, new)
+    }
+
+    /// Two nets plugged in again at once each have a slot of their own,
+    /// held from the moment they wait, which no other plug is given; both go
+    /// in as their old ones go, and a slot given up is free again.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn two_nets_plugged_in_again_each_hold_a_slot_of_their_own_while_they_wait() {
+        let vm = crate::vm::arch::machine_for_tests();
+        let root = Arc::new(Mutex::new(Root::new()));
+        let hotplug = Arc::new(
+            Hotplug::new(root.clone(), Arc::new(vm), crate::vm::arch::EVENT_INTERRUPT)
+                .slots_on(crate::vm::arch::EVENT_INTERRUPT, false),
+        );
+        let first = lock(&root).free().expect("a slot");
+        assert!(lock(&root).place(first, net("eth0")));
+        let second = lock(&root).free().expect("a slot");
+        assert!(lock(&root).place(second, net("eth1")));
+        let first_new = lock(&root).hold_free_but(first).expect("a slot");
+        hotplug.replace_when_let_go(first, first_new, net("eth0"));
+        let second_new = lock(&root).hold_free_but(second).expect("a slot");
+        hotplug.replace_when_let_go(second, second_new, net("eth1"));
+        assert_ne!(first_new, second_new);
+        let other = lock(&root).free().expect("a slot");
+        assert!(
+            ![first_new, second_new].contains(&other),
+            "a plug meanwhile is given neither held slot"
+        );
+        Registers(hotplug.clone()).write(EJECTED, &(bit(first) | bit(second)).to_le_bytes());
+        assert_eq!(slots_of(&root, "eth0"), [first_new]);
+        assert_eq!(slots_of(&root, "eth1"), [second_new]);
+
+        let third = lock(&root).free().expect("a slot");
+        assert!(lock(&root).place(third, net("eth2")));
+        let held = lock(&root).hold_free_but(third).expect("a slot");
+        hotplug.replace_when_let_go(third, held, net("eth2"));
+        hotplug.give_up_replacing(third);
+        assert_eq!(
+            lock(&root).free(),
+            Some(held),
+            "a slot given up is free again"
+        );
+        assert_eq!(slots_of(&root, "eth2"), [third]);
+    }
+
+    /// Where the vmm takes a device away at the end of the wait, it takes
+    /// none while the machine is paused: the net is kept, and its
+    /// replacement waits.
+    #[test]
+    #[ignore = "needs /dev/kvm"]
+    fn nothing_is_taken_away_from_a_paused_machine() {
+        let (root, hotplug, old, new) = with_a_net(true);
+        assert_eq!(
+            hotplug
+                .eject_unless(old, Duration::from_millis(100), || true)
+                .expect("asked"),
+            Ejected::Kept
+        );
+        assert_eq!(slots_of(&root, "eth0"), [old], "kept while paused");
+        assert!(hotplug.replacing(old));
+        assert_eq!(
+            hotplug
+                .eject_unless(old, Duration::from_millis(100), || false)
+                .expect("asked"),
+            Ejected::TakenAway
+        );
+        assert_eq!(slots_of(&root, "eth0"), [new], "replaced once it runs");
     }
 
     /// A net plugged in again goes in the moment the guest lets the old one
