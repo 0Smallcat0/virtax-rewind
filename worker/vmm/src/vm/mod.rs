@@ -167,9 +167,11 @@ pub struct Vm {
     /// How long the last pause took, from the order until every processor
     /// was out of the machine, in microseconds.
     paused_us: std::sync::atomic::AtomicU64,
-    /// The machine's clocks as they read when its processors were last held
-    /// still (a pause, or a start or a restore left paused), put back at its
-    /// resume: what the machine counts for itself leaves the pause out.
+    /// An oci machine's clocks as they read when its processors were last
+    /// held still (a pause, or a start or a restore left paused), put back at
+    /// its resume: what it counts for itself leaves the pause out, and our
+    /// part inside puts its hour right. An efi machine's are never kept: its
+    /// clocks run on through a pause, and its hour with them.
     still: Mutex<Option<arch::Still>>,
     /// Whether the machine's processors are held paused: the connections to
     /// init count no silence of its while they are ([`crate::call`]).
@@ -1247,8 +1249,11 @@ impl Built {
             maker.joins.hold();
         }
         gate.set(wanted);
+        // Only an oci machine's: our part inside puts its hour right at the
+        // resume. An efi machine has nothing of ours to, and its clocks run
+        // on through a pause, so that its hour stays right.
         let still = match wanted {
-            Wanted::Pause => Some(arch::still(&vm, &vcpus.iter().collect::<Vec<_>>())?),
+            Wanted::Pause if kernel => Some(arch::still(&vm, &vcpus.iter().collect::<Vec<_>>())?),
             _ => None,
         };
         let processors = Processors::start(gate, vcpus, buses.clone(), endings)?;
@@ -1620,7 +1625,7 @@ impl Vm {
         let started = std::time::Instant::now();
         self.maker.joins.hold();
         let paused = self.processors.pause();
-        if paused == vcpu::Paused::Whole {
+        if paused == vcpu::Paused::Whole && self.kernel {
             let mut still = lock(&self.still);
             if still.is_none() {
                 match self.with_vcpus(arch::still) {

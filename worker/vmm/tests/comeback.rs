@@ -532,3 +532,50 @@ async fn a_throttled_machine_runs_a_share_of_the_time_and_its_clock_keeps_time()
     );
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
 }
+
+/// What a machine counts for itself leaves a pause out, and our part inside
+/// puts its hour right at the resume: after a pause of VIRTAX_TRY_ASLEEP,
+/// the time since it booted has moved by less than a second, and its hour is
+/// the host's.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn a_pause_is_left_out_of_what_the_machine_counts_and_its_hour_is_put_right() {
+    virtax_program::logs();
+    let asleep = Duration::from_secs(wanted("VIRTAX_TRY_ASLEEP").parse().unwrap());
+    let machine = Try::new();
+    let (vm, mut console) = machine.start(None, false).await;
+    loaded(&vm, &mut console).await;
+    let uptime = |line: &str| -> f64 {
+        line.split_whitespace()
+            .nth(2)
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or_else(|| panic!("no uptime in {line:?}"))
+    };
+    let before = uptime(
+        &console
+            .run(&vm, "cut -d' ' -f1 /proc/uptime", "before")
+            .await,
+    );
+    let _ = vm.pause();
+    tokio::time::sleep(asleep).await;
+    vm.resume().expect("the machine resumes");
+    let after = uptime(
+        &console
+            .run(&vm, "cut -d' ' -f1 /proc/uptime", "after")
+            .await,
+    );
+    let host = host_seconds();
+    let hour = seconds(&console.run(&vm, "date +%s", "hour").await);
+    println!(
+        "virtax-try: paused {asleep:?}: the time since boot went from {before} to {after}; the clock says {hour}, the host {host}"
+    );
+    assert!(
+        after - before < 1.0,
+        "the pause is counted in the time since the machine booted"
+    );
+    assert!(
+        hour >= host && hour <= host + 2,
+        "the clock is not the host's"
+    );
+    tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+}
