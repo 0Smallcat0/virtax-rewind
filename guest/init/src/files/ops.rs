@@ -618,9 +618,11 @@ pub(crate) struct Settings {
 }
 
 /// Changes what is at the path, a symlink followed, as the user this runs as
-/// may: its size (a regular file only), its permission bits, its owner and
+/// may: its size (a regular file only), its owner, its permission bits and
 /// its times, in that order (so that a mode taking away the user's own
-/// write does not refuse the size asked with it), each only when given; then its entry as it is.
+/// write does not refuse the size asked with it, and a change of owner,
+/// which clears the set-user-id and set-group-id bits, does not clear those
+/// of the mode asked with it), each only when given; then its entry as it is.
 /// The file is found once, inside the root, and every change is made to that
 /// one file: what is renamed over the path meanwhile is not touched. The
 /// kernel says what the user may not do (EPERM, EACCES).
@@ -646,13 +648,6 @@ pub(crate) fn set(place: &Place, given: &Given, settings: Settings) -> Result<En
         let written = File::options().write(true).open(&itself).at(path)?;
         written.set_len(size).at(path)?;
     }
-    if let Some(mode) = settings.mode {
-        std::fs::set_permissions(
-            &itself,
-            std::os::unix::fs::PermissionsExt::from_mode(mode & 0o7777),
-        )
-        .at(path)?;
-    }
     if settings.uid.is_some() || settings.gid.is_some() {
         nix::unistd::fchownat(
             &file,
@@ -660,6 +655,13 @@ pub(crate) fn set(place: &Place, given: &Given, settings: Settings) -> Result<En
             settings.uid.map(Uid::from_raw),
             settings.gid.map(Gid::from_raw),
             AtFlags::AT_EMPTY_PATH,
+        )
+        .at(path)?;
+    }
+    if let Some(mode) = settings.mode {
+        std::fs::set_permissions(
+            &itself,
+            std::os::unix::fs::PermissionsExt::from_mode(mode & 0o7777),
         )
         .at(path)?;
     }
