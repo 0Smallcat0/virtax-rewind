@@ -398,7 +398,7 @@ fn from_the_thirteenth_rules_a_pick_reads_each_machine_counted_on_a_worker_once(
     );
     assert_eq!(
         (before.read, cost.read),
-        (80, 5220),
+        (80, 5100),
         "it reads each machine counted on a worker and its regions once more: \
          as counted on a run of this test"
     );
@@ -487,11 +487,14 @@ fn a_change_in_a_full_cluster_picks_every_waiting_machine_over_one_reckoning() {
 
 /// What the unplaced pass costs, after a change that moves nothing, with
 /// 1,000 machines waiting for room on 50 workers: at the thirteenth rules,
-/// whose waiting says which workers are short and of what, it costs what it
-/// does at the twelfth and 50 reads more, one a worker: the reckoning is made
-/// once for each size waiting in a pass, not once a machine (once a machine
-/// it is 50,050 reads more, as counted). What the pass costs at the twelfth
-/// is its own: every machine waiting is tried again after every change.
+/// whose waiting says which workers are short and of what, and whose pick
+/// counts the memory under the machine, it costs what it does at the
+/// twelfth and 1,151 reads more: one for each of the 1,001 waiting, of what
+/// is under it, and 150 for the one reckoning of what the workers are short
+/// of, made once for each size and memory under it waiting in a pass, not
+/// once a machine (once a machine it is 50,050 reads more, as counted). What
+/// the pass costs at the twelfth is its own: every machine waiting is tried
+/// again after every change.
 #[test]
 fn a_thousand_machines_waiting_for_room_cost_the_pass_one_reckoning_a_size() {
     use super::no_room_tests::{at, waits_for_room};
@@ -526,12 +529,12 @@ fn a_thousand_machines_waiting_for_room_cost_the_pass_one_reckoning_a_size() {
     let (twelfth, thirteenth) = (counted(12), counted(13));
     assert_eq!(
         twelfth,
-        (207_207, 3_003, 51_051, 0),
+        (207_207, 1_003, 50_051, 0),
         "the pass at the twelfth, as counted on a run of this test"
     );
     assert_eq!(
         thirteenth,
-        (twelfth.0 + 50, twelfth.1, twelfth.2, 0),
-        "at the thirteenth: 50 reads more, nothing written"
+        (twelfth.0 + 1_151, twelfth.1, twelfth.2, 0),
+        "at the thirteenth: 1,151 reads more, nothing written"
     );
 }

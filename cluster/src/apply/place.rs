@@ -38,6 +38,7 @@ pub struct Need {
 pub struct Memo {
     under: RefCell<BTreeMap<String, (BTreeSet<String>, u64)>>,
     pinned: OnceCell<BTreeSet<PinKey>>,
+    layers: RefCell<Option<(Under, BTreeSet<String>)>>,
 }
 
 impl Memo {
@@ -45,6 +46,21 @@ impl Memo {
     /// the workers' machines is reckoned again.
     pub fn placed(&self) {
         self.under.borrow_mut().clear();
+        self.layers.borrow_mut().take();
+    }
+
+    /// The layers under the machine being picked for, reckoned once for
+    /// all the workers it is weighed against.
+    pub fn layers_of(&self, state: &State, under: &Under) -> BTreeSet<String> {
+        let mut layers = self.layers.borrow_mut();
+        match layers.as_ref() {
+            Some((of, found)) if of == under => found.clone(),
+            _ => {
+                let found = under_of(state, under);
+                *layers = Some((under.clone(), found.clone()));
+                found
+            }
+        }
     }
 
     /// The layers under the machines counted on `worker`, and their size.
@@ -333,13 +349,16 @@ fn under_worker(state: &State, worker: &str) -> BTreeSet<String> {
 /// placement then places it as before the thirteenth rules, and that
 /// worker's own reckoning of what its host can hold is the guard.
 fn size_of<'a>(state: &State, worker: &str, layers: impl IntoIterator<Item = &'a String>) -> u64 {
+    let mut layers = layers.into_iter().peekable();
+    if layers.peek().is_none() {
+        return 0;
+    }
     let segment = match state.table::<Pools>().get(&String::from(worker)) {
         Some(pool) => super::segment_of(state, pool.pool()),
         None => super::segment_of(state, &proto::WorkerPool::default()),
     };
     let places = state.segments();
     layers
-        .into_iter()
         .map(|layer| {
             places
                 .count_on_key(&PlaceKey::Memory(layer.clone()))
@@ -396,7 +415,10 @@ fn reckoned(
     if !crate::rules::thirteenth(state) || puts_away(member) {
         return plain;
     }
-    let new = under_of(state, under);
+    let new = match memo {
+        Some(memo) => memo.layers_of(state, under),
+        None => under_of(state, under),
+    };
     let reckon_with = |counted: &BTreeSet<String>, under_given: u64| {
         let added: Vec<&String> = new.difference(counted).collect();
         let here = |layer: &&String| {

@@ -3591,8 +3591,10 @@ fn settle_unplaced(state: &mut State) {
     // One reckoning of what every pick reads, for the whole pass: right
     // while the pass places nothing, and reckoned again after it does.
     let memo = std::rc::Rc::new(place::Memo::default());
-    let mut reckoned: std::collections::BTreeMap<(String, u32, u64, place::Under), Option<String>> =
-        std::collections::BTreeMap::new();
+    let mut reckoned: std::collections::BTreeMap<
+        (String, u32, u64, std::collections::BTreeSet<String>),
+        Option<String>,
+    > = std::collections::BTreeMap::new();
     for machine in unsettled.iter().filter_map(|id| made.get(id)) {
         let id = machine.id.as_str();
         let stuck = machine.on.is_none()
@@ -3640,11 +3642,17 @@ fn settle_unplaced(state: &mut State) {
             Err(_) => {
                 // From the thirteenth rules the machine's waiting says which
                 // workers are short and of what, from a refusal's reckoning,
-                // once for each size, worker named and what is under the
-                // machine in this pass.
+                // once for each size, worker named and the layers under the
+                // machine in this pass: machines with the same under them
+                // share one.
                 let short = match crate::rules::thirteenth(state) {
                     true => reckoned
-                        .entry((named.clone(), need.cpus, need.memory, need.under.clone()))
+                        .entry((
+                            named.clone(),
+                            need.cpus,
+                            need.memory,
+                            memo.layers_of(state, &need.under),
+                        ))
                         .or_insert_with(|| {
                             place::short_of_whom(
                                 state,
