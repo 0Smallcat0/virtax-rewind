@@ -7,8 +7,8 @@ use std::io;
 use std::os::fd::OwnedFd;
 
 use nix::errno::Errno;
-use nix::fcntl::{OFlag, openat, readlinkat};
-use nix::sys::stat::{Mode, fstat, mkdirat};
+use nix::fcntl::{AtFlags, OFlag, openat, readlinkat};
+use nix::sys::stat::{Mode, SFlag, fstat, fstatat, mkdirat};
 
 /// How many links one way may follow.
 const MOST_LINKS: usize = 40;
@@ -50,6 +50,66 @@ pub(crate) fn directory(root: &OwnedFd, path: &[u8]) -> io::Result<OwnedFd> {
 /// NotFound.
 pub(crate) fn existing(root: &OwnedFd, path: &[u8]) -> io::Result<OwnedFd> {
     walk(root, path, false)
+}
+
+/// Where `path` is from `root`: the directory that holds it, walked as
+/// [`directory`] walks (as [`existing`] when `make` is false), and its name
+/// there, for what is done to that name through that directory alone, as a
+/// mount made or let go. A link at the name is followed only where it sits
+/// in a directory that only root can change, as on the way; with `make`, a
+/// directory missing at the name is made. A path that names nothing below
+/// the root ("/", or one ending in "." or "..") has no place.
+pub(crate) fn place(root: &OwnedFd, path: &[u8], make: bool) -> io::Result<(OwnedFd, Vec<u8>)> {
+    let mut now = path.to_vec();
+    let mut links = 0;
+    loop {
+        let mut names: Vec<Vec<u8>> = parts(&now).collect();
+        let name = names
+            .pop()
+            .filter(|name| name != b"." && name != b"..")
+            .ok_or_else(|| {
+                io::Error::other(format!(
+                    "{} names no place below /",
+                    String::from_utf8_lossy(path)
+                ))
+            })?;
+        let way = names.join(&b'/');
+        let holding = walk(root, &way, make)?;
+        let mut at = b"/".to_vec();
+        at.extend_from_slice(&way);
+        if at.len() > 1 {
+            at.push(b'/');
+        }
+        at.extend_from_slice(&name);
+        match fstatat(&holding, name.as_slice(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+            Ok(seen)
+                if SFlag::from_bits_truncate(seen.st_mode) & SFlag::S_IFMT == SFlag::S_IFLNK =>
+            {
+                if !only_root_changes(&holding)? {
+                    return Err(untrusted(path, &at));
+                }
+                links += 1;
+                if links > MOST_LINKS {
+                    return Err(Errno::ELOOP.into());
+                }
+                let target = readlinkat(&holding, name.as_slice())?;
+                let target = std::os::unix::ffi::OsStrExt::as_bytes(target.as_os_str()).to_vec();
+                now = match target.first() {
+                    Some(b'/') => target,
+                    _ => [way, target].join(&b'/'),
+                };
+            }
+            Ok(_) => return Ok((holding, name)),
+            Err(Errno::ENOENT) if make => {
+                match mkdirat(&holding, name.as_slice(), Mode::from_bits_truncate(MADE)) {
+                    Ok(()) => return Ok((holding, name)),
+                    Err(Errno::EEXIST) => {}
+                    Err(errno) => return Err(errno.into()),
+                }
+            }
+            Err(errno) => return Err(errno.into()),
+        }
+    }
 }
 
 fn walk(root: &OwnedFd, path: &[u8], make: bool) -> io::Result<OwnedFd> {

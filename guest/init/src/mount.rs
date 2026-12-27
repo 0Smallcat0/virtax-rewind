@@ -108,6 +108,23 @@ pub fn attach(mount: BorrowedFd<'_>, at: &CStr) -> io::Result<()> {
     })
 }
 
+/// Attaches the detached mount at `name` in the open directory `holding`, a
+/// link at the name not followed.
+pub fn attach_at(mount: BorrowedFd<'_>, holding: BorrowedFd<'_>, name: &CStr) -> io::Result<()> {
+    // SAFETY: move_mount takes the detached mount by descriptor, an open directory and a C
+    // string name in it.
+    done(unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            mount.as_raw_fd(),
+            c"".as_ptr(),
+            holding.as_raw_fd(),
+            name.as_ptr(),
+            libc::MOVE_MOUNT_F_EMPTY_PATH,
+        )
+    })
+}
+
 pub fn clone_tree(at: &CStr) -> io::Result<OwnedFd> {
     // SAFETY: open_tree takes a C string path and flags.
     descriptor(unsafe {
