@@ -2470,6 +2470,10 @@ fn kept_untaken(path: &std::path::Path) -> anyhow::Result<BTreeSet<PointId>> {
     )
 }
 
+/// What the worker says, from the thirteenth rules, of a machine whose
+/// process it found gone while the cluster had it running or paused.
+const RUN_ENDED_UNSEEN: &str = "the machine's process was gone when its worker came to it: that run ended, and the machine is started again";
+
 /// Why a capture asked of a run that ended before this worker saw it end is
 /// never taken.
 const RUN_ENDED: &str =
@@ -8854,6 +8858,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                         tracing::warn!(%id, points = ?open, "the machine's process is gone: its run ended unseen, and no capture asked of it is taken of the run that follows");
                     }
                     self.untaken(open, state);
+                    // From the thirteenth rules the run's end is said, so
+                    // that the cluster fails those points; it changes
+                    // neither the machine's phase nor its wanted one.
+                    if virtax_cluster::rules::thirteenth_number(self.parts.cluster.rules()) {
+                        self.parts.cluster.register(Change::Stayed {
+                            machine: id.clone(),
+                            why: String::from(RUN_ENDED_UNSEEN),
+                            doing: crate::state::Doing::Run,
+                            point: None,
+                        });
+                    }
                 }
                 let (span_name, op) = match &wanted.from {
                     Some(_) => (

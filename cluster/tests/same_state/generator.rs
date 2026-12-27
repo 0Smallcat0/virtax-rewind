@@ -4112,6 +4112,39 @@ impl Log {
                 }
             }
         }
+        // From the thirteenth rules a capture asked of a run its worker then
+        // finds ended, the machine's process gone: the worker says so before
+        // it starts the machine again, and the point fails, the machine
+        // running on.
+        if virtax_cluster::rules::thirteenth_number(self.rules) {
+            let point = format!("{machine}.unseen{round}");
+            self.push(C::CaptureMachine(proto::CaptureMachine {
+                machine: m(),
+                point: point.clone(),
+                disks: ["boot", "data"]
+                    .into_iter()
+                    .map(|name| proto::CapturedDisk {
+                        name: String::from(name),
+                        disk: format!("{point}-{name}"),
+                        live: format!("{point}-{name}-live"),
+                    })
+                    .collect(),
+                ..Default::default()
+            }));
+            self.stamped(
+                on,
+                Reported::Stayed(proto::reported::Stayed {
+                    machine: m(),
+                    why: String::from(
+                        "the machine's process was gone when its worker came to it: that run ended, and the machine is started again",
+                    ),
+                    doing: proto::Doing::Run as i32,
+                    at: self.time(),
+                    ..Default::default()
+                }),
+                None,
+            );
+        }
         // From the eleventh rules a block is not taken from a paused
         // machine: the unplug while it is paused is refused.
         if virtax_cluster::rules::eleventh_number(self.rules) {

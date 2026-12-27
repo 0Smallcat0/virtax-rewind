@@ -4008,6 +4008,27 @@ fn stayed(state: &mut State, stayed: proto::reported::Stayed, by: &str) -> Appli
     let doing = stayed.doing();
     let machine = machine_at(state, &id)?;
     let eleventh = crate::rules::eleventh(state);
+    // From the thirteenth rules a worker that finds a machine's process gone
+    // while the cluster has it running or paused says that run ended, before
+    // it starts the machine again: every point of the machine not yet taken
+    // was asked of the run that ended, and fails. Its phase and its wanted
+    // phase stay as they are: the machine runs again.
+    if crate::rules::thirteenth(state)
+        && doing == proto::Doing::Run
+        && matches!(machine.phase(), Phase::Running | Phase::Paused)
+    {
+        let open: Vec<String> = state
+            .table::<Points>()
+            .in_order()
+            .filter(|point| point.of == id && !point.ready && point.failed.is_none())
+            .filter(|point| state.table::<Taken>().get(&point.id).is_none())
+            .map(|point| point.id.clone())
+            .collect();
+        for point in open {
+            fail_point(state, &point, String::from(RUN_ENDED));
+        }
+        return Ok(Answer::of(machine_at(state, &id)?));
+    }
     // From the eleventh rules a worker calls off a start that keeps failing,
     // while the machine is still wanted up and has not run; and says that a
     // machine it ran ended by a fault, once it is stopped. Below them a
@@ -5430,6 +5451,10 @@ fn read_through<'a>(capture: &'a proto::HeldCapture, layer: &'a str) -> &'a str 
 
 /// Why a point fails whose disk can no longer be named: a disk of its
 /// machine was unplugged, or removed after that, before the worker took it.
+/// From the thirteenth rules, why a point fails whose machine's run ended,
+/// unseen by its worker, before the point was taken.
+const RUN_ENDED: &str = "its machine's run ended before the point was taken";
+
 const TAKEN_FROM_THE_MACHINE: &str =
     "a disk of its machine was taken from the machine before the point was taken";
 
