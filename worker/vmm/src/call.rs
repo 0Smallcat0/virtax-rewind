@@ -139,6 +139,14 @@ impl Watched {
     pub fn channel(&self) -> Channel {
         self.channel.clone()
     }
+
+    /// A connection kept with no watch, as a test's own to an init it runs.
+    pub fn unwatched(channel: Channel) -> Self {
+        Self {
+            channel,
+            _watch: tokio_util::sync::CancellationToken::new().drop_guard(),
+        }
+    }
 }
 
 /// A machine that is never held paused, for a connection made without one.
@@ -490,10 +498,7 @@ mod tests {
         let opened = std::cell::Cell::new(0);
         let open = || {
             opened.set(opened.get() + 1);
-            Watched {
-                channel: Endpoint::from_static("http://machine").connect_lazy(),
-                _watch: tokio_util::sync::CancellationToken::new().drop_guard(),
-            }
+            Watched::unwatched(Endpoint::from_static("http://machine").connect_lazy())
         };
         let mut connections = Connections::default();
         connections.of(on_its_own("/virtax.init.Init/Exec"), 1, open);
