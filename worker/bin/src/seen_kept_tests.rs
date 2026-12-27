@@ -335,3 +335,39 @@ fn a_file_a_vmm_names_through_a_link_is_kept_as_the_one_the_cache_holds() {
     );
     assert!(named.exists(), "{swept:?}");
 }
+
+#[tokio::test]
+async fn a_vmm_that_listens_and_does_not_say_in_time_stops_the_pass_and_one_gone_does_not() {
+    let vmms = tempfile::tempdir().unwrap();
+    // A vmm that listens and says nothing: held, as in the middle of a
+    // capture, for longer than the worker asks.
+    let slow = vmms.path().join("vmm.slow.sock");
+    let listening = std::os::unix::net::UnixListener::bind(&slow).unwrap();
+    // What is left of a vmm that ended: its socket, nothing listening.
+    let gone = vmms.path().join("vmm.gone.sock");
+    drop(std::os::unix::net::UnixListener::bind(&gone).unwrap());
+    let named = named_by_vmms(vmms.path()).await;
+    assert_eq!(
+        named.unanswered,
+        BTreeSet::from([slow.clone()]),
+        "{named:?}"
+    );
+    assert!(named.files.is_empty());
+    let cache = tempfile::tempdir().unwrap();
+    let old = seen(cache.path(), "af01", MIB, 30 * HOUR);
+    let swept = pass(cache.path(), None, &named, 0, &|| Some(0));
+    assert_eq!(
+        swept,
+        Swept::default(),
+        "nothing is removed while a vmm has not said"
+    );
+    assert!(old.exists());
+    drop(listening);
+    let named = named_by_vmms(vmms.path()).await;
+    assert!(
+        named.unanswered.is_empty(),
+        "sockets nothing listens on stop nothing: {named:?}"
+    );
+    let swept = pass(cache.path(), None, &named, 0, &|| Some(0));
+    assert_eq!(swept.removed, vec![old.clone()], "the pass goes on");
+}

@@ -256,31 +256,91 @@ const EVERY: Duration = Duration::from_secs(600);
 /// How long a vmm is given to say what assets its machine sees.
 const ASKING: Duration = Duration::from_secs(2);
 
-/// The files the vmms listening in `vmms` say their machines see now. Every
-/// vmm is asked, of this build or one before: a vmm before this build names
-/// the file its gained assets were kept in without mapping it, and a file a
-/// vmm names is one a capture, a hibernation or a move of its machine reads.
-/// A vmm that does not answer in time, or has no machine, names nothing.
-pub async fn named_by_vmms(vmms: &Path) -> BTreeSet<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(vmms) else {
-        return BTreeSet::new();
-    };
-    let mut named = BTreeSet::new();
-    for entry in entries.filter_map(Result::ok) {
-        let socket = entry.path();
-        if socket
-            .extension()
-            .is_none_or(|extension| extension != "sock")
-        {
-            continue;
-        }
-        let mut orders = crate::vmm::orders(&socket);
-        let asked = tokio::time::timeout(ASKING, orders.seen(virtax_vmm::SeenRequest {})).await;
-        if let Ok(Ok(seen)) = asked {
+/// How many vmms are asked at once.
+const ASKED_AT_ONCE: usize = 32;
+
+/// What the vmms here said their machines see.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Named {
+    /// The files they named.
+    pub files: BTreeSet<PathBuf>,
+    /// The sockets of the vmms that listen but did not say in time: a vmm in
+    /// the middle of a capture, a hibernation or a resize holds what it
+    /// would say with, and the file it names may be read next. While any is
+    /// here, nothing is removed.
+    pub unanswered: BTreeSet<PathBuf>,
+}
+
+/// What the vmm on `socket` says its machine sees.
+enum Said {
+    File(PathBuf),
+    /// It answered, and names no file: a spare, or a machine with no assets.
+    Nothing,
+    /// It listens and did not say in time, or failed to.
+    Unanswered,
+    /// Nothing listens there: what is left of a vmm that ended.
+    Gone,
+}
+
+async fn ask(socket: PathBuf) -> (PathBuf, Said) {
+    let mut orders = crate::vmm::orders(&socket);
+    let said = match tokio::time::timeout(ASKING, orders.seen(virtax_vmm::SeenRequest {})).await {
+        Ok(Ok(seen)) => {
             let file = seen.into_inner().file;
-            if !file.is_empty() {
-                named.insert(PathBuf::from(file));
+            match file.is_empty() {
+                true => Said::Nothing,
+                false => Said::File(PathBuf::from(file)),
             }
+        }
+        Ok(Err(status)) if status.code() == tonic::Code::FailedPrecondition => Said::Nothing,
+        _ if crate::vmm::listened(&socket) => Said::Unanswered,
+        _ => Said::Gone,
+    };
+    (socket, said)
+}
+
+/// What the vmms listening in `vmms` say their machines see now, all of
+/// them asked at once, [`ASKED_AT_ONCE`] at a time. Every vmm is asked, of
+/// this build or one before: a vmm before this build names the file its
+/// gained assets were kept in without mapping it, and a file a vmm names is
+/// one a capture, a hibernation or a move of its machine reads.
+pub async fn named_by_vmms(vmms: &Path) -> Named {
+    let mut named = Named::default();
+    let Ok(entries) = std::fs::read_dir(vmms) else {
+        return named;
+    };
+    let sockets: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|socket| {
+            socket
+                .extension()
+                .is_some_and(|extension| extension == "sock")
+        })
+        .collect();
+    let mut asking = tokio::task::JoinSet::new();
+    let mut sockets = sockets.into_iter();
+    loop {
+        while asking.len() < ASKED_AT_ONCE {
+            let Some(socket) = sockets.next() else {
+                break;
+            };
+            asking.spawn(ask(socket));
+        }
+        let Some(asked) = asking.join_next().await else {
+            break;
+        };
+        let Ok((socket, said)) = asked else {
+            continue;
+        };
+        match said {
+            Said::File(file) => {
+                named.files.insert(file);
+            }
+            Said::Unanswered => {
+                named.unanswered.insert(socket);
+            }
+            Said::Nothing | Said::Gone => {}
         }
     }
     named
@@ -289,14 +349,21 @@ pub async fn named_by_vmms(vmms: &Path) -> BTreeSet<PathBuf> {
 /// One pass over the assets seen in `cache`: what a build before kept in
 /// [`BEFORE`] is carried over, then the cache is swept, keeping what a
 /// process here maps, what a vmm `named`, and the assets of the guest's
-/// directories `guest` (made there if they are not yet).
+/// directories `guest` (made there if they are not yet). Nothing at all
+/// when a vmm that listens did not say what it names.
 pub fn pass(
     cache: &Path,
     guest: Option<&Path>,
-    named: &BTreeSet<PathBuf>,
+    named: &Named,
     budget: u64,
     free: &dyn Fn() -> Option<u64>,
 ) -> Swept {
+    // A vmm that did not say may name a file no one maps: nothing goes,
+    // and the next pass asks again.
+    if !named.unanswered.is_empty() {
+        return Swept::default();
+    }
+    let named = &named.files;
     let before = Path::new(BEFORE);
     let mut mapped_before = mapped_under(&before.join(SEEN));
     mapped_before.extend(
@@ -344,8 +411,13 @@ pub async fn keep(
     vmms: PathBuf,
     stop: tokio_util::sync::CancellationToken,
 ) {
+    let mut said_unanswered: BTreeSet<PathBuf> = BTreeSet::new();
     loop {
         let named = named_by_vmms(&vmms).await;
+        for socket in named.unanswered.difference(&said_unanswered) {
+            tracing::warn!(socket = %socket.display(), "a vmm here did not say what assets its machine sees: no assets seen here are removed until it does");
+        }
+        said_unanswered.clone_from(&named.unanswered);
         let (cache, guest) = (cache.clone(), guest.clone());
         let passed = tokio::task::spawn_blocking(move || {
             pass(&cache, guest.as_deref(), &named, BUDGET, &|| {

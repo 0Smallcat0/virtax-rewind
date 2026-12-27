@@ -10,7 +10,8 @@ async fn assets_a_vmm_names_stay_through_a_sweep_past_any_budget_and_the_machine
     let staged = Staged::up(56).await;
     staged.machine("mch-named", SMALL).await;
     let named = crate::seen_kept::named_by_vmms(&staged.directory.path().join("vmm")).await;
-    let [file] = named.iter().collect::<Vec<_>>()[..] else {
+    assert!(named.unanswered.is_empty(), "{named:?}");
+    let [file] = named.files.iter().collect::<Vec<_>>()[..] else {
         panic!("the machine's vmm names one file: {named:?}");
     };
     let file = file.clone();
