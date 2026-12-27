@@ -23,6 +23,8 @@ pub struct Serving<B> {
     pub workers: Arc<Workers>,
     pub gate: Arc<Gate>,
     pub mapped: Arc<super::Mapped>,
+    /// The volume served, for what is said of its requests.
+    pub volume: Arc<str>,
 }
 
 struct Shared<B> {
@@ -62,6 +64,11 @@ fn chain_at(memory: &GuestMemoryMmap, table: u64, size: u16, head: u16) -> Optio
     // indirect table no longer than the device takes.
     let (table, entries, most, mut at) = match first.refers_to_indirect_table() {
         true => {
+            // A table as the ring's iterator takes one: entries of 16
+            // bytes, at least one, and no next beside it.
+            if first.len() == 0 || !first.len().is_multiple_of(16) || first.has_next() {
+                return None;
+            }
             let entries = u16::try_from(first.len() / 16).ok()?;
             (first.addr().0, entries, CHAIN_MOST, 0)
         }
@@ -265,10 +272,11 @@ impl<B: Block> Shared<B> {
             match chain_at(memory, table, size, *head) {
                 Some(descriptors) => again.push((*head, descriptors)),
                 None => {
-                    tracing::error!(
+                    tracing::warn!(
+                        volume = %self.serving.volume,
                         queue = self.index,
                         head,
-                        "a request marked in flight is not a chain the ring could have given; it is not taken again"
+                        "a request marked in flight is not a chain the ring could have given (its guest changed it while the device held it): it is not taken again, and stays unanswered, so the guest waits for it until the machine is started again"
                     );
                 }
             }
