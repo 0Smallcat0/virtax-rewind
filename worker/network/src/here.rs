@@ -108,29 +108,6 @@ impl Nodes {
             .iter()
             .collect::<Result<_, _>>()
             .map_err(failed(names::NODES))?;
-        let gone: Vec<Address> = current
-            .keys()
-            .filter(|address| !wanted.contains_key(*address))
-            .copied()
-            .collect();
-        let added = wanted
-            .keys()
-            .filter(|address| !current.contains_key(*address))
-            .count();
-        // What is let go goes after what is taken, so that no address is
-        // reachable meanwhile; only when the map has no room for both is
-        // it let go first, since the host delivers it no longer.
-        let room_for_both = current.len() + added <= most::HOSTS as usize;
-        if !room_for_both {
-            self.forget_addresses(&gone)?;
-        }
-        for (address, kind) in &wanted {
-            if current.get(address) != Some(kind) {
-                self.map
-                    .insert(address, kind, 0)
-                    .map_err(not_kept(names::NODES, Ipv4Addr::from(*address).to_string()))?;
-            }
-        }
         let ranges: Vec<Range> = self
             .wide
             .keys()
@@ -140,11 +117,6 @@ impl Nodes {
                 length: u8::try_from(key.prefix_len()).unwrap_or(u8::MAX),
             })
             .collect();
-        let gone_ranges: Vec<Range> = ranges
-            .iter()
-            .filter(|range| !self.here.ranges.contains(range))
-            .copied()
-            .collect();
         let new_ranges: Vec<Range> = self
             .here
             .ranges
@@ -152,14 +124,94 @@ impl Nodes {
             .filter(|range| !ranges.contains(range))
             .copied()
             .collect();
-        let ranges_room = ranges.len() + new_ranges.len() <= most::WIDE as usize;
-        if !ranges_room {
-            self.forget_ranges(&gone_ranges)?;
+        let gone_ranges: Vec<Range> = ranges
+            .iter()
+            .filter(|range| !self.here.ranges.contains(range))
+            .copied()
+            .collect();
+        let gone: Vec<Address> = current
+            .keys()
+            .filter(|address| !wanted.contains_key(*address))
+            .copied()
+            .collect();
+        let added = wanted
+            .keys()
+            .filter(|address| !current.contains_key(*address))
+            .count();
+        // What is let go goes after what is taken, so that nothing the host
+        // still delivers is reachable meanwhile. A map with no room for both
+        // first lets go of what it may: a range as below, an address no
+        // range of the new set holds. When even that leaves no room, nothing
+        // is written.
+        let still_held = |address: Address| {
+            self.here
+                .ranges
+                .iter()
+                .any(|range| range.holds(Ipv4Addr::from(address)))
+        };
+        // Prefixes nest or do not meet: a gone range that covers a new range,
+        // or an address not kept yet, already keeps it and stays until it is
+        // in; one that a new range covers, or that meets nothing new, may go
+        // first, a new range covering it once it is in.
+        let ranges_first: Vec<Range> = if ranges.len() + new_ranges.len() > most::WIDE as usize {
+            gone_ranges
+                .iter()
+                .filter(|range| {
+                    !new_ranges.iter().any(|new| range.covers(*new))
+                        && !wanted
+                            .keys()
+                            .filter(|address| !current.contains_key(*address))
+                            .any(|address| range.holds(Ipv4Addr::from(*address)))
+                })
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let addresses_first: Vec<Address> = if current.len() + added > most::HOSTS as usize {
+            gone.iter()
+                .filter(|address| !still_held(**address))
+                .copied()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ranges_meanwhile = ranges.len() - ranges_first.len() + new_ranges.len();
+        if ranges_meanwhile > most::WIDE as usize {
+            return Err(Error::NoRoomMeanwhile {
+                name: names::WIDE,
+                held: ranges_meanwhile,
+                most: most::WIDE,
+                not_taken: some(new_ranges.iter().map(ToString::to_string)),
+            });
         }
+        let addresses_meanwhile = current.len() - addresses_first.len() + added;
+        if addresses_meanwhile > most::HOSTS as usize {
+            return Err(Error::NoRoomMeanwhile {
+                name: names::NODES,
+                held: addresses_meanwhile,
+                most: most::HOSTS,
+                not_taken: some(
+                    wanted
+                        .keys()
+                        .filter(|address| !current.contains_key(*address))
+                        .map(|address| Ipv4Addr::from(*address).to_string()),
+                ),
+            });
+        }
+        self.forget_ranges(&ranges_first)?;
+        self.forget_addresses(&addresses_first)?;
         for range in &new_ranges {
             self.wide
                 .insert(&key(*range), &node::HERE, 0)
                 .map_err(not_kept(names::WIDE, range.to_string()))?;
+        }
+        for (address, kind) in &wanted {
+            if current.get(address) != Some(kind) {
+                self.map
+                    .insert(address, kind, 0)
+                    .map_err(not_kept(names::NODES, Ipv4Addr::from(*address).to_string()))?;
+            }
         }
         let count = u32::try_from(self.here.ranges.len()).unwrap_or(u32::MAX);
         if count != 0 {
@@ -167,15 +219,11 @@ impl Nodes {
                 .set(0, &count, 0)
                 .map_err(failed(names::WIDE_HELD))?;
         }
-        if ranges_room {
-            self.forget_ranges(&gone_ranges)?;
-        }
+        self.forget_ranges(&gone_ranges)?;
         if count == 0 {
             self.held.set(0, &0, 0).map_err(failed(names::WIDE_HELD))?;
         }
-        if room_for_both {
-            self.forget_addresses(&gone)?;
-        }
+        self.forget_addresses(&gone)?;
         Ok(())
     }
 
@@ -197,6 +245,22 @@ impl Nodes {
             }
         }
         Ok(())
+    }
+}
+
+/// The first few of `all`, and how many more, to be told.
+fn some(all: impl Iterator<Item = String>) -> String {
+    const TOLD: usize = 8;
+    let all: Vec<String> = all.collect();
+    let told = all
+        .iter()
+        .take(TOLD)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match all.len().saturating_sub(TOLD) {
+        0 => told,
+        more => format!("{told} and {more} more"),
     }
 }
 
@@ -302,6 +366,30 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+
+    fn range(text: &str) -> Range {
+        let (first, length) = text.split_once('/').expect("a range");
+        Range {
+            first: first.parse().expect("an address"),
+            length: length.parse().expect("a length"),
+        }
+    }
+
+    #[test]
+    fn a_range_holds_its_own_addresses_and_covers_the_ranges_inside_it() {
+        let sixteen = range("198.18.0.0/16");
+        assert!(sixteen.holds(Ipv4Addr::new(198, 18, 255, 255)));
+        assert!(!sixteen.holds(Ipv4Addr::new(198, 19, 0, 0)));
+        assert!(!sixteen.covers(range("198.0.0.0/8")));
+        assert!(range("198.0.0.0/8").covers(sixteen));
+        assert!(sixteen.covers(range("198.18.128.0/17")));
+        assert!(sixteen.covers(sixteen));
+        assert!(!sixteen.covers(range("198.19.0.0/16")));
+        assert!(range("0.0.0.0/0").covers(sixteen));
+        assert!(range("198.18.0.1/32").holds(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(!range("198.18.0.1/32").holds(Ipv4Addr::new(198, 18, 0, 2)));
+        assert!(range("0.0.0.0/0").holds(Ipv4Addr::new(1, 2, 3, 4)));
+    }
 
     #[test]
     fn a_read_that_fails_is_done_again_without_another_change() {
