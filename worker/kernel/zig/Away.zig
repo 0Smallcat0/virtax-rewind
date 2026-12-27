@@ -410,6 +410,7 @@ export fn virtax_away_listed() callconv(.c) bool {
 }
 
 export fn virtax_away_read(slot: u64, into: *kernel.Page) callconv(.c) c_int {
+    if (kernel.away.failRead()) return -E.IO;
     if (kernel.away.keptCopy(slot, into)) return 0;
     beginReading();
     defer endReading();

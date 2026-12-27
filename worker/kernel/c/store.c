@@ -540,8 +540,15 @@ bool virtax_store_next_page(struct xarray *store, u64 *index)
 	return false;
 }
 
-struct page *virtax_store_read(struct xarray *store, u64 index, struct page *bounce)
+/*
+ * The page at `index` copied into `bounce`, or NULL: where the store has no
+ * page there (`*failed` 0), or where it is put away and its slot could not be
+ * read (`*failed` -EIO), the entry still that very writing. A page that cannot
+ * be read back is never given out as zeros: whatever asks for it fails.
+ */
+static struct page *virtax_store_read_or_fail(struct xarray *store, u64 index, struct page *bounce, int *failed)
 {
+	*failed = 0;
 	for (;;) {
 		u64 put_away;
 		struct page *page = virtax_store_get_held(store, index, &put_away);
@@ -567,9 +574,17 @@ struct page *virtax_store_read(struct xarray *store, u64 index, struct page *bou
 		if (virtax_store_entry(store, index) == put_away) {
 			if (read)
 				return bounce;
+			*failed = -EIO;
 			return NULL;
 		}
 	}
+}
+
+struct page *virtax_store_read(struct xarray *store, u64 index, struct page *bounce)
+{
+	int failed;
+
+	return virtax_store_read_or_fail(store, index, bounce, &failed);
 }
 
 int virtax_store_export(struct xarray *store, struct file *file)
@@ -592,7 +607,9 @@ int virtax_store_export(struct xarray *store, struct file *file)
 
 		if (xa_is_value(entry) && !xa_to_value(entry))
 			continue;
-		page = virtax_store_read(store, index, bounce);
+		page = virtax_store_read_or_fail(store, index, bounce, &error);
+		if (error)
+			goto out;
 		if (!page)
 			continue;
 		address = kmap_local_page(page);
