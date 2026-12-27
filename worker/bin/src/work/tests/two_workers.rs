@@ -3652,8 +3652,12 @@ async fn a_move_asked_of_a_run_that_ended_unseen_is_called_off_and_the_machine_r
 async fn a_point_left_untaken_at_the_twelfth_rules_is_failed_after_the_raise_by_its_name() {
     let mut bench = Bench::up(6, Some(cluster::Applies { from: 5, to: 12 })).await;
     let machine = "mch-named";
+    // And a second machine whose point is left untaken the same way, then
+    // stopped and started on the other worker before the raise.
+    let moved = "mch-named-away";
     bench.machine(machine, "worker-0").await;
-    {
+    bench.machine(moved, "worker-0").await;
+    for machine in [machine, moved] {
         let side = &mut bench.sides[0];
         if let Some(running) = side.worker.take() {
             running.stop.cancel();
@@ -3698,15 +3702,32 @@ async fn a_point_left_untaken_at_the_twelfth_rules_is_failed_after_the_raise_by_
         ))
         .await
         .expect("the capture is asked");
+    bench
+        .try_propose(cluster::change::Change::CaptureMachine(
+            cluster::CaptureMachine {
+                machine: moved.into(),
+                point: "pnt-named-away".into(),
+                made: None,
+                described: None,
+                disks: vec![cluster::CapturedDisk {
+                    name: "boot".into(),
+                    disk: "dsk-pnt-named-away".into(),
+                    live: "lyr-pnt-named-away".into(),
+                }],
+            },
+        ))
+        .await
+        .expect("the second capture is asked");
     let side = &mut bench.sides[0];
     side.start_worker(&bench.common, &bench.stop);
-    let point = |bench: &Bench| {
+    let point_named = |bench: &Bench, id: &str| {
         bench
             .agreed()
             .table::<virtax_cluster::state::Points>()
-            .get(&String::from("pnt-named"))
+            .get(&String::from(id))
             .cloned()
     };
+    let point = |bench: &Bench| point_named(bench, "pnt-named");
     tokio::time::timeout(PATIENCE, async {
         while bench
             .placed(machine)
@@ -3723,6 +3744,48 @@ async fn a_point_left_untaken_at_the_twelfth_rules_is_failed_after_the_raise_by_
         !untaken.ready && untaken.failed.is_none(),
         "untaken at the twelfth: {untaken:?}"
     );
+    // The second machine is stopped, which fails its open point in the
+    // stop's words, and started on worker-1: its point is let go here, never
+    // named, and never taken there.
+    bench
+        .until_on(moved, "worker-0", model::Phase::Running)
+        .await;
+    bench
+        .try_propose(cluster::change::Change::StopMachine(cluster::StopMachine {
+            machine: moved.into(),
+            force: true,
+            grace: 0,
+        }))
+        .await
+        .expect("the stop is asked");
+    tokio::time::timeout(PATIENCE, async {
+        while bench
+            .placed(moved)
+            .is_none_or(|placed| placed.phase() != model::Phase::Stopped)
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the second machine stops");
+    let away = point_named(&bench, "pnt-named-away").expect("there");
+    assert_eq!(
+        away.failed.as_deref(),
+        Some("its machine stopped before the point's state was kept"),
+        "a stop fails the point left open: {away:?}"
+    );
+    bench
+        .try_propose(cluster::change::Change::StartMachine(
+            cluster::StartMachine {
+                machine: moved.into(),
+                on: "worker-1".into(),
+            },
+        ))
+        .await
+        .expect("the start elsewhere is asked");
+    bench
+        .until_on(moved, "worker-1", model::Phase::Running)
+        .await;
     bench.restart_control().await;
     bench.raise(virtax_cluster::APPLIES.to).await;
     let failed = tokio::time::timeout(PATIENCE, async {
@@ -3736,6 +3799,13 @@ async fn a_point_left_untaken_at_the_twelfth_rules_is_failed_after_the_raise_by_
     .await
     .expect("the point is failed after the raise");
     assert_eq!(failed, "its machine's run ended before the point was taken");
+    let away = point_named(&bench, "pnt-named-away").expect("there");
+    assert_eq!(
+        away.failed.as_deref(),
+        Some("its machine stopped before the point's state was kept"),
+        "the point of the machine now elsewhere keeps the stop's words, never named: {away:?}"
+    );
+    assert!(!away.ready);
     assert_eq!(
         bench
             .placed(machine)

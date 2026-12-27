@@ -2743,7 +2743,27 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         let mut kept = lock(&self.untaken);
         let before = kept.clone();
         kept.extend(points);
-        kept.retain(|point| state.points.get(point).is_some_and(|point| !point.failed));
+        // A point whose machine is on another worker now is not this
+        // worker's to keep or to name: whatever becomes of it is that
+        // worker's and the cluster's.
+        let node = self.node();
+        let elsewhere = |point: &Point| {
+            state
+                .machines
+                .get(&point.of)
+                .and_then(|machine| machine.on.as_ref())
+                .is_some_and(|on| *on != node)
+        };
+        kept.retain(|id| match state.points.get(id) {
+            Some(point) if elsewhere(point) => {
+                tracing::info!(point = %id, machine = %point.of, "a point kept as never to be taken here is let go: its machine is on another worker now");
+                false
+            }
+            // A point failed or ready since is settled: nothing is kept or
+            // named of it any more.
+            Some(point) => !point.failed && !point.ready,
+            None => false,
+        });
         if *kept == before {
             return;
         }
@@ -2769,11 +2789,18 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         }
         let untaken: Vec<PointId> = lock(&self.untaken).iter().cloned().collect();
         let mut named = lock(&self.named_untaken);
+        let node = self.node();
         for point in untaken {
             let Some(of) = state.points.get(&point).map(|found| found.of.clone()) else {
                 continue;
             };
-            if !named.insert(point.clone()) {
+            // Named only while its machine is on this worker, or on none.
+            let here = state
+                .machines
+                .get(&of)
+                .and_then(|machine| machine.on.as_ref())
+                .is_none_or(|on| *on == node);
+            if !here || !named.insert(point.clone()) {
                 continue;
             }
             tracing::info!(%point, machine = %of, "a point asked of a run that ended unseen is named to the cluster, which fails it");
