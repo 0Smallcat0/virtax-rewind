@@ -212,6 +212,13 @@ impl Engine {
     ) -> Result<SeenFile, EngineError> {
         let any = AnyLayer::State(point.clone());
         let (name, directory, file) = self.assets_file(point, part)?;
+        // One making of these assets at a time: one that waited finds them
+        // made.
+        let door = self.seen_here.door(&name);
+        let _making = door.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(here) = self.assets_here(point, part)? {
+            return Ok(here);
+        }
         let (at, end, len) = assets_span(header, part).ok_or_else(|| {
             EngineError::Corrupt(
                 any.clone(),
@@ -237,6 +244,8 @@ impl Engine {
             what: format!("writing the assets {name} into {}", directory.display()),
             source,
         })?;
+        // Made from bytes that match the checksum their keep wrote.
+        self.seen_here.check(&name);
         Ok(SeenFile { assets: name, file })
     }
 
@@ -262,14 +271,35 @@ impl Engine {
         Ok((name, directory, file))
     }
 
-    /// The assets `part` names, when they are on this worker already.
+    /// The assets `part` names, when they are on this worker already and
+    /// hold what their name says: a file is never taken as them only
+    /// because it is there. Each is read whole for its hash once in this
+    /// engine's life (the first time it is asked for, unless it was made
+    /// here); one that does not hold what its name says, or cannot be read,
+    /// is none, and is made again from the pool over it.
     fn assets_here(
         &self,
         point: &PointId,
         part: &AssetsPart,
     ) -> Result<Option<SeenFile>, EngineError> {
         let (name, _, file) = self.assets_file(point, part)?;
-        Ok(file.exists().then_some(SeenFile { assets: name, file }))
+        if !file.exists() {
+            return Ok(None);
+        }
+        if !self.seen_here.checked(&name) {
+            match holds_named(&file, &name) {
+                Ok(true) => self.seen_here.check(&name),
+                Ok(false) => {
+                    tracing::warn!(%point, assets = %name, file = %file.display(), "this worker's copy of the assets a state was taken on does not hold what its name says: it is made again from the pool");
+                    return Ok(None);
+                }
+                Err(error) => {
+                    tracing::warn!(%point, assets = %name, file = %file.display(), %error, "this worker's copy of the assets a state was taken on cannot be read: it is made again from the pool");
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(SeenFile { assets: name, file }))
     }
 
     fn pinned_state_file(&self, point: &PointId) -> PathBuf {
@@ -692,6 +722,65 @@ fn packed(seen: &SeenFile) -> Result<(AssetsPart, Vec<u8>), EngineError> {
     Ok((part, bytes))
 }
 
+/// The assets seen here found to hold what their names say in this
+/// engine's life, and a door a name for making them from the pool.
+#[derive(Default)]
+pub struct SeenHere {
+    checked: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    doors: std::sync::Mutex<BTreeMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
+}
+
+impl SeenHere {
+    fn checked(&self, name: &str) -> bool {
+        self.checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name)
+    }
+
+    fn check(&self, name: &str) {
+        self.checked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned());
+    }
+
+    /// The door of the assets `name`: one a name, kept for the engine's
+    /// life (one a set of assets this worker was asked to make).
+    fn door(&self, name: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+        std::sync::Arc::clone(
+            self.doors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(name.to_owned())
+                .or_default(),
+        )
+    }
+}
+
+/// Whether `file` holds what the assets `name` are: its SHA-256, as the
+/// vmm reads it, is the name.
+fn holds_named(file: &std::path::Path, name: &str) -> std::io::Result<bool> {
+    use sha2::Digest as _;
+    use std::io::Read as _;
+    let mut read = std::fs::File::open(file)?;
+    let mut hash = sha2::Sha256::new();
+    let mut chunk = vec![0; 1 << 20];
+    loop {
+        let length = read.read(&mut chunk)?;
+        if length == 0 {
+            break;
+        }
+        hash.update(&chunk[..length]);
+    }
+    let found: String = hash
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(found == name)
+}
+
 /// Where the assets beside a state begin and end in its stream, and their
 /// length: None when they would reach past the end of a stream, which no
 /// keep writes.
@@ -748,9 +837,6 @@ fn unpacked(
 ) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
     let damaged = || std::io::Error::other("the assets kept in the pool are damaged");
-    if file.exists() {
-        return Ok(());
-    }
     if bytes.get(..4) != Some(PACKED.as_slice()) {
         return Err(damaged());
     }

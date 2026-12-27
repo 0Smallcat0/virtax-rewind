@@ -188,6 +188,10 @@ pub struct Engine {
     pub(super) keeping: Mutex<BTreeSet<PointId>>,
     /// What the seen files were packed as lately, for the next keep on them.
     pub(super) seen_packed: super::state::SeenPacked,
+    /// The assets seen here, by name, found to hold what their names say
+    /// (or made here from the pool) in this engine's life; and one door a
+    /// name, so that one assets file is made from the pool at a time.
+    pub(super) seen_here: super::state::SeenHere,
     /// The keeps of points' states ordered and not ended yet, each counted:
     /// told kept with those under way, as a keep waiting its turn may still
     /// write the state.
@@ -281,6 +285,7 @@ impl Engine {
             memory_work: Mutex::new(HashMap::new()),
             keeping: Mutex::new(BTreeSet::new()),
             seen_packed: super::state::SeenPacked::default(),
+            seen_here: super::state::SeenHere::default(),
             keeps_ordered: Mutex::default(),
             importing: Mutex::new(BTreeSet::new()),
             saves: Mutex::new(HashMap::new()),

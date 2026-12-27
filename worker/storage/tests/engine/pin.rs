@@ -224,7 +224,15 @@ fn a_layer_pinned_again_is_told_again_as_it_is() {
     assert_eq!(pinned(&place, &v0()).last(), Some(&(true, 0)));
 }
 
-const ASSETS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// The name of assets holding `bytes`, as the vmm names them: their
+/// SHA-256.
+fn named(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 /// Point `p-0`'s state kept on worker-0 with the assets it was taken on:
 /// the state, and the assets' bytes.
@@ -241,7 +249,7 @@ fn state_kept(place: &Place) -> (Vec<u8>, Vec<u8>) {
             &point(),
             &state,
             Some(&SeenFile {
-                assets: ASSETS.to_owned(),
+                assets: named(&assets),
                 file,
             }),
         )
@@ -276,7 +284,7 @@ fn a_pinned_state_comes_with_its_assets_and_is_fetched_from_here_with_the_pool_g
         .expect("fetched from here");
     assert_eq!(fetched, state);
     let seen = seen.expect("the assets it was taken on");
-    assert_eq!(seen.assets, ASSETS);
+    assert_eq!(seen.assets, named(&assets));
     assert!(std::fs::read(&seen.file).expect("the assets here") == assets);
     assert_eq!(
         pool.reads.load(Ordering::SeqCst),
@@ -1290,8 +1298,7 @@ fn assets_said_to_reach_past_the_end_of_a_stream_are_refused_as_damaged() {
     let engine = place.worker("worker-1");
     let refused = engine
         .fetch_state_seeing(&point(), true)
-        .err()
-        .expect("refused");
+        .expect_err("refused");
     assert!(
         refused.to_string().contains("reach past"),
         "it says why: {refused}"
@@ -1300,4 +1307,86 @@ fn assets_said_to_reach_past_the_end_of_a_stream_are_refused_as_damaged() {
         .fetch_state(&point())
         .expect("the state itself is still read");
     let _ = engine.stop();
+}
+
+/// A copy of the assets a state was taken on, on a worker's disk under
+/// their name, that does not hold what the name says (some of it zeros,
+/// at its full size): it is never taken as them only because it is there;
+/// the next fetch with them makes it again from the pool, whole.
+#[test]
+fn a_copy_of_assets_that_does_not_hold_what_its_name_says_is_made_again() {
+    let place = Place::small();
+    let (_, assets) = state_kept(&place);
+    let engine = place.worker("worker-1");
+    let (_, seen) = engine.fetch_state_seeing(&point(), true).expect("fetched");
+    let file = seen.expect("the assets").file;
+    let _ = engine.stop();
+    drop(engine);
+    {
+        use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
+        let mut permissions = std::fs::metadata(&file).expect("the file").permissions();
+        permissions.set_mode(0o644);
+        std::fs::set_permissions(&file, permissions).expect("writable");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .expect("the file")
+            .write_all_at(&vec![0; 4096 * 16], 4096 * 4)
+            .expect("torn");
+    }
+    assert!(std::fs::read(&file).expect("the file") != assets, "torn");
+    let again = place.worker("worker-1");
+    let (_, seen) = again
+        .fetch_state_seeing(&point(), true)
+        .expect("fetched again");
+    assert!(
+        std::fs::read(seen.expect("the assets").file).expect("the file") == assets,
+        "made again whole"
+    );
+    let _ = again.stop();
+}
+
+/// Fetches of one state with its assets at once on a worker that has none
+/// of it: each ends with the assets whole, and the assets are read from the
+/// pool once, the fetches after the first finding them made.
+#[test]
+fn fetches_of_one_state_with_its_assets_at_once_read_the_assets_once() {
+    let place = Place::small();
+    let (state, assets) = state_kept(&place);
+    let read_by = |node: &str, with_assets: usize| {
+        let pool = Going::new(place.base());
+        let engine = place.worker_on(node, Arc::clone(&pool) as Arc<dyn PoolIo>);
+        let before = pool.bytes.load(Ordering::SeqCst);
+        let start = std::sync::Barrier::new(with_assets.max(1));
+        std::thread::scope(|scope| {
+            let fetches: Vec<_> = (0..with_assets.max(1))
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        engine.fetch_state_seeing(&point(), with_assets > 0)
+                    })
+                })
+                .collect();
+            for fetch in fetches {
+                let (fetched, seen) = fetch.join().expect("joined").expect("fetched");
+                assert_eq!(fetched, state);
+                if with_assets > 0 {
+                    let file = seen.expect("the assets").file;
+                    assert!(std::fs::read(file).expect("the file") == assets, "whole");
+                }
+            }
+        });
+        let read = pool.bytes.load(Ordering::SeqCst) - before;
+        let _ = engine.stop();
+        read
+    };
+    let state_alone = read_by("worker-1", 0);
+    let with_assets = read_by("worker-2", 1);
+    let assets_alone = with_assets - state_alone;
+    let at_once = read_by("worker-3", 4);
+    assert_eq!(
+        at_once,
+        4 * state_alone + assets_alone,
+        "the assets are read once: {at_once} bytes for four, {state_alone} for the state, {assets_alone} for the assets"
+    );
 }
