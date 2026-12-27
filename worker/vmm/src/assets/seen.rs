@@ -13,7 +13,7 @@ use super::erofs::{BadPlan, Image};
 use crate::proto::saved::Plan;
 
 const MAGIC: &[u8; 8] = b"virtax-a";
-const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 1;
 const FIXED: u64 = 20;
 const PAGE: u64 = 4096;
 const CHUNK: usize = 1 << 20;
@@ -139,6 +139,14 @@ pub fn open(path: &Path) -> Result<Opened, Unseen> {
             "it is {size} bytes, not the {} its plan needs",
             at + image.bytes()
         )));
+    }
+    // Found again: said used, for the worker's sweep, by its modification
+    // time, which no read moves and no mount option (noatime, relatime)
+    // leaves out. Nothing else reads it: the image is named by what it holds.
+    if let Err(error) =
+        file.set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
+    {
+        tracing::debug!(file = %path.display(), %error, "the assets found again are not said used");
     }
     Ok(Opened { file, image, at })
 }

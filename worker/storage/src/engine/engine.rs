@@ -182,6 +182,8 @@ pub struct Engine {
     forgot: std::sync::atomic::AtomicU64,
     pub(super) memory_work: Mutex<HashMap<MemoryLayerName, InUse>>,
     pub(super) keeping: Mutex<BTreeSet<PointId>>,
+    /// What the seen files were packed as lately, for the next keep on them.
+    pub(super) seen_packed: super::state::SeenPacked,
     /// The keeps of points' states ordered and not ended yet, each counted:
     /// told kept with those under way, as a keep waiting its turn may still
     /// write the state.
@@ -274,6 +276,7 @@ impl Engine {
             forgot: std::sync::atomic::AtomicU64::new(0),
             memory_work: Mutex::new(HashMap::new()),
             keeping: Mutex::new(BTreeSet::new()),
+            seen_packed: super::state::SeenPacked::default(),
             keeps_ordered: Mutex::default(),
             importing: Mutex::new(BTreeSet::new()),
             saves: Mutex::new(HashMap::new()),
@@ -3857,6 +3860,12 @@ impl Engine {
                 tracing::warn!(layer = %layer.name, %error, "a layer was not written out to this worker's disk");
             }
         }
+    }
+
+    /// How many bytes of packed assets this engine keeps for the points
+    /// taken on them, and the most it keeps on this host.
+    pub fn packed_assets(&self) -> (u64, u64) {
+        (self.seen_packed.held(), self.seen_packed.most())
     }
 
     pub fn left_to_push(&self) -> Vec<LayerName> {
