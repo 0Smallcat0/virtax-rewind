@@ -34,7 +34,8 @@ const TYPING_WAIT: Duration = Duration::from_millis(250);
 /// given the bytes and answers how many the machine took, with the bytes
 /// back. While the machine takes none of them (paused, or reading nothing)
 /// it waits longer between tries, up to [`TYPING_WAIT`]; what is typed
-/// ends when the vmm stops or when the stream ends, taken or not.
+/// ends when the vmm stops or when the stream ends, cleanly or cut, taken
+/// or not.
 async fn typing<S, T, F>(typed: S, stopping: CancellationToken, type_in: T)
 where
     S: Stream<Item = Result<proto::ConsoleRequest, Status>> + Unpin,
@@ -64,7 +65,8 @@ where
             };
             tokio::select! {
                 () = stopping.cancelled() => return,
-                None = typed.peek() => return,
+                // Its end, clean or cut (a reset call yields an error).
+                None | Some(Err(_)) = typed.peek() => return,
                 () = tokio::time::sleep(wait) => {}
             }
         }
