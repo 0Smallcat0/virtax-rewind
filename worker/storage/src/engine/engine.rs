@@ -2380,14 +2380,15 @@ impl Engine {
                 body: None,
             };
         }
+        let held = layout.held(&found.map);
         let body = match MapHeader::decode(&head) {
-            Ok(header)
-                if header.tag == tag(name.as_str())
-                    && header.stream_bytes() - BLOCK_U64 <= body_at_most =>
-            {
-                let mut body = vec![0; (header.stream_bytes() - BLOCK_U64) as usize];
-                Some(layout.read(&found.map, BLOCK_U64, &mut body).map(|()| body))
-            }
+            Ok(header) if header.tag == tag(name.as_str()) => header
+                .body_within(held)
+                .filter(|len| u64::try_from(*len).is_ok_and(|len| len <= body_at_most))
+                .map(|len| {
+                    let mut body = vec![0; len];
+                    layout.read(&found.map, BLOCK_U64, &mut body).map(|()| body)
+                }),
             Ok(_) | Err(_) => None,
         };
         MapRead {
@@ -2411,13 +2412,26 @@ impl Engine {
                 return Ok(None);
             }
         };
+        if header.body_bytes().is_none() {
+            return Err(EngineError::Corrupt(
+                AnyLayer::Disk(name.clone()),
+                format!(
+                    "its map claims {} extents, more than any map holds",
+                    header.extents
+                ),
+            ));
+        }
         let readable = match map.body {
             Some(read) => read,
             None => {
                 let layout = Stream {
                     segment: self.shared.segment,
                 };
-                let mut body = vec![0; (header.stream_bytes() - BLOCK_U64) as usize];
+                let Some(len) = header.body_within(layout.held(&found.map)) else {
+                    tracing::info!(layer = %name, extents = header.extents, "a frozen layer's map claims more than its places in the pool hold: it is not whole there");
+                    return Ok(None);
+                };
+                let mut body = vec![0; len];
                 layout.read(&found.map, BLOCK_U64, &mut body).map(|()| body)
             }
         };

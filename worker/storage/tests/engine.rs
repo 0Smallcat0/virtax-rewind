@@ -5192,6 +5192,9 @@ mod power_loss;
 #[path = "engine/warm_bench.rs"]
 mod warm_bench;
 
+#[path = "engine/claims.rs"]
+mod claims;
+
 struct CrashingAtFrozen {
     inner: Arc<View>,
     armed: Arc<AtomicBool>,
