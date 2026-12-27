@@ -4015,6 +4015,13 @@ impl Engine {
         (self.seen_packed.held(), self.seen_packed.most())
     }
 
+    /// How many times a copy of assets seen here was read whole for its
+    /// hash: for a test.
+    #[cfg(feature = "testing")]
+    pub fn assets_hashed(&self) -> u64 {
+        self.seen_here.hashed()
+    }
+
     pub fn left_to_push(&self) -> Vec<LayerName> {
         self.pushing
             .lock()

@@ -1390,3 +1390,158 @@ fn fetches_of_one_state_with_its_assets_at_once_read_the_assets_once() {
         "the assets are read once: {at_once} bytes for four, {state_alone} for the state, {assets_alone} for the assets"
     );
 }
+
+/// Tears the pool's copy of point p-0's assets (a byte of their data) and
+/// writes the checksum the torn bytes have into the state's header, sealed
+/// again: as a keep of a torn copy on its worker left it in the pool.
+fn tear_the_pools_assets(place: &Place) {
+    use virtax_storage::engine::BLOCK;
+    let room = place.segment - BLOCK as u64;
+    let mut at_of = std::collections::BTreeMap::new();
+    for (_, at) in place.record.places_of(&AnyLayer::State(point())) {
+        let mut block = vec![0; BLOCK];
+        place.pool_read(at, &mut block);
+        let header =
+            virtax_storage::engine::SegmentHeader::decode(&block).expect("a segment's header");
+        at_of.insert(header.ordinal, at);
+    }
+    let spans = |from: u64, len: u64| {
+        let mut spans = Vec::new();
+        let mut at = from;
+        while at < from + len {
+            let step = (room - at % room).min(from + len - at);
+            let ordinal = u32::try_from(at / room).expect("an ordinal");
+            spans.push((at_of[&ordinal] + BLOCK as u64 + at % room, step));
+            at += step;
+        }
+        spans
+    };
+    let read = |from: u64, len: u64| {
+        let mut bytes = Vec::new();
+        for (at, step) in spans(from, len) {
+            let mut part = vec![0; usize::try_from(step).expect("a length")];
+            place.pool_read(at, &mut part);
+            bytes.extend_from_slice(&part);
+        }
+        bytes
+    };
+    let write = |from: u64, bytes: &[u8]| {
+        let mut done = 0;
+        for (at, step) in spans(from, bytes.len() as u64) {
+            let step = usize::try_from(step).expect("a length");
+            place.pool_write(at, &bytes[done..done + step]);
+            done += step;
+        }
+    };
+    let mut head = read(0, BLOCK as u64);
+    assert_eq!(&head[..4], b"VXSV", "the state's header");
+    let state_len = u64::from_le_bytes(head[16..24].try_into().expect("eight bytes"));
+    let assets_len = u64::from_le_bytes(head[32..40].try_into().expect("eight bytes"));
+    let at = BLOCK as u64 + state_len.next_multiple_of(BLOCK as u64);
+    let mut packed = read(at, assets_len);
+    assert_eq!(&packed[..4], b"VXAS", "the packed assets");
+    packed[BLOCK + 10] ^= 0xff;
+    write(at, &packed);
+    head[40..44].copy_from_slice(&crc32c::crc32c(&packed).to_le_bytes());
+    let sum = crc32c::crc32c(&head[..BLOCK - 4]);
+    head[BLOCK - 4..].copy_from_slice(&sum.to_le_bytes());
+    write(0, &head);
+}
+
+/// The files of assets anywhere under `dir`.
+fn assets_files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut looking = vec![dir.to_path_buf()];
+    while let Some(dir) = looking.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                looking.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "assets")
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The pool's copy of a state's assets torn, with the checksum it has in
+/// the state's header (as a keep of a torn copy left it): fetching the
+/// state with its assets is refused as not holding what their name says,
+/// no file of them is made or served, and asked again it is refused
+/// without the copy being read again.
+#[test]
+fn a_pool_copy_of_assets_that_does_not_hold_what_its_name_says_is_refused() {
+    let place = Place::small();
+    let _ = state_kept(&place);
+    tear_the_pools_assets(&place);
+    let pool = Going::new(place.base());
+    let engine = place.worker_on("worker-1", Arc::clone(&pool) as Arc<dyn PoolIo>);
+    let before = pool.bytes.load(Ordering::SeqCst);
+    let refused = engine
+        .fetch_state_seeing(&point(), true)
+        .expect_err("refused");
+    let first = pool.bytes.load(Ordering::SeqCst) - before;
+    assert!(
+        refused
+            .to_string()
+            .contains("do not hold what their name says"),
+        "it says why: {refused}"
+    );
+    let worker = place.dir.path().join("worker-1");
+    assert!(assets_files_under(&worker).is_empty(), "nothing is made");
+    let before = pool.bytes.load(Ordering::SeqCst);
+    engine
+        .fetch_state_seeing(&point(), true)
+        .expect_err("refused again");
+    let again = pool.bytes.load(Ordering::SeqCst) - before;
+    let before = pool.bytes.load(Ordering::SeqCst);
+    engine
+        .fetch_state(&point())
+        .expect("the state itself is still read");
+    let state_alone = pool.bytes.load(Ordering::SeqCst) - before;
+    assert!(first > state_alone, "the first time, the copy is read");
+    assert_eq!(
+        again, state_alone,
+        "the copy refused is not read again: {again} bytes, {first} the first time"
+    );
+    let _ = engine.stop();
+}
+
+/// A copy of assets here whose hash was found wrong, and which the pool
+/// cannot make again: it is not read whole again while it is the same
+/// file, fetch after fetch.
+#[test]
+fn a_copy_here_whose_hash_was_found_wrong_is_not_read_again_while_it_is_the_same() {
+    let place = Place::small();
+    let _ = state_kept(&place);
+    let engine = place.worker("worker-1");
+    let (_, seen) = engine.fetch_state_seeing(&point(), true).expect("fetched");
+    let file = seen.expect("the assets").file;
+    let _ = engine.stop();
+    drop(engine);
+    {
+        use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
+        let mut permissions = std::fs::metadata(&file).expect("the file").permissions();
+        permissions.set_mode(0o644);
+        std::fs::set_permissions(&file, permissions).expect("writable");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .expect("the file")
+            .write_all_at(&[0xff; 64], 4096 * 4)
+            .expect("torn");
+    }
+    tear_the_pools_assets(&place);
+    let again = place.worker("worker-1");
+    for _ in 0..3 {
+        again
+            .fetch_state_seeing(&point(), true)
+            .expect_err("neither copy holds what the name says");
+    }
+    assert_eq!(again.assets_hashed(), 1, "read whole for its hash once");
+    let _ = again.stop();
+}

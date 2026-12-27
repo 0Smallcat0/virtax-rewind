@@ -210,14 +210,37 @@ impl Engine {
         header: &StateHeader,
         part: &AssetsPart,
     ) -> Result<SeenFile, EngineError> {
-        let any = AnyLayer::State(point.clone());
         let (name, directory, file) = self.assets_file(point, part)?;
         // One making of these assets at a time: one that waited finds them
         // made.
-        let door = self.seen_here.door(&name);
-        let _making = door.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(here) = self.assets_here(point, part)? {
+        self.seen_here.with_door(&name, || {
+            self.make_assets(point, places, header, part, &name, &directory, &file)
+        })
+    }
+
+    /// Makes the assets `part` names from the pool as `file`, under their
+    /// door, unless they are here already. What is unpacked is hashed as it
+    /// is written and renamed into place only if the hash is the name: the
+    /// pool's copy is never taken as the assets only because its checksum
+    /// matches what was packed. A copy of the pool refused once is refused
+    /// again without being read.
+    #[allow(clippy::too_many_arguments)]
+    fn make_assets(
+        &self,
+        point: &PointId,
+        places: &BTreeMap<u32, PoolPlace>,
+        header: &StateHeader,
+        part: &AssetsPart,
+        name: &str,
+        directory: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<SeenFile, EngineError> {
+        let any = AnyLayer::State(point.clone());
+        if let Some(here) = self.assets_here_under_door(point, name, file) {
             return Ok(here);
+        }
+        if let Some(why) = self.seen_here.refused(name, part) {
+            return Err(EngineError::Corrupt(any, why));
         }
         let (at, end, len) = assets_span(header, part).ok_or_else(|| {
             EngineError::Corrupt(
@@ -239,14 +262,27 @@ impl Engine {
                 "the assets beside it do not match their checksum".to_owned(),
             ));
         }
-        let written = unpacked(&bytes, &directory, &file);
-        written.map_err(|source| EngineError::Io {
-            what: format!("writing the assets {name} into {}", directory.display()),
-            source,
-        })?;
-        // Made from bytes that match the checksum their keep wrote.
-        self.seen_here.check(&name);
-        Ok(SeenFile { assets: name, file })
+        match unpacked(&bytes, name, directory, file) {
+            Ok(()) => {}
+            Err(source) if source.kind() == std::io::ErrorKind::InvalidData => {
+                let why = format!("the pool's copy of the assets beside it: {source}");
+                tracing::error!(%point, assets = %name, %why, "the assets a state was taken on cannot be made from the pool");
+                self.seen_here.refuse(name, part, &why);
+                return Err(EngineError::Corrupt(any, why));
+            }
+            Err(source) => {
+                return Err(EngineError::Io {
+                    what: format!("writing the assets {name} into {}", directory.display()),
+                    source,
+                });
+            }
+        }
+        // Renamed into place only once its hash was found to be its name.
+        self.seen_here.check(name);
+        Ok(SeenFile {
+            assets: name.to_owned(),
+            file: file.to_path_buf(),
+        })
     }
 
     /// The name of the assets `part` names, the directory the assets seen
@@ -274,9 +310,10 @@ impl Engine {
     /// The assets `part` names, when they are on this worker already and
     /// hold what their name says: a file is never taken as them only
     /// because it is there. Each is read whole for its hash once in this
-    /// engine's life (the first time it is asked for, unless it was made
-    /// here); one that does not hold what its name says, or cannot be read,
-    /// is none, and is made again from the pool over it.
+    /// engine's life, under its door (the first time it is asked for, unless
+    /// it was made here, hashed as it was written); one that does not hold
+    /// what its name says, or cannot be read, is none, and is made again
+    /// from the pool over it.
     fn assets_here(
         &self,
         point: &PointId,
@@ -286,20 +323,56 @@ impl Engine {
         if !file.exists() {
             return Ok(None);
         }
-        if !self.seen_here.checked(&name) {
-            match holds_named(&file, &name) {
-                Ok(true) => self.seen_here.check(&name),
-                Ok(false) => {
-                    tracing::warn!(%point, assets = %name, file = %file.display(), "this worker's copy of the assets a state was taken on does not hold what its name says: it is made again from the pool");
-                    return Ok(None);
-                }
-                Err(error) => {
-                    tracing::warn!(%point, assets = %name, file = %file.display(), %error, "this worker's copy of the assets a state was taken on cannot be read: it is made again from the pool");
-                    return Ok(None);
-                }
+        if self.seen_here.checked(&name) {
+            return Ok(Some(SeenFile { assets: name, file }));
+        }
+        Ok(self
+            .seen_here
+            .with_door(&name, || self.assets_here_under_door(point, &name, &file)))
+    }
+
+    /// [`Self::assets_here`], its door held. A file whose hash was found
+    /// wrong is not read again while it is the same file (its inode, length
+    /// and time of change).
+    fn assets_here_under_door(
+        &self,
+        point: &PointId,
+        name: &str,
+        file: &std::path::Path,
+    ) -> Option<SeenFile> {
+        let here = || SeenFile {
+            assets: name.to_owned(),
+            file: file.to_path_buf(),
+        };
+        if !file.exists() {
+            return None;
+        }
+        if self.seen_here.checked(name) {
+            return Some(here());
+        }
+        let key = FileKey::of(file);
+        if key.is_some() && self.seen_here.wrong(name) == key {
+            return None;
+        }
+        self.seen_here
+            .hashed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match holds_named(file, name) {
+            Ok(true) => {
+                self.seen_here.check(name);
+                Some(here())
+            }
+            Ok(false) => {
+                tracing::warn!(%point, assets = %name, file = %file.display(), "this worker's copy of the assets a state was taken on does not hold what its name says: it is made again from the pool");
+                self.seen_here.found_wrong(name, key);
+                None
+            }
+            Err(error) => {
+                tracing::warn!(%point, assets = %name, file = %file.display(), %error, "this worker's copy of the assets a state was taken on cannot be read: it is made again from the pool");
+                self.seen_here.found_wrong(name, key);
+                None
             }
         }
-        Ok(Some(SeenFile { assets: name, file }))
     }
 
     fn pinned_state_file(&self, point: &PointId) -> PathBuf {
@@ -687,6 +760,7 @@ fn packed(seen: &SeenFile) -> Result<(AssetsPart, Vec<u8>), EngineError> {
     let len = file.metadata().map_err(io_error(reading()))?.len();
     let mut data = Vec::new();
     let mut extents: Vec<(u64, u64)> = Vec::new();
+    let mut hash = ZerosBetween::default();
     for (at, length) in self::extents(&file, len) {
         let mut read = vec![0; length as usize];
         file.read_exact_at(&mut read, at)
@@ -696,12 +770,20 @@ fn packed(seen: &SeenFile) -> Result<(AssetsPart, Vec<u8>), EngineError> {
                 continue;
             }
             let start = at + (index * BLOCK) as u64;
+            hash.data(start, page);
             match extents.last_mut() {
                 Some((from, length)) if *from + *length == start => *length += page.len() as u64,
                 _ => extents.push((start, page.len() as u64)),
             }
             data.extend_from_slice(page);
         }
+    }
+    if hash.named(len) != seen.assets {
+        return Err(EngineError::Invalid(format!(
+            "the assets {} in {} do not hold what their name says: they are not kept",
+            seen.assets,
+            seen.file.display()
+        )));
     }
     let mut bytes = Vec::new();
     bytes.extend_from_slice(PACKED);
@@ -723,11 +805,37 @@ fn packed(seen: &SeenFile) -> Result<(AssetsPart, Vec<u8>), EngineError> {
 }
 
 /// The assets seen here found to hold what their names say in this
-/// engine's life, and a door a name for making them from the pool.
+/// engine's life, those found not to (by the file they were then), the
+/// pool's copies refused, and a door a name for looking at them and making
+/// them.
 #[derive(Default)]
 pub struct SeenHere {
     checked: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    wrong: std::sync::Mutex<BTreeMap<String, FileKey>>,
+    refused: std::sync::Mutex<BTreeMap<String, (u64, u32, String)>>,
     doors: std::sync::Mutex<BTreeMap<String, std::sync::Arc<std::sync::Mutex<()>>>>,
+    /// How many times a copy here was read whole for its hash.
+    hashed: std::sync::atomic::AtomicU64,
+}
+
+/// A file as it is now: its inode, length and time of change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileKey {
+    ino: u64,
+    len: u64,
+    changed: (i64, i64),
+}
+
+impl FileKey {
+    fn of(file: &std::path::Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = std::fs::metadata(file).ok()?;
+        Some(Self {
+            ino: metadata.ino(),
+            len: metadata.len(),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
 }
 
 impl SeenHere {
@@ -739,22 +847,131 @@ impl SeenHere {
     }
 
     fn check(&self, name: &str) {
+        self.wrong
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
         self.checked
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_owned());
     }
 
-    /// The door of the assets `name`: one a name, kept for the engine's
-    /// life (one a set of assets this worker was asked to make).
-    fn door(&self, name: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
-        std::sync::Arc::clone(
+    /// The file `name` was when its hash was last found wrong.
+    fn wrong(&self, name: &str) -> Option<FileKey> {
+        self.wrong
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .copied()
+    }
+
+    fn found_wrong(&self, name: &str, key: Option<FileKey>) {
+        if let Some(key) = key {
+            self.wrong
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(name.to_owned(), key);
+        }
+    }
+
+    /// Why the pool's copy `part` of the assets `name` was refused, if it
+    /// was: the same copy (its length and checksum) is not read again.
+    fn refused(&self, name: &str, part: &AssetsPart) -> Option<String> {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .filter(|(len, crc, _)| (*len, *crc) == (part.len, part.crc))
+            .map(|(_, _, why)| why.clone())
+    }
+
+    fn refuse(&self, name: &str, part: &AssetsPart, why: &str) {
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), (part.len, part.crc, why.to_owned()));
+    }
+
+    /// Runs `run` behind the door of the assets `name`, one at a time a
+    /// name; the door is let go once no one holds or waits for it.
+    fn with_door<T>(&self, name: &str, run: impl FnOnce() -> T) -> T {
+        let door = std::sync::Arc::clone(
             self.doors
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .entry(name.to_owned())
                 .or_default(),
-        )
+        );
+        let ran = {
+            let _in = door.lock().unwrap_or_else(PoisonError::into_inner);
+            run()
+        };
+        let mut doors = self.doors.lock().unwrap_or_else(PoisonError::into_inner);
+        if std::sync::Arc::strong_count(&door) == 2 {
+            doors.remove(name);
+        }
+        ran
+    }
+
+    #[cfg(feature = "testing")]
+    pub(super) fn hashed(&self) -> u64 {
+        self.hashed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many doors are held: for a test.
+    #[cfg(test)]
+    fn doors(&self) -> usize {
+        self.doors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
+/// The SHA-256 of a file given as its data in order, each part at where it
+/// is, what lies between them and after the last zeros: a file with holes,
+/// as the vmm reads it.
+#[derive(Default)]
+struct ZerosBetween {
+    hash: sha2::Sha256,
+    at: u64,
+}
+
+impl ZerosBetween {
+    const ZEROS: [u8; 1 << 16] = [0; 1 << 16];
+
+    fn zeros_to(&mut self, to: u64) {
+        use sha2::Digest as _;
+        while self.at < to {
+            let length = (to - self.at).min(Self::ZEROS.len() as u64) as usize;
+            self.hash.update(&Self::ZEROS[..length]);
+            self.at += length as u64;
+        }
+    }
+
+    /// `bytes` at `at`, which is not before what came before.
+    fn data(&mut self, at: u64, bytes: &[u8]) {
+        use sha2::Digest as _;
+        self.zeros_to(at);
+        self.hash.update(bytes);
+        self.at += bytes.len() as u64;
+    }
+
+    /// Where the next part may begin.
+    fn at(&self) -> u64 {
+        self.at
+    }
+
+    /// The name of a file `len` long with what was given in it.
+    fn named(mut self, len: u64) -> String {
+        use sha2::Digest as _;
+        self.zeros_to(len);
+        self.hash
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }
 
@@ -830,13 +1047,22 @@ fn write_whole(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// Writes the packed assets `bytes` as `file`, renamed into place only if
+/// what it holds hashes to `name`. Damaged bytes, or ones that do not hold
+/// what the name says, are an error of kind InvalidData, and make nothing.
 fn unpacked(
     bytes: &[u8],
+    name: &str,
     directory: &std::path::Path,
     file: &std::path::Path,
 ) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
-    let damaged = || std::io::Error::other("the assets kept in the pool are damaged");
+    let damaged = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the assets kept in the pool are damaged",
+        )
+    };
     if bytes.get(..4) != Some(PACKED.as_slice()) {
         return Err(damaged());
     }
@@ -854,20 +1080,31 @@ fn unpacked(
     let table = 20usize
         .checked_add(count.checked_mul(EXTENT).ok_or_else(damaged)?)
         .ok_or_else(damaged)?;
+    if table > bytes.len() {
+        return Err(damaged());
+    }
     std::fs::create_dir_all(directory)?;
     let (making, out) = making_beside(directory, file)?;
     let mut from = table.next_multiple_of(BLOCK);
+    let mut hash = ZerosBetween::default();
     let written = (|| {
         for index in 0..count {
             let at = number(20 + index * EXTENT)?;
             let length = usize::try_from(number(28 + index * EXTENT)?).map_err(|_| damaged())?;
             let to = from.checked_add(length).ok_or_else(damaged)?;
             let data = bytes.get(from..to).ok_or_else(damaged)?;
-            if at.checked_add(length as u64).is_none_or(|end| end > len) {
+            if at < hash.at() || at.checked_add(length as u64).is_none_or(|end| end > len) {
                 return Err(damaged());
             }
+            hash.data(at, data);
             out.write_all_at(data, at)?;
             from = to;
+        }
+        if hash.named(len) != name {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "they do not hold what their name says",
+            ));
         }
         out.set_len(len)?;
         out.sync_all()
@@ -887,11 +1124,18 @@ mod seen_packed_tests {
 
     const ASSETS: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    /// The name of assets holding `bytes`, as the vmm names them.
+    fn named(bytes: &[u8]) -> String {
+        let mut hash = ZerosBetween::default();
+        hash.data(0, bytes);
+        hash.named(bytes.len() as u64)
+    }
+
     fn seen_at(dir: &std::path::Path, name: &str, data: &[u8]) -> SeenFile {
         let file = dir.join(name);
         std::fs::write(&file, data).expect("the assets");
         SeenFile {
-            assets: ASSETS.to_owned(),
+            assets: named(data),
             file,
         }
     }
@@ -927,12 +1171,13 @@ mod seen_packed_tests {
     #[test]
     fn a_changed_seen_file_is_packed_again() {
         let dir = tempfile::tempdir().expect("a directory");
-        let seen = seen_at(dir.path(), "a.assets", &data(3, 1 << 20));
+        let mut seen = seen_at(dir.path(), "a.assets", &data(3, 1 << 20));
         let cache = SeenPacked::default();
         let (_, first) = cache.packed(&seen).expect("packed");
         // Written again in place, the same length: its times change.
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&seen.file, data(9, 1 << 20)).expect("written over");
+        seen.assets = named(&data(9, 1 << 20));
         let (part, second) = cache.packed(&seen).expect("packed again");
         assert_ne!(&first[..], &second[..], "the new bytes");
         let (fresh_part, fresh) = packed(&seen).expect("packed afresh");
@@ -941,6 +1186,7 @@ mod seen_packed_tests {
         let aside = dir.path().join("b.assets");
         std::fs::write(&aside, data(17, 1 << 19)).expect("another file");
         std::fs::rename(&aside, &seen.file).expect("put in its place");
+        seen.assets = named(&data(17, 1 << 19));
         let (_, third) = cache.packed(&seen).expect("packed a third time");
         assert_eq!(&third[..], &packed(&seen).expect("afresh").1[..]);
         let (packs, kept) = cache.counts();
@@ -1033,7 +1279,8 @@ mod seen_packed_tests {
         let seen = seen_at(dir.path(), "source.assets", &source);
         let (_, bytes) = packed(&seen).expect("packed");
         let into = dir.path().join("seen");
-        let file = into.join(format!("{ASSETS}.assets"));
+        let name = seen.assets.clone();
+        let file = into.join(format!("{name}.assets"));
         for _ in 0..20 {
             let _ = std::fs::remove_file(&file);
             let start = std::sync::Barrier::new(8);
@@ -1042,7 +1289,7 @@ mod seen_packed_tests {
                     .map(|_| {
                         scope.spawn(|| {
                             start.wait();
-                            unpacked(&bytes, &into, &file)
+                            unpacked(&bytes, &name, &into, &file)
                         })
                     })
                     .collect();
@@ -1102,7 +1349,7 @@ mod seen_packed_tests {
                 .join("seen")
                 .join(format!("{at}-{length}.assets"));
             assert!(
-                unpacked(&bytes, &dir.path().join("seen"), &file).is_err(),
+                unpacked(&bytes, ASSETS, &dir.path().join("seen"), &file).is_err(),
                 "damaged"
             );
             assert!(!file.exists(), "nothing is made");
@@ -1131,5 +1378,85 @@ mod seen_packed_tests {
         );
         let past = part(u64::MAX - BLOCK_U64);
         assert_eq!(assets_span(&header(past), &past), None);
+    }
+
+    /// A seen file whose hash is not its name is not packed: no keep puts
+    /// such a copy in the pool.
+    #[test]
+    fn assets_whose_hash_is_not_their_name_are_not_packed() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut seen = seen_at(dir.path(), "a.assets", &data(3, 1 << 20));
+        assert!(packed(&seen).is_ok(), "named by what it holds: packed");
+        seen.assets = named(&data(4, 1 << 20));
+        let refused = packed(&seen).expect_err("not packed");
+        assert!(
+            refused
+                .to_string()
+                .contains("do not hold what their name says"),
+            "it says why: {refused}"
+        );
+    }
+
+    /// A packing whose bytes are whole (a checksum would match them) but
+    /// do not hold what the name it is unpacked as says: unpacking refuses
+    /// it as invalid data and makes nothing, no file and nothing beside.
+    #[test]
+    fn a_packing_that_does_not_hold_what_its_name_says_is_unpacked_into_nothing() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let whole = data(3, 1 << 20);
+        let mut torn = whole.clone();
+        torn[5 << 12..9 << 12].fill(0);
+        let seen = seen_at(dir.path(), "torn.assets", &torn);
+        let (_, bytes) = packed(&seen).expect("the torn file packed under its own name");
+        let into = dir.path().join("seen");
+        let name = named(&whole);
+        let file = into.join(format!("{name}.assets"));
+        let refused = unpacked(&bytes, &name, &into, &file).expect_err("refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!file.exists(), "no file");
+        assert_eq!(
+            std::fs::read_dir(&into).expect("the directory").count(),
+            0,
+            "nothing beside it"
+        );
+        unpacked(&bytes, &seen.assets, &into, &into.join("torn.assets"))
+            .expect("as its own name, it is unpacked");
+    }
+
+    /// A table said to be longer than the packed bytes that hold it is
+    /// damaged, before any number past them is taken.
+    #[test]
+    fn a_table_longer_than_its_bytes_is_damaged_and_makes_nothing() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(PACKED);
+        bytes.extend_from_slice(&(BLOCK as u64).to_le_bytes());
+        bytes.extend_from_slice(&(((usize::MAX - 20) / EXTENT) as u64).to_le_bytes());
+        bytes.resize(BLOCK, 0);
+        let into = dir.path().join("seen");
+        let file = into.join(format!("{ASSETS}.assets"));
+        let refused = unpacked(&bytes, ASSETS, &into, &file).expect_err("damaged");
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!file.exists(), "nothing is made");
+    }
+
+    /// The door of a name is let go once no one holds or waits for it: the
+    /// doors kept are only those in use.
+    #[test]
+    fn a_door_is_let_go_once_no_one_holds_it() {
+        let here = SeenHere::default();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let (here, start) = (&here, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    here.with_door(if index % 2 == 0 { "a" } else { "b" }, || {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    });
+                });
+            }
+        });
+        assert_eq!(here.doors(), 0, "no door kept");
     }
 }
