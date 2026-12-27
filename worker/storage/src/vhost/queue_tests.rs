@@ -163,28 +163,73 @@ fn a_chain_taken_again_is_held_to_what_the_device_takes() {
     );
 }
 
-/// A request taken again through an indirect table is taken as the ring's
-/// iterator takes one: a table of no entries, one whose length is not a
-/// whole number of entries, and an indirect descriptor that also names a
-/// next are none of them a chain the ring could have given.
+/// A shape of chain, by its name and what writes it.
+type Shape = (&'static str, fn(&GuestMemoryMmap));
+
+/// What the ring's own iterator gives at a head, as its first take sees it.
+fn ring_gives(memory: &GuestMemoryMmap) -> Vec<(u64, u32, u16, u16)> {
+    offer(memory, 0, 0);
+    let mut queue = queue();
+    let chain = queue
+        .pop_descriptor_chain(memory)
+        .expect("the head is offered");
+    chain.map(described).collect()
+}
+
+fn described(descriptor: virtio_queue::desc::split::Descriptor) -> (u64, u32, u16, u16) {
+    (
+        descriptor.addr().0,
+        descriptor.len(),
+        descriptor.flags(),
+        descriptor.next(),
+    )
+}
+
+/// A request taken again from the vmm's region is the chain the ring's
+/// iterator gave when it was first taken, whatever its shape: an indirect
+/// head with a next, a table of no entries or of a length not of whole
+/// entries, a second indirect table inside one, a next past its table, and
+/// a chain that loops in the ring until its steps run out.
 #[test]
-fn a_chain_taken_again_holds_its_indirect_table_to_what_the_ring_takes() {
-    let memory = memory();
-    indirect(&memory, 2, 2);
-    assert_eq!(
-        chain_at(&memory, TABLE, SIZE, 0).map(|chain| chain.len()),
-        Some(2),
-        "a table of whole entries"
-    );
-    // Its first entry a chain of one: on its own, a request the ring could
-    // give.
-    descriptor(&memory, INDIRECT, BUFFERS, 512, WRITE, 0);
-    for (len, flags, what) in [
-        (0, REFERS, "a table of no entries"),
-        (24, REFERS, "a table of a length that is not whole entries"),
-        (32, REFERS | NEXT, "an indirect descriptor with a next"),
-    ] {
-        descriptor(&memory, TABLE, INDIRECT, len, flags, 1);
-        assert!(chain_at(&memory, TABLE, SIZE, 0).is_none(), "{what}");
+fn a_chain_taken_again_is_the_chain_the_ring_gave() {
+    let shapes: [Shape; 8] = [
+        ("an indirect table of whole entries", |memory| {
+            indirect(memory, 2, 2)
+        }),
+        ("an indirect head with a next", |memory| {
+            indirect(memory, 2, 2);
+            descriptor(memory, TABLE, INDIRECT, 32, REFERS | NEXT, 1);
+        }),
+        ("a table of no entries", |memory| {
+            indirect(memory, 2, 2);
+            descriptor(memory, TABLE, INDIRECT, 0, REFERS, 0);
+        }),
+        ("a table not of whole entries", |memory| {
+            indirect(memory, 2, 2);
+            descriptor(memory, TABLE, INDIRECT, 24, REFERS, 0);
+        }),
+        ("a second indirect table inside one", |memory| {
+            indirect(memory, 3, 3);
+            descriptor(memory, INDIRECT + 16, INDIRECT, 32, REFERS | NEXT, 2);
+        }),
+        ("a next past its table", |memory| {
+            indirect(memory, 2, 2);
+            descriptor(memory, INDIRECT + 16, BUFFERS, 512, WRITE | NEXT, 7);
+        }),
+        ("a chain of one in the ring", |memory| {
+            descriptor(memory, TABLE, BUFFERS, 512, WRITE, 0);
+        }),
+        ("a chain that loops in the ring", |memory| {
+            descriptor(memory, TABLE, BUFFERS, 512, WRITE | NEXT, 1);
+            descriptor(memory, TABLE + 16, BUFFERS, 512, WRITE | NEXT, 0);
+        }),
+    ];
+    for (shape, write) in shapes {
+        let memory = memory();
+        write(&memory);
+        let given = ring_gives(&memory);
+        let again = chain_at(&memory, TABLE, SIZE, 0)
+            .map(|chain| chain.into_iter().map(described).collect::<Vec<_>>());
+        assert_eq!(again, Some(given), "{shape}");
     }
 }
