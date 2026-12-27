@@ -38,6 +38,9 @@ pub struct Hotplug {
     /// The machine whose lines it raises: none for a test of what is said
     /// on its registers alone.
     vm: Option<Arc<VmFd>>,
+    /// For a test: every raise fails, as KVM refusing the line would.
+    #[cfg(test)]
+    refusing: std::sync::atomic::AtomicBool,
     line: u32,
     /// The line a change of the slots is raised on: `line`, unless the
     /// architecture tells its slots elsewhere (arm64: the guest module's).
@@ -74,6 +77,8 @@ impl Hotplug {
             slots_line: line,
             takes_away: true,
             late: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            refusing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -90,6 +95,8 @@ impl Hotplug {
             slots_line: 0,
             takes_away: true,
             late: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            refusing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -107,8 +114,19 @@ impl Hotplug {
         self
     }
 
+    /// For a test: every raise from now on fails.
+    #[cfg(test)]
+    pub fn refuse_raises(&self) {
+        self.refusing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Notes `event` and raises its line, a new edge for each change.
     pub fn raise(&self, event: Event) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.refusing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("the line is refused, for a test"));
+        }
         lock(&self.pending).events |= event as u32;
         let line = match event {
             Event::Slots => self.slots_line,

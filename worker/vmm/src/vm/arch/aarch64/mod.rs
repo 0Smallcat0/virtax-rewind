@@ -301,7 +301,7 @@ mod machine {
         }
     }
 
-    pub use super::clock::Clock;
+    pub use super::clock::{Clock, Timer};
 
     /// Tells a machine carried on: its generation changed, and, when it was
     /// started by kernel and its guest module is there to take it (`module`),
@@ -422,7 +422,12 @@ mod machine {
         Later,
     }
 
-    pub fn firmware_devices(_ports: &mut Bus, _how: &Boot) {}
+    pub fn firmware_devices(
+        _ports: &mut Bus,
+        _how: &Boot,
+        _timer: &std::sync::Arc<std::sync::Mutex<super::clock::Timer>>,
+    ) {
+    }
 
     pub fn boot(
         memory: &GuestMemoryMmap,

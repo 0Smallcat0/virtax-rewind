@@ -231,8 +231,6 @@ fn settings(nets: &[(&str, &str)]) -> Vec<virtax_init_proto::init::NetSettings> 
             largest: 1500,
             name_servers: Vec::new(),
             routes: Vec::new(),
-            // Never carried: it had no address before.
-            former: String::new(),
         })
         .collect()
 }
