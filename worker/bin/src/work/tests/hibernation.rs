@@ -24,6 +24,7 @@ use super::*;
 
 mod fits;
 mod order;
+mod run;
 mod store;
 use crate::real::{Fitted, Real};
 

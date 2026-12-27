@@ -3581,3 +3581,66 @@ async fn a_move_to_a_worker_with_too_little_memory_for_the_machine_is_called_off
         .await;
     bench.down().await;
 }
+
+/// A move asked of a machine whose process on the worker it moves from is
+/// gone, as after that worker started again: nothing of the run that ended
+/// is there to send, so the move is called off, and the machine runs again
+/// where it was, from its disks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_asked_of_a_run_that_ended_unseen_is_called_off_and_the_machine_runs_where_it_was() {
+    let mut bench = Bench::up(5, None).await;
+    let machine = "mch-move-ended";
+    bench.machine(machine, "worker-0").await;
+    {
+        let side = &mut bench.sides[0];
+        if let Some(running) = side.worker.take() {
+            running.stop.cancel();
+            let _ = running.working.await;
+            running.runtime.shutdown_background();
+        }
+        let socket = {
+            let mut running = side.processes.running.lock().unwrap();
+            let socket = running
+                .iter()
+                .find(|(_, (_, vmm))| {
+                    vmm.0
+                        .lock()
+                        .unwrap()
+                        .holding
+                        .as_ref()
+                        .is_some_and(|(held, _)| held.id == machine)
+                })
+                .map(|(socket, _)| socket.clone())
+                .expect("its vmm");
+            let (stop, _) = running.remove(&socket).expect("there");
+            stop.cancel();
+            socket
+        };
+        while socket.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    bench
+        .move_to(machine, "worker-1", Hold::Generous)
+        .await
+        .expect("the move is asked");
+    let side = &mut bench.sides[0];
+    side.start_worker(&bench.common, &bench.stop);
+    let settled = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(placed) = bench.placed(machine).filter(|placed| {
+                placed.moving.is_none()
+                    && placed.arriving.is_none()
+                    && placed.phase() == model::Phase::Running
+            }) {
+                return placed;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the move is called off and the machine runs");
+    assert_eq!(settled.on.as_deref(), Some("worker-0"), "{settled:?}");
+    assert_eq!(settled.wanted(), model::Phase::Running, "{settled:?}");
+    bench.down().await;
+}
