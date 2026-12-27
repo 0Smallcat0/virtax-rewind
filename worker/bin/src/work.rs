@@ -1534,6 +1534,18 @@ fn is_a_start(wanted: &Machine) -> bool {
     wanted.phase == Phase::Stopped
 }
 
+/// Why a machine's vmm ended, when a signal this worker did not send ended
+/// it: the kernel's OOM killer sends SIGKILL, as a person's kill may.
+fn ended_by_the_host(signal: i32) -> String {
+    match nix::sys::signal::Signal::try_from(signal) {
+        Ok(nix::sys::signal::Signal::SIGKILL) => String::from(
+            "the host ended the machine's process (SIGKILL); the host may have run out of memory",
+        ),
+        Ok(named) => format!("the host ended the machine's process ({})", named.as_str()),
+        Err(_) => format!("the host ended the machine's process (signal {signal})"),
+    }
+}
+
 /// Why a machine's vmm ended by a fault, when the vmm said nothing of it.
 const FAULTED: &str = "its vmm ended by a fault";
 
@@ -8189,6 +8201,23 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Err(error) => {
                 tracing::warn!(%id, "the machine's vmm is gone: nothing listens on its socket ({error:#})");
                 running.phase = Phase::Stopped;
+                let socket = running.socket.clone();
+                // Its end is told as soon as its process is waited for, which
+                // may come a moment after its socket is gone.
+                let mut signalled = None;
+                for _ in 0..10 {
+                    signalled = self.parts.processes.signalled(&socket);
+                    if signalled.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if let Some(signal) = signalled {
+                    let why = ended_by_the_host(signal);
+                    tracing::warn!(%id, signal, "{why}");
+                    self.why_ended = Some(why);
+                    self.faulted = true;
+                }
             }
         }
         Ok(())

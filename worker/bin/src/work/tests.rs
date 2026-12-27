@@ -2044,6 +2044,8 @@ impl Vmm for FakeVmm {
 #[derive(Clone, Default)]
 struct FakeProcesses {
     running: Arc<Mutex<BTreeMap<PathBuf, (CancellationToken, FakeVmm)>>>,
+    /// The signals that ended vmms the worker did not end, by their sockets.
+    signalled: Arc<Mutex<BTreeMap<PathBuf, i32>>>,
     begun: Begun,
     silent: Silent,
     stops: Stops,
@@ -2206,6 +2208,10 @@ impl Processes for FakeProcesses {
             .await
         });
         Ok(())
+    }
+
+    fn signalled(&self, socket: &Path) -> Option<i32> {
+        self.signalled.lock().unwrap().remove(socket)
     }
 
     async fn end(&self, socket: &Path, within: Duration) -> anyhow::Result<()> {
