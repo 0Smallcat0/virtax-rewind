@@ -2942,6 +2942,22 @@ fn last_sent(kernel: &mut Kernel, machine: Address, ago: Duration) {
         .expect("the record is there");
 }
 
+/// The coarse monotonic clock, which a node's UDP records are kept by
+/// (`bpf_ktime_get_coarse_ns`): the same as [`since_boot`] to within a tick.
+fn since_boot_coarse() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes one timespec, which lives across the call.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_COARSE, &raw mut now) };
+    assert_eq!(read, 0, "the coarse monotonic clock");
+    Duration::new(
+        u64::try_from(now.tv_sec).expect("a time"),
+        u32::try_from(now.tv_nsec).expect("nanoseconds"),
+    )
+}
+
 /// When either side of `machine`'s UDP flow last sent, as its record says.
 fn sent_at(kernel: &mut Kernel, machine: Address) -> Duration {
     let at = kernel
@@ -2978,8 +2994,23 @@ fn a_udp_flow_a_node_opened_is_answered_until_two_minutes_after_either_side_last
 
     node_sends(&mut kernel);
     into_the_host(&answer(&mut kernel));
+    let never_opened = from_machine(
+        SENDER,
+        THIS_HOST,
+        protocol::UDP,
+        &segment(protocol::UDP, MACHINE_PORT + 1, NODE_PORT, 0, b"opens"),
+    );
+    dropped(&kernel.sent_by_the_machine(&never_opened), reason::NODE);
+    last_sent(&mut kernel, SENDER, Duration::from_millis(500));
+    let kept = sent_at(&mut kernel, SENDER);
+    into_the_host(&answer(&mut kernel));
+    assert_eq!(
+        sent_at(&mut kernel, SENDER),
+        kept,
+        "a time kept under a second ago is not written again"
+    );
     last_sent(&mut kernel, SENDER, a_little_less);
-    let before = since_boot();
+    let before = since_boot_coarse();
     into_the_host(&answer(&mut kernel));
     assert!(
         sent_at(&mut kernel, SENDER) >= before,
@@ -2993,7 +3024,7 @@ fn a_udp_flow_a_node_opened_is_answered_until_two_minutes_after_either_side_last
     node_sends(&mut kernel);
     into_the_host(&answer(&mut kernel));
     last_sent(&mut kernel, SENDER, a_little_more);
-    let before = since_boot();
+    let before = since_boot_coarse();
     node_sends(&mut kernel);
     assert!(
         sent_at(&mut kernel, SENDER) >= before,
