@@ -29,7 +29,10 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// How often a connection to a control node is asked whether the node is
 /// still there, and how long its answer may take: a node gone silent is
 /// called no more within about six seconds, and a ping is a few bytes on a
-/// connection that carries calls anyway, never a call's cost.
+/// connection that carries calls anyway, never a call's cost. The API as the
+/// outside reaches it is never pinged: what answers there is the operator's
+/// own balancer, which may count pings and end the connection for them, and
+/// there is no other node to move to.
 const PING_EVERY: Duration = Duration::from_secs(3);
 const PING_ANSWER: Duration = Duration::from_secs(3);
 
@@ -349,16 +352,22 @@ fn endpoint(at: SocketAddr) -> Endpoint {
         .path_and_query("/")
         .build()
         .expect("a socket address is an authority");
-    wide(Endpoint::from(uri))
+    pinged(wide(Endpoint::from(uri)))
+}
+
+/// A control node's own endpoint, followed: pinged whether or not a call is
+/// open, so that one gone silent is let go and its calls go to another.
+fn pinged(endpoint: Endpoint) -> Endpoint {
+    endpoint
+        .http2_keep_alive_interval(PING_EVERY)
+        .keep_alive_timeout(PING_ANSWER)
+        .keep_alive_while_idle(true)
 }
 
 pub(crate) fn wide(endpoint: Endpoint) -> Endpoint {
     endpoint
         .initial_stream_window_size(Some(8 << 20))
         .initial_connection_window_size(Some(16 << 20))
-        .http2_keep_alive_interval(PING_EVERY)
-        .keep_alive_timeout(PING_ANSWER)
-        .keep_alive_while_idle(true)
 }
 
 async fn follow(shared: Arc<Shared>, at: SocketAddr, carry: Carry) {

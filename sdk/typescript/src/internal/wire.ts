@@ -392,6 +392,9 @@ const channelOptions: grpc.ChannelOptions = {
   "grpc.keepalive_timeout_ms": 3_000,
   "grpc.keepalive_permit_without_calls": 1,
 };
+// The API as the outside reaches it is never pinged: what answers there is the operator's own balancer, which may
+// count pings and end the connection for them, and there is no other node to move to.
+const outsideOptions: grpc.ChannelOptions = { "grpc-node.flow_control_window": flowWindow };
 
 function hostPort(address: string, port: number): string {
   return address.includes(":") ? `[${address}]:${port}` : `${address}:${port}`;
@@ -479,7 +482,7 @@ export class Wire {
     let client = this.#clients.get(target);
     if (client === undefined) {
       const credentials = outside.fake !== undefined ? grpc.credentials.createInsecure() : grpc.credentials.createSsl(outside.roots ?? null);
-      client = new grpc.Client(target, credentials, channelOptions);
+      client = new grpc.Client(target, credentials, outsideOptions);
       this.#clients.set(target, client);
     }
     return client;
