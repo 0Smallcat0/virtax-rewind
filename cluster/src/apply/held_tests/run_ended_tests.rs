@@ -110,3 +110,83 @@ fn from_the_thirteenth_rules_a_run_ended_unseen_fails_its_points_and_the_machine
         );
     }
 }
+
+/// The worker's word, its run ended unseen, naming one point of `machine`.
+fn run_ended_naming(state: &mut State, machine: &str, point: &str) {
+    done::<proto::Placed>(report(
+        state,
+        Reported::Stayed(proto::reported::Stayed {
+            machine: String::from(machine),
+            why: String::from("the machine's process was gone when its worker came to it"),
+            doing: proto::Doing::Run.into(),
+            point: String::from(point),
+            at: None,
+        }),
+    ));
+}
+
+/// From the thirteenth rules a Run word that names a point fails that point
+/// alone, while it is the machine's and open; below them, or for a point of
+/// another machine, one already failed, or one taken, it changes nothing.
+#[test]
+fn from_the_thirteenth_rules_a_run_ended_naming_a_point_fails_that_point_alone() {
+    for (rules, failed) in [
+        (12, None),
+        (
+            13,
+            Some("its machine's run ended before the point was taken"),
+        ),
+    ] {
+        let mut state = at(rules);
+        disk(&mut state, "d1");
+        disk(&mut state, "d2");
+        done::<proto::Placed>(apply(&mut state, efi_machine("m1", "d1", "10.1.0.2")));
+        done::<proto::Placed>(apply(&mut state, efi_machine("m2", "d2", "10.1.0.3")));
+        transition(&mut state, "m1", Phase::Running);
+        transition(&mut state, "m2", Phase::Running);
+        captured(&mut state, "p1");
+        captured(&mut state, "p2");
+        run_ended_naming(&mut state, "m2", "p1");
+        assert_eq!(
+            point(&state, "p1").failed,
+            None,
+            "at rules {rules}: of another machine"
+        );
+        run_ended_naming(&mut state, "m1", "p1");
+        assert_eq!(
+            point(&state, "p1").failed.as_deref(),
+            failed,
+            "at rules {rules}"
+        );
+        assert_eq!(
+            point(&state, "p2").failed,
+            None,
+            "at rules {rules}: only the point named"
+        );
+        let m1 = machine_of(&state, "m1").expect("the machine").clone();
+        assert_eq!((m1.phase(), m1.wanted()), (Phase::Running, Phase::Running));
+        assert_eq!(m1.called_off, None);
+    }
+    let mut state = at(13);
+    disk(&mut state, "d1");
+    done::<proto::Placed>(apply(&mut state, efi_machine("m1", "d1", "10.1.0.2")));
+    transition(&mut state, "m1", Phase::Running);
+    captured(&mut state, "p1");
+    run_ended_naming(&mut state, "m1", "p1");
+    let failed = point(&state, "p1").failed;
+    run_ended_naming(&mut state, "m1", "p1");
+    assert_eq!(
+        point(&state, "p1").failed,
+        failed,
+        "a point failed already keeps its why"
+    );
+    captured(&mut state, "p3");
+    let Ok(_) = state.put::<Taken>(proto::PointTaken {
+        point: String::from("p3"),
+        taken: Some(proto::Taken::default()),
+        kept: false,
+        machine: String::new(),
+    });
+    run_ended_naming(&mut state, "m1", "p3");
+    assert_eq!(point(&state, "p3").failed, None, "a point taken is left");
+}

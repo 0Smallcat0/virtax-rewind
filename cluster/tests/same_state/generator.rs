@@ -4144,6 +4144,36 @@ impl Log {
                 }),
                 None,
             );
+            // And one asked of a run that ended unseen below them, named by
+            // the worker once the cluster is at the thirteenth: it fails that
+            // point alone.
+            let named = format!("{machine}.named{round}");
+            self.push(C::CaptureMachine(proto::CaptureMachine {
+                machine: m(),
+                point: named.clone(),
+                disks: ["boot", "data"]
+                    .into_iter()
+                    .map(|name| proto::CapturedDisk {
+                        name: String::from(name),
+                        disk: format!("{named}-{name}"),
+                        live: format!("{named}-{name}-live"),
+                    })
+                    .collect(),
+                ..Default::default()
+            }));
+            self.stamped(
+                on,
+                Reported::Stayed(proto::reported::Stayed {
+                    machine: m(),
+                    why: String::from(
+                        "the machine's process was gone when its worker came to it: that run ended, and the machine is started again",
+                    ),
+                    doing: proto::Doing::Run as i32,
+                    point: named,
+                    at: self.time(),
+                }),
+                None,
+            );
         }
         // From the eleventh rules a block is not taken from a paused
         // machine: the unplug while it is paused is refused.

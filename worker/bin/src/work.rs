@@ -1153,6 +1153,11 @@ struct Shared<C, P> {
     /// the end was first found, and a capture asked while the start is tried
     /// again is of the run to come.
     ended_unseen: Mutex<BTreeSet<MachineId>>,
+    /// The points of `untaken` this run of the program named to the cluster,
+    /// from the thirteenth rules, as asked of a run that ended unseen: each
+    /// is named once, and dropped from `untaken` once the cluster has it
+    /// failed.
+    named_untaken: Mutex<BTreeSet<PointId>>,
     /// The machines the cluster brought back here from a worker that did not
     /// run them, whose disks and packets are still to be taken back: their
     /// switch is settled already, by the bringing back, so nothing of the
@@ -2521,6 +2526,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
 
     fn prune_arriving(&self, state: &State) {
         self.untaken(std::iter::empty(), state);
+        self.name_untaken(state);
         let node = self.node();
         let holding: BTreeSet<MachineId> = lock(&self.held)
             .0
@@ -2737,7 +2743,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         let mut kept = lock(&self.untaken);
         let before = kept.clone();
         kept.extend(points);
-        kept.retain(|point| state.points.contains_key(point));
+        kept.retain(|point| state.points.get(point).is_some_and(|point| !point.failed));
         if *kept == before {
             return;
         }
@@ -2751,6 +2757,32 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             });
         if let Err(error) = written {
             tracing::warn!(path = %path.display(), "the points never to be taken are not kept: {error}");
+        }
+    }
+
+    /// From the thirteenth rules, names to the cluster each point kept as
+    /// never to be taken, once: a point left untaken below them, its run
+    /// ended unseen, is failed by its own word, and its waits end.
+    fn name_untaken(&self, state: &State) {
+        if !virtax_cluster::rules::thirteenth_number(self.parts.cluster.rules()) {
+            return;
+        }
+        let untaken: Vec<PointId> = lock(&self.untaken).iter().cloned().collect();
+        let mut named = lock(&self.named_untaken);
+        for point in untaken {
+            let Some(of) = state.points.get(&point).map(|found| found.of.clone()) else {
+                continue;
+            };
+            if !named.insert(point.clone()) {
+                continue;
+            }
+            tracing::info!(%point, machine = %of, "a point asked of a run that ended unseen is named to the cluster, which fails it");
+            self.parts.cluster.register(Change::Stayed {
+                machine: of,
+                why: String::from(RUN_ENDED_UNSEEN),
+                doing: crate::state::Doing::Run,
+                point: Some(point),
+            });
         }
     }
 
@@ -3229,6 +3261,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 arriving: Mutex::new(arriving),
                 untaken: Mutex::new(untaken),
                 ended_unseen: Mutex::default(),
+                named_untaken: Mutex::default(),
                 brought_back: Mutex::default(),
                 taken_here: Mutex::default(),
                 unopened: Mutex::default(),

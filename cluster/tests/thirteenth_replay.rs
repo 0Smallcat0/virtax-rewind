@@ -252,14 +252,15 @@ fn below_the_raise_a_build_of_the_twelfth_leaves_what_this_one_leaves_and_holds_
 }
 
 /// At the thirteenth the generator's words that a machine's run ended
-/// unseen are taken by this build: each fails every point of the machine not
-/// yet taken, and the machine runs on.
+/// unseen are taken by this build: one naming no point fails every point of
+/// the machine not yet taken, one naming a point fails that point, and the
+/// machine runs on.
 #[test]
 fn at_the_thirteenth_each_run_ended_unseen_fails_the_points_not_taken() {
     use virtax_cluster::proto::reported::Reported;
     for seed in SEEDS {
         let mut state = adapter::hold_whole(&generator::start(13, seed));
-        let mut said = 0;
+        let (mut said, mut named_said) = (0, 0);
         for change in generator::generated(seed, STEPS, 13) {
             let ended = match &change.change {
                 Some(Change::Reported(reported)) => match &reported.reported {
@@ -267,15 +268,31 @@ fn at_the_thirteenth_each_run_ended_unseen_fails_the_points_not_taken() {
                         if stayed.doing() == proto::Doing::Run
                             && stayed.why.contains("that run ended") =>
                     {
-                        Some(stayed.machine.clone())
+                        Some((stayed.machine.clone(), stayed.point.clone()))
                     }
                     _ => None,
                 },
                 _ => None,
             };
             adapter::apply(&mut state, change);
-            let Some(machine) = ended else { continue };
+            let Some((machine, named)) = ended else {
+                continue;
+            };
             said += 1;
+            if !named.is_empty() {
+                let point = state
+                    .table::<virtax_cluster::state::Points>()
+                    .get(&named)
+                    .cloned()
+                    .expect("the point named is there");
+                assert_eq!(
+                    point.failed.as_deref(),
+                    Some("its machine's run ended before the point was taken"),
+                    "seed {seed}: the point named fails"
+                );
+                named_said += 1;
+                continue;
+            }
             let open: Vec<String> = state
                 .table::<virtax_cluster::state::Points>()
                 .in_order()
@@ -302,6 +319,9 @@ fn at_the_thirteenth_each_run_ended_unseen_fails_the_points_not_taken() {
                 "seed {seed}"
             );
         }
-        assert!(said > 0, "seed {seed}: the generator says a run ended");
+        assert!(
+            said > 0 && named_said > 0,
+            "seed {seed}: the generator says a run ended, naming a point and not"
+        );
     }
 }

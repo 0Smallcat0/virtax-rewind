@@ -4013,6 +4013,21 @@ fn stayed(state: &mut State, stayed: proto::reported::Stayed, by: &str) -> Appli
     // it starts the machine again: every point of the machine not yet taken
     // was asked of the run that ended, and fails. Its phase and its wanted
     // phase stay as they are: the machine runs again.
+    // From the thirteenth rules a Run word that names a point is the
+    // worker's word that that one point was asked of a run that ended unseen
+    // before the raise: it fails that point alone, while it is the machine's,
+    // not ready, not failed and not taken, and changes nothing else.
+    if crate::rules::thirteenth(state) && doing == proto::Doing::Run && !stayed.point.is_empty() {
+        let open = state
+            .table::<Points>()
+            .get(&stayed.point)
+            .is_some_and(|point| point.of == id && !point.ready && point.failed.is_none())
+            && state.table::<Taken>().get(&stayed.point).is_none();
+        if open {
+            fail_point(state, &stayed.point, String::from(RUN_ENDED));
+        }
+        return Ok(Answer::of(machine_at(state, &id)?));
+    }
     if crate::rules::thirteenth(state)
         && doing == proto::Doing::Run
         && matches!(machine.phase(), Phase::Running | Phase::Paused)
