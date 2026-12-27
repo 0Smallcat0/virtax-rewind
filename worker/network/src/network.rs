@@ -936,7 +936,7 @@ impl Network {
             return Ok(());
         }
         let now: HashSet<maps::Pointed> = replies.iter().filter_map(pointed).collect();
-        let walk_again = std::mem::take(&mut self.walk_again);
+        let walk_again = self.walk_again;
         if self.pointed.as_ref() == Some(&now) && !walk_again {
             return Ok(());
         }
