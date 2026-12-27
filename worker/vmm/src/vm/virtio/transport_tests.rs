@@ -1,7 +1,7 @@
 //! A driver's writes to a queue it started, and a device whose queues
 //! cannot be taken up again after a pause or from a saved state.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use vm_memory::{Address, Bytes, GuestAddress};
 
@@ -62,6 +62,8 @@ struct Taking {
     failing: Arc<AtomicBool>,
     /// How many times a mend of it was asked for.
     mends: Arc<AtomicUsize>,
+    /// What it offers now: nothing, as a block whose link is down.
+    offers: Arc<AtomicU64>,
 }
 
 impl Backend for Taking {
@@ -72,7 +74,7 @@ impl Backend for Taking {
         0x01_8000
     }
     fn features(&self) -> u64 {
-        1 << 32
+        self.offers.load(Ordering::SeqCst)
     }
     fn queues(&self) -> u16 {
         1
@@ -145,6 +147,25 @@ fn transport_mended(
     mends: &Arc<AtomicUsize>,
     memory: GuestMemoryMmap,
 ) -> Transport {
+    transport_offering(
+        label,
+        activated,
+        failing,
+        mends,
+        &Arc::new(AtomicU64::new(1 << 32)),
+        memory,
+    )
+}
+
+/// As [`transport_mended`], its backend offering what `offers` holds.
+fn transport_offering(
+    label: Label,
+    activated: &Arc<AtomicUsize>,
+    failing: &Arc<AtomicBool>,
+    mends: &Arc<AtomicUsize>,
+    offers: &Arc<AtomicU64>,
+    memory: GuestMemoryMmap,
+) -> Transport {
     let vm = crate::vm::arch::machine_for_tests();
     let routes = Arc::new(Routes::new(Arc::new(vm), Default::default()).expect("routes"));
     Transport::new(
@@ -153,6 +174,7 @@ fn transport_mended(
             activated: Arc::clone(activated),
             failing: Arc::clone(failing),
             mends: Arc::clone(mends),
+            offers: Arc::clone(offers),
         }),
         routes,
         Arc::new(Windows(Vec::new())),
@@ -778,6 +800,7 @@ fn a_driver_s_start_over_a_running_device_starts_nothing_and_ends_it_with_the_ro
             activated,
             failing: Arc::new(AtomicBool::new(false)),
             mends: Arc::default(),
+            offers: Arc::new(AtomicU64::new(1 << 32)),
         }),
         other,
     );
@@ -1381,5 +1404,61 @@ fn a_state_holding_features_never_settled_is_carried_on_without_them() {
     assert!(
         transport(&restored_activated).restore(&settled).is_err(),
         "settled features no longer offered are refused"
+    );
+}
+
+/// A block saved while its link is down offers nothing then, though its
+/// driver settled its features and runs with them: its state keeps them,
+/// and it restores and goes on with them.
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn features_settled_are_kept_whole_by_a_state_taken_while_the_device_offers_nothing() {
+    let label = Label {
+        kind: saved::Kind::Block,
+        name: String::from("root"),
+    };
+    let activated = Arc::new(AtomicUsize::new(0));
+    let offers = Arc::new(AtomicU64::new(1 << 32));
+    let mut device = transport_offering(
+        label.clone(),
+        &activated,
+        &Arc::new(AtomicBool::new(false)),
+        &Arc::default(),
+        &offers,
+        memory(),
+    );
+    device.write_common(0x14, u64::from(ACKNOWLEDGE | DRIVER));
+    device.write_common(0x08, 1);
+    device.write_common(0x0c, 1);
+    started(&mut device, 0x1000);
+    assert_eq!(activated.load(Ordering::SeqCst), 1, "started by its driver");
+    offers.store(0, Ordering::SeqCst);
+    let saved = device.save().expect("saved");
+    device.thaw();
+    assert_eq!(
+        saved
+            .transport
+            .as_ref()
+            .expect("a transport")
+            .driver_features,
+        1 << 32,
+        "the state keeps what its driver settled"
+    );
+    let restored_activated = Arc::new(AtomicUsize::new(0));
+    let mut restored = transport_offering(
+        label,
+        &restored_activated,
+        &Arc::new(AtomicBool::new(false)),
+        &Arc::default(),
+        &Arc::new(AtomicU64::new(1 << 32)),
+        memory(),
+    );
+    restored.restore(&saved).expect("restored");
+    assert!(restored.running(), "it goes on");
+    restored.write_common(0x08, 1);
+    assert_eq!(
+        restored.read_common(0x0c),
+        1,
+        "with the features its driver settled"
     );
 }

@@ -940,6 +940,18 @@ impl Transport {
         }
     }
 
+    /// The features a state holds: those settled whole (once FEATURES_OK is
+    /// set nothing beyond the offer was taken, and a block whose link is down
+    /// offers nothing at the save though its driver runs with them), and of
+    /// those not settled, only what the device offers, so that nothing
+    /// beyond it is ever in a state.
+    fn saved_features(&self) -> u64 {
+        match self.status & FEATURES_OK != 0 {
+            true => self.driver_features,
+            false => self.driver_features & self.backend.features(),
+        }
+    }
+
     pub fn save(&mut self) -> anyhow::Result<saved::Device> {
         self.quiesce()?;
         let held = self.held.as_deref().unwrap_or_default();
@@ -971,9 +983,7 @@ impl Transport {
             transport: Some(saved::Transport {
                 device_feature_select: self.device_feature_select,
                 driver_feature_select: self.driver_feature_select,
-                // Only what the device offers: nothing beyond it is ever in
-                // force, and a state with it could not be carried on.
-                driver_features: self.driver_features & self.backend.features(),
+                driver_features: self.saved_features(),
                 config_vector: u32::from(self.config_vector),
                 status: u32::from(self.status),
                 generation: u32::from(self.generation),
@@ -1047,7 +1057,13 @@ impl Transport {
         let byte = |value: u32| u8::try_from(value).context("a saved number is out of range");
         self.device_feature_select = transport.device_feature_select;
         self.driver_feature_select = transport.driver_feature_select;
-        self.driver_features = transport.driver_features & self.backend.features();
+        // Settled, they are taken whole: the check above refused any bit
+        // beyond the offer, and a block whose link is down offers nothing
+        // now though its driver runs with them.
+        self.driver_features = match settled {
+            true => transport.driver_features,
+            false => transport.driver_features & self.backend.features(),
+        };
         self.config_vector = narrow(transport.config_vector)?;
         self.status = byte(transport.status)?;
         self.begun = self.status & DRIVER_OK != 0;
