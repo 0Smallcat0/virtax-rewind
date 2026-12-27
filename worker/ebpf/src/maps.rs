@@ -8,8 +8,8 @@ use aya_ebpf::maps::{Array, HashMap, LpmTrie, LruHashMap, PerCpuArray};
 use virtax_fabric_maps::{Reached, Ways};
 use virtax_network_maps::{
     Address, Back, Block, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, MOST_BLOCKS, Net,
-    Range, Scoped, SingleNodeConfig, Tap, Through, Trace, flags, host, most, protocol, reason,
-    scope, single_node_port,
+    Pointed, Range, Scoped, SingleNodeConfig, Tap, Through, Trace, flags, host, most, protocol,
+    reason, scope, single_node_port,
 };
 
 use crate::packet::tcp;
@@ -128,6 +128,9 @@ static DIRECTLY: LruHashMap<FlowKey, u8> = LruHashMap::pinned(most::DIRECTLY, 0)
 #[map(name = "VIRTAX_ANSWERS")]
 static ANSWERS: LruHashMap<FlowKey, Back> = LruHashMap::pinned(most::FLOWS, 0);
 
+#[map(name = "VIRTAX_POINTED")]
+static POINTED: HashMap<Pointed, u8> = HashMap::pinned(most::POINTED, 0);
+
 /// The blocks of this worker's own ranges whose answers leave from the
 /// worker: the only public addresses it sends answers out under.
 #[map(name = "VIRTAX_ANSWERED_FROM")]
@@ -209,14 +212,32 @@ pub fn answered_from_here(address: Address) -> bool {
     false
 }
 
+/// Keeps that the answers of flow `key` leave under `public`, when the
+/// worker's view has that port pointing at the flow's machine and port;
+/// otherwise they go back through the ingress node. The view is looked at
+/// only when the flow's record is not already that one: once a flow.
 pub fn answer_here(key: &FlowKey, public: &Back) {
     let known = match ANSWERS.get_ptr(key) {
         // SAFETY: the pointer is the map's value for this key, valid for the program's run.
         Some(at) => unsafe { (*at).address == public.address && (*at).port == public.port },
         None => false,
     };
-    if !known {
+    if known {
+        return;
+    }
+    let pointed = Pointed {
+        machine: key.machine,
+        public: public.address,
+        machine_port: key.machine_port,
+        public_port: public.port,
+        protocol: key.protocol,
+        _pad: [0; 3],
+    };
+    // SAFETY: only the value's presence is read.
+    if unsafe { POINTED.get(&pointed) }.is_some() {
         let _ = ANSWERS.insert(key, public, u64::from(BPF_ANY));
+    } else {
+        answer_through_ingress(key);
     }
 }
 

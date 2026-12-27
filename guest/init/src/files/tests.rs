@@ -812,6 +812,93 @@ async fn set_makes_the_size_before_the_mode() {
     assert_eq!(fs::read(machine.at("f")).unwrap(), b"01");
 }
 
+/// An owner and a mode asked in one set are both had: a set-user-id mode and
+/// a set-group-id mode each survive a set that gives an owner too.
+#[tokio::test]
+async fn set_keeps_a_set_user_id_and_a_set_group_id_mode_asked_with_an_owner() {
+    let machine = Machine::start().await;
+    machine.write(b"/f", b"x").await.unwrap();
+    let me = fs::metadata(machine.at("f")).unwrap();
+    for mode in [0o4755, 0o2755, 0o6755] {
+        fs::set_permissions(machine.at("f"), fs::Permissions::from_mode(0o755)).unwrap();
+        let set = machine
+            .set(SetRequest {
+                mode: Some(mode),
+                uid: Some(me.uid()),
+                gid: Some(me.gid()),
+                ..set_of(b"/f")
+            })
+            .await
+            .unwrap();
+        assert_eq!(set.mode, mode, "{mode:o} as answered");
+        assert_eq!(
+            fs::metadata(machine.at("f")).unwrap().mode() & 0o7777,
+            mode,
+            "{mode:o} on the file"
+        );
+    }
+}
+
+/// An owner and a mode asked together: the file first keeps only the bits it
+/// has and is asked too (no set-id bit), then takes its owner, then the mode
+/// asked; so no moment is more open than both the old and the new.
+#[test]
+fn set_narrows_the_mode_before_the_owner_and_gives_the_mode_asked_after() {
+    use super::ops::{Step, steps};
+    let file = libc::S_IFREG;
+    let directory = libc::S_IFDIR;
+    assert_eq!(
+        steps(true, Some(0o600), Some(file | 0o640)),
+        vec![Step::Mode(0o600), Step::Owner, Step::Mode(0o600)]
+    );
+    assert_eq!(
+        steps(true, Some(0o6750), Some(file | 0o644)),
+        vec![Step::Mode(0o640), Step::Owner, Step::Mode(0o6750)]
+    );
+    // What holds something back is kept at every step: the sticky bit of a
+    // directory like /tmp, and a directory's set-group-id.
+    assert_eq!(
+        steps(true, Some(0o1777), Some(directory | 0o1777)),
+        vec![Step::Mode(0o1777), Step::Owner, Step::Mode(0o1777)]
+    );
+    assert_eq!(
+        steps(true, Some(0o2775), Some(directory | 0o2775)),
+        vec![Step::Mode(0o2775), Step::Owner, Step::Mode(0o2775)]
+    );
+    assert_eq!(
+        steps(true, Some(0o1755), Some(file | 0o1644)),
+        vec![Step::Mode(0o1644), Step::Owner, Step::Mode(0o1755)]
+    );
+    assert_eq!(steps(true, None, None), vec![Step::Owner]);
+    assert_eq!(steps(false, Some(0o4755), None), vec![Step::Mode(0o4755)]);
+    assert_eq!(steps(false, None, None), vec![]);
+}
+
+/// A set whose owner is refused leaves the file's mode as it was.
+#[tokio::test]
+async fn set_refused_its_owner_leaves_the_mode_as_it_was() {
+    // SAFETY: getuid cannot fail.
+    if unsafe { libc::getuid() } == 0 {
+        return;
+    }
+    let machine = Machine::start().await;
+    machine.write(b"/f", b"x").await.unwrap();
+    fs::set_permissions(machine.at("f"), fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = machine
+        .set(SetRequest {
+            mode: Some(0o600),
+            uid: Some(0),
+            ..set_of(b"/f")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    assert_eq!(
+        fs::metadata(machine.at("f")).unwrap().mode() & 0o7777,
+        0o644
+    );
+}
+
 #[tokio::test]
 async fn set_follows_a_symlink_and_a_size_is_for_a_regular_file_only() {
     let machine = Machine::start().await;
@@ -913,7 +1000,7 @@ async fn mkdir_makes_every_directory_on_the_way() {
 }
 
 #[tokio::test]
-async fn remove_takes_files_and_symlinks_and_directories_only_when_recursive() {
+async fn remove_takes_files_symlinks_and_empty_directories_and_a_full_one_only_when_recursive() {
     let machine = Machine::start().await;
     fs::write(machine.at("file"), b"x").unwrap();
     fs::create_dir_all(machine.at("tree/deep/deeper")).unwrap();
@@ -931,10 +1018,8 @@ async fn remove_takes_files_and_symlinks_and_directories_only_when_recursive() {
         machine.remove(b"/tree", None).await,
         Code::FailedPrecondition,
     );
-    assert_eq!(
-        path_of::<proto::IsDirectory>(&status, "IsDirectory"),
-        b"/tree"
-    );
+    assert_eq!(path_of::<proto::NotEmpty>(&status, "NotEmpty"), b"/tree");
+    assert!(machine.at("tree/deep/deeper/leaf").exists());
     machine.remove(b"/tree", Some(true)).await.unwrap();
     assert!(!machine.at("tree").exists());
     assert!(machine.at("file").exists());
@@ -2395,4 +2480,58 @@ async fn a_directory_browsed_by_a_symlink_is_said_as_stat_says_it() {
     assert_eq!(stat.r#type(), EntryType::Symlink, "{stat:?}");
     assert_eq!(stat.target(), EntryType::Directory, "{stat:?}");
     assert_eq!(entry, stat, "as Stat says");
+}
+
+/// Remove answers each of the files API's own cases as the API says, and so
+/// does what stands in for init where the gateway is tried: both are held
+/// to the same cases (virtax_init_proto::remove_cases).
+#[tokio::test]
+async fn remove_answers_each_case_of_the_files_api() {
+    use virtax_init_proto::remove_cases::{Answer, CASES, lay};
+    let machine = Machine::start().await;
+    for (n, case) in CASES.iter().enumerate() {
+        let name = format!("case-{n}");
+        lay(case.laid, &machine.at(&name));
+        let path = format!("/{name}");
+        let answer = machine.remove(path.as_bytes(), Some(case.recursive)).await;
+        match case.answer {
+            Answer::Removed => {
+                answer.unwrap_or_else(|status| panic!("{case:?}: {status:?}"));
+                assert!(machine.at(&name).symlink_metadata().is_err(), "{case:?}");
+            }
+            Answer::NotEmpty => {
+                let status = refused(answer, Code::FailedPrecondition);
+                assert_eq!(
+                    path_of::<proto::NotEmpty>(&status, "NotEmpty"),
+                    path.as_bytes(),
+                    "{case:?}"
+                );
+                assert!(machine.at(&name).exists(), "{case:?}");
+            }
+            Answer::NotFound => {
+                refused(answer, Code::NotFound);
+            }
+        }
+    }
+}
+
+/// An rmdir refused as EEXIST, as POSIX lets a file system answer for a
+/// directory that is not empty, is NotEmpty, as ENOTEMPTY is; other
+/// refusals are as they are.
+#[test]
+fn a_directory_not_removed_as_eexist_is_not_empty() {
+    use super::failure::Kind;
+    use nix::errno::Errno;
+    assert!(matches!(
+        super::ops::not_removed(Errno::EEXIST),
+        Kind::NotEmpty
+    ));
+    assert!(matches!(
+        super::ops::not_removed(Errno::ENOTEMPTY),
+        Kind::NotEmpty
+    ));
+    assert!(matches!(
+        super::ops::not_removed(Errno::EACCES),
+        Kind::Denied
+    ));
 }
