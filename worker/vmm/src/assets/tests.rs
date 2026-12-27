@@ -635,3 +635,49 @@ fn assets_found_again_are_said_used_whatever_the_mount_does_with_access_times() 
         "found again, it is said used now: {modified:?}"
     );
 }
+
+/// Whether the worker's sweep finds `path` mapped under `cache`: the very
+/// function it asks, so that this test and the sweep cannot disagree.
+fn mapped_here(cache: &Path, path: &Path) -> bool {
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    seen::mapped_under(&cache.join(seen::SEEN)).contains(&path)
+}
+
+#[test]
+fn the_file_the_gained_assets_are_kept_in_stays_mapped_while_they_are_named() {
+    let source = tempfile::tempdir().expect("a directory");
+    sample(source.path());
+    let added = tempfile::tempdir().expect("a directory");
+    let library = added.path().join("library");
+    fs::write(&library, pattern(90_000, 6)).expect("written");
+    // The cache reached through a link, as a directory moved to another disk
+    // and linked back: the kernel prints its mappings resolved.
+    let disk = tempfile::tempdir().expect("a directory");
+    fs::create_dir_all(disk.path().join("moved")).expect("a directory");
+    let linked = disk.path().join("vmm-assets");
+    std::os::unix::fs::symlink(disk.path().join("moved"), &linked).expect("a link");
+    let cache = linked.as_path();
+    let mut shown = Assets {
+        from: vec![source.path().to_path_buf()],
+    }
+    .shown(cache)
+    .expect("the image is made");
+    let (_, first) = shown.seen(cache).expect("seen");
+    assert!(
+        mapped_here(cache, &first),
+        "the machine maps the file it was shown"
+    );
+    shown
+        .gain(&library, &"init/0a1b2c".parse().expect("a place"))
+        .expect("the library is gained");
+    let (_, gained) = shown.seen(cache).expect("the gained image is kept");
+    assert_ne!(gained, first);
+    assert!(
+        mapped_here(cache, &gained),
+        "the file the gained assets are kept in is mapped, so the worker's sweep keeps it"
+    );
+    let (_, again) = shown.seen(cache).expect("seen again");
+    assert_eq!(again, gained);
+    drop(shown);
+    assert!(!mapped_here(cache, &gained), "and let go with the assets");
+}

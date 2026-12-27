@@ -6345,7 +6345,7 @@ pub(crate) mod unchanged;
 #[cfg(test)]
 mod unchanged_tests;
 mod waiting;
-pub use waiting::WAITING_AT_MOST;
+pub use waiting::{ATTEMPT_LASTS, WAITING_AT_MOST};
 mod whole;
 #[cfg(test)]
 mod whole_tests;
