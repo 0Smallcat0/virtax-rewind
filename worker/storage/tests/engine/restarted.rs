@@ -829,21 +829,24 @@ fn a_follower_an_open_held_aside_is_gone_on_in_once_it_is_put_back() {
 }
 
 /// A layer's dir the start cannot read (its mode 000) is never taken as one
-/// with no link: the start fails, naming it; once it can be read, the next
-/// start goes on in the layer the missed freeze made, every flushed write
-/// read back.
+/// with no link: the start goes on, and the disk the missed freeze could
+/// have gone on in that dir is refused, naming it; once it can be read, the
+/// next open goes on in the layer the missed freeze made, every flushed
+/// write read back.
 #[test]
-fn a_start_that_cannot_read_a_layers_dir_fails_naming_it_and_goes_on_once_it_can() {
+fn a_start_that_cannot_read_a_layers_dir_goes_on_and_the_disk_waits_for_it() {
     use std::os::unix::fs::PermissionsExt as _;
     let place = Place::small();
     let model = a_missed_freeze_killed(&place);
     let dir = place.dir.path().join("worker-0").join("layers").join("v-1");
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
-    let refused = started(&place).err();
+    let again = started(&place).expect("the start goes on");
+    let refused = again.warm(&VolumeName::from("v")).err();
+    let unchanged = std::fs::read_dir(&dir).is_err();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("readable");
-    let said = refused.expect("the start is refused").to_string();
+    let said = refused.expect("the open is refused").to_string();
     assert!(said.contains("v-1"), "the refusal names the dir: {said}");
-    let again = place.worker("worker-0");
+    assert!(unchanged, "the dir is left as it was");
     let disk = again
         .warm(&VolumeName::from("v"))
         .expect("the disk is had again");
@@ -1965,4 +1968,309 @@ fn a_copy_whose_record_cannot_be_read_fails_the_open_and_is_left_as_it_was() {
     model.check(&disk);
     drop(disk);
     let _ = again.stop();
+}
+
+/// Two volumes this worker had open, written and killed, on a worker whose
+/// pushes fail (what is written is only in its copies): the place, the
+/// models of both disks, and the layers' root.
+fn two_open_and_killed(place: &Place) -> (Model, Model, std::path::PathBuf) {
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    place
+        .record
+        .put("w", SIZE, &[], Some("w-0"), Some("worker-0"));
+    let pool = Arc::new(PushesFail {
+        pool: place.base(),
+        failing: Arc::new(AtomicBool::new(true)),
+    });
+    let first = place.worker_on("worker-0", pool as Arc<dyn PoolIo>);
+    first.hold_cleaning(true);
+    let mut models = Vec::new();
+    for (volume, layer) in [("v", "v-0"), ("w", "w-0")] {
+        let disk = first.warm(&VolumeName::from(volume)).expect("warm");
+        let mut model = Model::new(SIZE);
+        while stats(&first, layer).end < 2 * place.segment {
+            scribble(&mut model, &disk, 131 + stats(&first, layer).end, 20);
+        }
+        disk.flush().expect("a flush");
+        models.push(model);
+    }
+    away(&first, Away::Killed);
+    let w = models.pop().expect("w's model");
+    let v = models.pop().expect("v's model");
+    (v, w, place.dir.path().join("worker-0").join("layers"))
+}
+
+/// Every name and length under `dir`, to see nothing in it changed.
+fn listed(dir: &std::path::Path) -> Vec<(String, u64)> {
+    let mut found: Vec<(String, u64)> = std::fs::read_dir(dir)
+        .expect("the dir")
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            Some((
+                entry.file_name().into_string().ok()?,
+                entry.metadata().ok()?.len(),
+            ))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// A layer's dir whose link cannot be read keeps the storage server from
+/// starting no more: the server starts, a disk new to it is served, the
+/// dir is left as it is, and a disk the server had open, which a freeze here
+/// that the cluster did not hear of could have gone on in that dir, is not
+/// opened again (nothing is gone on in on the word that nothing follows it)
+/// and says why, until the dir reads. Then it is served as it was.
+#[test]
+fn a_dir_whose_link_cannot_be_read_holds_only_the_disks_it_may_matter_to() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let (v, w, root) = two_open_and_killed(&place);
+    let stray = root.join("x-1");
+    std::fs::create_dir(&stray).expect("a dir");
+    std::fs::write(stray.join("follows"), "z-0\nx-1\n").expect("a link");
+    let link = stray.join("follows");
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let before = listed(&stray);
+    let again = place.worker("worker-0");
+    place.record.put("n", SIZE, &[], Some("n-0"), None);
+    let new = again
+        .warm(&VolumeName::from("n"))
+        .expect("a disk new to the server is served");
+    let mut fresh = Model::new(SIZE);
+    scribble(&mut fresh, &new, 7, 20);
+    fresh.check(&new);
+    let refused = again
+        .warm(&VolumeName::from("v"))
+        .err()
+        .expect("a disk the server had open is not opened while a link cannot be read");
+    let said = refused.to_string();
+    assert!(
+        said.contains("x-1") && said.contains("cannot be read") && said.contains("tried again"),
+        "it says why: {said}"
+    );
+    assert_eq!(listed(&stray), before, "nothing in the dir changed");
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    for (volume, model) in [("v", &v), ("w", &w)] {
+        let disk = again
+            .warm(&VolumeName::from(volume))
+            .expect("served once the link reads");
+        model.check(&disk);
+    }
+    fresh.check(&new);
+    let _ = again.stop();
+}
+
+/// The record of a disk's own layer that cannot be read: the server starts,
+/// that disk is refused saying which layer, nothing of its copy changes,
+/// and once it reads it is served as it was.
+#[test]
+fn a_layer_whose_record_cannot_be_read_holds_its_disk_and_the_server_starts() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let (v, w, root) = two_open_and_killed(&place);
+    let dir = root.join("v-0");
+    let record = dir.join("layer");
+    let before = listed(&dir);
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let again = place.worker("worker-0");
+    place.record.put("n", SIZE, &[], Some("n-0"), None);
+    again
+        .warm(&VolumeName::from("n"))
+        .expect("a disk new to the server is served");
+    let refused = again
+        .warm(&VolumeName::from("v"))
+        .err()
+        .expect("the disk whose layer cannot be read is refused");
+    let said = refused.to_string();
+    assert!(
+        said.contains("v-0") && said.contains("cannot be read"),
+        "it says which layer: {said}"
+    );
+    assert!(
+        again.warm(&VolumeName::from("w")).is_err(),
+        "a disk the server had open is not opened again while any layer's dir cannot be read"
+    );
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    assert_eq!(listed(&dir), before, "nothing in its copy changed");
+    for (volume, model) in [("v", &v), ("w", &w)] {
+        let disk = again
+            .warm(&VolumeName::from(volume))
+            .expect("served once the record reads");
+        model.check(&disk);
+    }
+    let _ = again.stop();
+}
+
+/// The layer a missed freeze made, held aside by an open a kill cut short,
+/// that cannot be put back as the server starts: its link moved with it, so
+/// what follows which here is not known, and the start fails naming it, as
+/// before, with nothing of the copy changed and nothing made in its place.
+/// Once it can be put back, the start puts it back and the disk goes on in
+/// it, every flushed write read back.
+#[test]
+fn a_held_copy_that_cannot_be_put_back_fails_the_start_naming_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let model = a_missed_freeze_killed(&place);
+    let layers = place.dir.path().join("worker-0").join("layers");
+    let holding = layers.join("%held");
+    std::fs::create_dir_all(&holding).expect("the holding dir");
+    std::fs::rename(layers.join("v-1"), holding.join("v-1")).expect("v-1 held aside");
+    let before = listed(&holding.join("v-1"));
+    std::fs::set_permissions(&holding, std::fs::Permissions::from_mode(0o500)).expect("fixed");
+    let failed = started(&place).err();
+    std::fs::set_permissions(&holding, std::fs::Permissions::from_mode(0o755)).expect("free");
+    let said = failed
+        .expect("the start fails while a held copy cannot be put back")
+        .to_string();
+    assert!(
+        said.contains("v-1") && said.contains("putting"),
+        "it says which: {said}"
+    );
+    assert_eq!(
+        listed(&holding.join("v-1")),
+        before,
+        "nothing of the copy changed"
+    );
+    assert!(!layers.join("v-1").exists(), "nothing is made in its place");
+    let again = started(&place).expect("the start puts it back");
+    let disk = again
+        .warm(&VolumeName::from("v"))
+        .expect("the disk is had again");
+    model.check(&disk);
+    drop(disk);
+    let _ = again.stop();
+}
+
+/// The record of what was opened live while a dir could not be read that
+/// cannot be written: a live open it holds already goes on, as nothing is
+/// to be added; one that would add to it is refused saying so, and goes on
+/// once it can be written.
+#[test]
+fn a_record_of_live_opens_that_cannot_be_written_refuses_only_the_opens_it_must_take() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let root = place.dir.path().join("worker-0").join("layers");
+    let first = place.worker("worker-0");
+    let stray = root.join("x-1");
+    std::fs::create_dir(&stray).expect("a dir");
+    std::fs::write(stray.join("follows"), "z-0\nx-1\n").expect("a link");
+    let link = stray.join("follows");
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let _ = first.stop();
+    let first = place.worker("worker-0");
+    place.record.put("n", SIZE, &[], Some("n-0"), None);
+    let disk = first
+        .warm(&VolumeName::from("n"))
+        .expect("a disk new to the server is served, recorded");
+    let mut model = Model::new(SIZE);
+    scribble(&mut model, &disk, 9, 20);
+    disk.flush().expect("a flush");
+    drop(disk);
+    away(&first, Away::Killed);
+    let blocked = root.join("%opened-while-unread.new");
+    std::fs::create_dir(&blocked).expect("the record cannot be rewritten");
+    let again = place.worker("worker-0");
+    let disk = again
+        .warm(&VolumeName::from("n"))
+        .expect("a live open the record holds already goes on");
+    model.check(&disk);
+    place.record.put("m", SIZE, &[], Some("m-0"), None);
+    let refused = again
+        .warm(&VolumeName::from("m"))
+        .err()
+        .expect("a live open the record must take is refused while it cannot be written");
+    let said = refused.to_string();
+    assert!(
+        said.contains("m-0") && said.contains("%opened-while-unread"),
+        "it says why: {said}"
+    );
+    std::fs::remove_dir(&blocked).expect("written again");
+    again
+        .warm(&VolumeName::from("m"))
+        .expect("served once the record can be written");
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    let _ = again.stop();
+}
+
+/// A layer opened live here while a dir could not be read, which that dir
+/// is found to say it follows once it reads: the link is of an older life
+/// of the layer (a freeze here the cluster did not hear of, the layer gone
+/// on with since), and is taken away for good. A start after never goes on
+/// in that dir over what was written to the layer since.
+#[test]
+fn a_link_read_late_to_a_layer_opened_live_meanwhile_is_never_gone_on_in() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let volume = VolumeName::from("n");
+    let pool = Arc::new(PushesFail {
+        pool: place.base(),
+        failing: Arc::new(AtomicBool::new(true)),
+    });
+    let worker = || place.worker_on("worker-0", Arc::clone(&pool) as Arc<dyn PoolIo>);
+    place
+        .record
+        .put("n", SIZE, &[], Some("n-0"), Some("worker-0"));
+    // An older life: frozen here into x-1, which takes a write the cluster
+    // never hears of.
+    let first = worker();
+    first.hold_cleaning(true);
+    let disk = first.warm(&volume).expect("warm");
+    let mut model = Model::new(SIZE);
+    model.write(&disk, 0, &pattern(1, 64 << 10));
+    disk.flush().expect("a flush");
+    first
+        .freeze(&volume, LayerName::from("x-1"))
+        .expect("a freeze");
+    disk.write(0, &pattern(2, 64 << 10))
+        .expect("a write to x-1");
+    disk.flush().expect("a flush");
+    drop(disk);
+    away(&first, Away::Killed);
+    // The cluster goes on with n-0 as if the freeze never was; x-1 cannot be
+    // read as the server starts.
+    place.record.put("n", SIZE, &[], Some("n-0"), None);
+    let root = place.dir.path().join("worker-0").join("layers");
+    let link = root.join("x-1").join("follows");
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let again = worker();
+    again.hold_cleaning(true);
+    let disk = again
+        .warm(&volume)
+        .expect("opened live while x-1 cannot be read");
+    model.write(&disk, 0, &pattern(3, 64 << 10));
+    disk.flush().expect("a flush");
+    drop(disk);
+    std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    place.record.put("m", SIZE, &[], Some("m-0"), None);
+    again
+        .warm(&VolumeName::from("m"))
+        .expect("an open reads the dir again");
+    away(&again, Away::Killed);
+    let into_x1 = || {
+        place
+            .record
+            .told()
+            .iter()
+            .filter(|told| matches!(told, Told::Frozen { live, .. } if live.as_str() == "x-1"))
+            .count()
+    };
+    let before = into_x1();
+    place
+        .record
+        .put("n", SIZE, &[], Some("n-0"), Some("worker-0"));
+    let last = worker();
+    let disk = last.warm(&volume).expect("the disk it had open is served");
+    assert_eq!(
+        into_x1(),
+        before,
+        "the disk is not gone on in the layer an older life of its live layer was frozen into"
+    );
+    model.check(&disk);
+    drop(disk);
+    let _ = last.stop();
 }

@@ -204,6 +204,10 @@ impl Engine {
                     return None;
                 }
                 let path = entry.path();
+                // Nothing is dropped of a dir whose links cannot be read.
+                if self.shared.followers.unread_why(&path).is_some() {
+                    return None;
+                }
                 let state = LayerState::decode(&fs::read(path.join("layer")).ok()?).ok()?;
                 (state.local_from == u64::MAX || self.shared.told_whole(&name))
                     .then(|| (newest(&path), name, path))
