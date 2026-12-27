@@ -227,11 +227,20 @@ impl Known {
                 })
                 .collect()
         };
+        // Every field is named: one added is handed, or said here not to be.
+        let Self {
+            interfaces,
+            set,
+            first,
+            masters,
+            drivers: _,
+            patience: _,
+        } = self;
         crate::handoff::Nets {
-            interfaces: pairs(&self.interfaces),
-            set: self.set.values().map(Wanted::settings).collect(),
-            first: self.first.clone(),
-            masters: pairs(&self.masters),
+            interfaces: pairs(interfaces),
+            set: set.values().map(Wanted::settings).collect(),
+            first: first.clone(),
+            masters: pairs(masters),
         }
     }
 

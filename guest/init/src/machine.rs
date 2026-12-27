@@ -988,6 +988,14 @@ fn stage_file_whole(
 
 impl Machine {
     pub fn resume(mut handoff: Handoff) -> Arc<Self> {
+        // The reporters of the kept commands are init's children too: known,
+        // never strangers.
+        let reporters: Vec<i32> = handoff
+            .execs
+            .iter()
+            .map(|exec| exec.reporter)
+            .filter(|reporter| *reporter > 0)
+            .collect();
         let children = Children::start(
             handoff
                 .command
@@ -998,8 +1006,10 @@ impl Machine {
                         .services
                         .iter()
                         .filter_map(|service| Some((service.pid?, service.ended))),
-                ),
+                )
+                .chain(reporters.iter().map(|reporter| (*reporter, None))),
         );
+        crate::exec::take_up(std::mem::take(&mut handoff.execs));
         let command = handoff.command.and_then(|command| {
             Some(Running {
                 pid: command.pid,
@@ -1079,6 +1089,7 @@ impl Machine {
                     .services
                     .iter()
                     .filter_map(|service| service.pid)
+                    .chain(reporters.iter().copied())
                     .collect::<Vec<_>>(),
             ),
         }
@@ -1104,7 +1115,10 @@ impl Machine {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub async fn hand_off(&self) -> Handoff {
+    /// What the next library is handed; the kept commands only when
+    /// `takes_execs` (else they end with this library, as their descriptors
+    /// close).
+    pub async fn hand_off(&self, takes_execs: bool) -> Handoff {
         // A begin waiting for a net's device gives up, so that the next
         // library is handed the machine at once; its caller is answered
         // ABORTED and tells the next library again.
@@ -1120,10 +1134,43 @@ impl Machine {
                 None
             }
         };
-        let seen = self.children.hand_off();
+        // The kept commands first, while init's reaper still runs: each
+        // session stops between two reads and gives its descriptors back.
+        let execs = match takes_execs {
+            true => crate::exec::hand_off().await,
+            false => Vec::new(),
+        };
+        // Every field is named: one added to the machine or its state is
+        // handed below, or said here not to be, before init builds.
+        let Machine {
+            told,
+            state,
+            services,
+            serial: _,
+            tellings: _,
+            log,
+            children,
+            ends: _,
+            waiting: _,
+            stop_asked: _,
+        } = self;
+        let seen = children.hand_off();
         let ended = |pid: i32| seen.get(&pid).copied().flatten();
-        let mut state = self.state();
-        let command = state.command.take().map(|running| handoff::Command {
+        let mut state = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let State {
+            begun,
+            known,
+            dropped,
+            mounted,
+            marks,
+            stopping,
+            runs,
+            command,
+            unanswered,
+        } = &mut *state;
+        let command = command.take().map(|running| handoff::Command {
             pid: running.pid,
             ended: ended(running.pid),
             pidfd: running.pidfd.into_raw_fd(),
@@ -1131,13 +1178,12 @@ impl Machine {
             errors: running.errors.into_raw_fd(),
         });
         Handoff {
-            begun: state.begun.clone(),
-            dropped: state.dropped,
+            begun: begun.clone(),
+            dropped: *dropped,
             command,
-            lines: self.log.kept(),
-            mounted: state.mounted.clone(),
-            marks: state
-                .marks
+            lines: log.kept(),
+            mounted: mounted.clone(),
+            marks: marks
                 .iter()
                 .map(|(at, mark)| crate::handoff::Mark {
                     at: at.clone(),
@@ -1145,25 +1191,18 @@ impl Machine {
                     disk: mark.disk,
                 })
                 .collect(),
-            stopping: state.stopping,
-            runs: state.runs,
-            unanswered: state.unanswered.map(Ending::status),
-            services: self.services.hand_off(ended),
-            ends: self.told.number(),
-            last_end: self
-                .told
-                .last
-                .borrow()
-                .map(|(_, ending, _)| ending.status()),
-            last_end_goes_off: self
-                .told
-                .last
-                .borrow()
-                .is_some_and(|(_, _, goes_off)| goes_off),
-            asked: self.told.asked(),
+            stopping: *stopping,
+            runs: *runs,
+            unanswered: unanswered.map(Ending::status),
+            services: services.hand_off(ended),
+            ends: told.number(),
+            last_end: told.last.borrow().map(|(_, ending, _)| ending.status()),
+            last_end_goes_off: told.last.borrow().is_some_and(|(_, _, goes_off)| goes_off),
+            asked: told.asked(),
             unanswered_counted: true,
-            nets: Some(state.known.handed()),
-            heard: *self.told.heard.borrow(),
+            nets: Some(known.handed()),
+            execs,
+            heard: *told.heard.borrow(),
         }
     }
 
