@@ -146,6 +146,12 @@ struct Try {
 
 impl Try {
     fn new() -> Self {
+        Self::with_arguments("")
+    }
+
+    /// A try whose kernel is given `more` on its command line beside what it
+    /// always has.
+    fn with_arguments(more: &str) -> Self {
         let directory = tempfile::tempdir().expect("a directory is made");
         let disk = directory.path().join("boot.ext4");
         std::fs::copy(wanted("VIRTAX_TRY_ROOT"), &disk).expect("the root is copied");
@@ -176,7 +182,7 @@ impl Try {
             interrupt_controller: fitting::InterruptController::GicV3,
             boot: fitting::Boot::Kernel {
                 kernel: wanted("VIRTAX_TRY_KERNEL").into(),
-                command_line: "console=ttyS0 root=/dev/vda rw init=/init panic=-1".into(),
+                command_line: format!("console=ttyS0 root=/dev/vda rw init=/init panic=-1 {more}"),
                 initramfs: None,
             },
             taps: Default::default(),
@@ -693,4 +699,82 @@ async fn a_pause_before_a_capture_is_left_out_of_the_point_and_of_the_machine_re
         counted(&vm, &mut console, "started").await,
     );
     tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+}
+
+/// A machine paused, captured and then resumed some time after the capture
+/// counts none of the pause, whether its kernel keeps time by kvm-clock or by
+/// the TSC (on x86-64; arm64's by its counter): the clocks put back at the capture are put back again at the
+/// resume, with the TSC and kvm-clock agreeing, so that the guest's
+/// clocksource watchdog finds nothing to say.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "boots a machine with the guest module: needs root, KVM and VIRTAX_TRY_KERNEL, VIRTAX_TRY_ROOT and VIRTAX_TRY_ASLEEP"]
+async fn a_machine_captured_while_paused_and_resumed_later_counts_none_of_the_pause() {
+    virtax_program::logs();
+    let asleep = Duration::from_secs(wanted("VIRTAX_TRY_ASLEEP").parse().unwrap());
+    let sources: &[(&str, &str)] = if cfg!(target_arch = "x86_64") {
+        &[("kvm-clock", ""), ("tsc", "clocksource=tsc")]
+    } else {
+        &[("arch_sys_counter", "")]
+    };
+    for &(source, more) in sources {
+        let machine = Try::with_arguments(more);
+        let (vm, mut console) = machine.start(None, false).await;
+        loaded(&vm, &mut console).await;
+        let current = console
+            .run(
+                &vm,
+                "cat /sys/devices/system/clocksource/clocksource0/current_clocksource",
+                &format!("{source}-source"),
+            )
+            .await;
+        assert!(
+            current.ends_with(source),
+            "the machine keeps time by {current:?}"
+        );
+        let before = uptime(
+            &console
+                .run(
+                    &vm,
+                    "cut -d' ' -f1 /proc/uptime",
+                    &format!("{source}-before"),
+                )
+                .await,
+        );
+        let logged = console
+            .run(&vm, "dmesg | wc -l", &format!("{source}-logged"))
+            .await;
+        let logged: usize = logged
+            .split_whitespace()
+            .nth(2)
+            .and_then(|lines| lines.parse().ok())
+            .unwrap_or_else(|| panic!("no count in {logged:?}"));
+        let _ = vm.pause();
+        tokio::time::sleep(asleep).await;
+        let _state = saved(&vm);
+        tokio::time::sleep(asleep).await;
+        vm.resume().expect("the machine resumes");
+        left_out(
+            &format!("on {source}, paused, captured and resumed {asleep:?} later"),
+            before,
+            counted(&vm, &mut console, &format!("{source}-resumed")).await,
+        );
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let said = console
+            .run(
+                &vm,
+                &format!(
+                    "dmesg | tail -n +{} | grep -iE 'clocksource|tsc|unstable|skew|sched_clock' | tr '\\n' '|'",
+                    logged + 1
+                ),
+                &format!("{source}-watchdog"),
+            )
+            .await;
+        let said = said.splitn(3, ' ').nth(2).unwrap_or_default();
+        println!("virtax-try: on {source}, the kernel said after the pause: {said:?}");
+        assert!(
+            said.is_empty(),
+            "on {source}, the guest saw its clocks disagree after the pause: {said}"
+        );
+        tokio::task::spawn_blocking(move || drop(vm)).await.unwrap();
+    }
 }

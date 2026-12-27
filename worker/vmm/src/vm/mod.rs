@@ -1731,12 +1731,23 @@ impl Vm {
         // they were at the hold, not as they ran on since: so a machine paused
         // a while and then captured, hibernated or moved counts the pause no
         // more than one resumed. They stay held for the resume.
-        if let Some(still) = lock(&self.still).as_ref() {
+        // They are read again once put back: x86-64's TSC offset is put back
+        // as an amount off what it is now, so the resume counts from here, not
+        // from the hold, and a save that fails after this leaves the resume as
+        // right as one that does not.
+        let mut held = lock(&self.still);
+        if let Some(still) = held.as_ref() {
             let started = std::time::Instant::now();
-            self.with_vcpus(|vm, vcpus| arch::run_on(vm, vcpus, still))
+            let again = self
+                .with_vcpus(|vm, vcpus| {
+                    arch::run_on(vm, vcpus, still)?;
+                    arch::still(vm, vcpus)
+                })
                 .context("cannot set the machine's clocks back before its state is taken")?;
+            *held = Some(again);
             steps.push((String::from("clocks"), started.elapsed().as_micros()));
         }
+        drop(held);
         let (devices, pci_address, owed) = {
             let mut root = lock(&self.root);
             (root.save_timed(&mut steps)?, root.address(), root.owed())
