@@ -223,8 +223,8 @@ func TestATokenServiceOnAnotherDomainIsNotSentTheCredentialUnlessAnyIsTaken(t *t
 	if asked := fake.asked("auth.other.com"); asked != "" {
 		t.Errorf("the token service on another domain was asked: %s", asked)
 	}
-	if !strings.Contains(errTokenElsewhere.Error(), `registry_token_hosts = "any"`) {
-		t.Errorf("the words name the mend: %s", errTokenElsewhere)
+	if said := spoken("resolving the image", err); !strings.Contains(said, `registry_token_hosts = "any"`) {
+		t.Errorf("a reason says the refusal and its mend: %s", said)
 	}
 
 	fake, err = fetchedThrough(t, "https://auth.example.com/token", false)

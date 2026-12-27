@@ -3162,9 +3162,13 @@ fn local_slot(dir: &Path, slot: u8) -> std::path::PathBuf {
     dir.join(format!("checkpoint-{slot}"))
 }
 
+/// The checkpoint in a slot whose stream can hold `held` bytes: none where
+/// it is not whole there, and damaged where its map claims a length no
+/// stream can have.
 fn decoded(
     layer_tag: u64,
     slot: u8,
+    held: u64,
     read: impl Fn(u64, &mut [u8]) -> Result<Option<()>, EngineError>,
 ) -> Result<Option<Checkpoint>, EngineError> {
     let mut head = vec![0; BLOCK];
@@ -3177,7 +3181,13 @@ fn decoded(
     if header.tag != layer_tag || header.log_end < BLOCK_U64 {
         return Ok(None);
     }
-    let Ok(len) = usize::try_from(header.stream_bytes() - BLOCK_U64) else {
+    if header.body_bytes().is_none() {
+        return Err(EngineError::Damaged(format!(
+            "its checkpoint in slot {slot} claims {} extents, more than any map holds",
+            header.extents
+        )));
+    }
+    let Some(len) = header.body_within(held) else {
         return Ok(None);
     };
     let mut body = vec![0; len];
@@ -3308,7 +3318,7 @@ pub fn settle_checkpoint_slots(
                     (*index, place)
                 })
                 .collect();
-            let Some(read) = decoded(layer_tag, slot, |from, into| {
+            let Some(read) = decoded(layer_tag, slot, layout.held(&chosen), |from, into| {
                 read_slot(layout, &chosen, from, into)
             })?
             else {
@@ -3390,7 +3400,8 @@ pub fn newest_checkpoint(
             else {
                 continue;
             };
-            found.extend(decoded(layer_tag, slot, |from, into| {
+            let held = u64::try_from(stream.len()).unwrap_or(u64::MAX);
+            found.extend(decoded(layer_tag, slot, held, |from, into| {
                 let Some(local) = usize::try_from(from)
                     .ok()
                     .and_then(|from| stream.get(from..from + into.len()))
@@ -3407,9 +3418,12 @@ pub fn newest_checkpoint(
         if places.is_empty() {
             continue;
         }
-        found.extend(decoded(layer_tag, slot as u8, |from, into| {
-            read_slot(layout, places, from, into)
-        })?);
+        found.extend(decoded(
+            layer_tag,
+            slot as u8,
+            layout.held(places),
+            |from, into| read_slot(layout, places, from, into),
+        )?);
     }
     Ok(found.into_iter().max_by_key(|checkpoint| checkpoint.seq))
 }
@@ -3417,6 +3431,7 @@ pub fn newest_checkpoint(
 /// A failure to read layer `name`'s checkpoints from the pool, said as such.
 pub fn checkpoints_unread(name: &LayerName, failure: EngineError) -> EngineError {
     match failure {
+        EngineError::Damaged(why) => EngineError::Corrupt(AnyLayer::Disk(name.clone()), why),
         EngineError::Pool(super::pool::PoolFailure(why)) => {
             EngineError::Pool(super::pool::PoolFailure(format!(
                 "the checkpoints of layer {name} could not be read from the pool: {why}"
@@ -6171,6 +6186,35 @@ mod tests {
             newest_checkpoint(Some(dir.path()), &none, 1 << 26, tag("other"))
                 .expect("a read")
                 .is_none()
+        );
+    }
+
+    /// A checkpoint slot whose map claims 2^40 extents (24 TiB of map) in a
+    /// stream of one block is read only as far as the stream holds: not
+    /// taken, and nothing allocated for it; one whose count of extents no
+    /// map can have is damaged.
+    #[test]
+    fn a_checkpoints_map_is_read_only_as_far_as_its_stream_holds() {
+        let dir = tempfile::tempdir().expect("a temporary dir");
+        let layer_tag = tag("v-0");
+        let slot = |extents: u64| {
+            let header = MapHeader {
+                tag: layer_tag,
+                log_end: BLOCK_U64,
+                next_seq: 1,
+                extents,
+                crc: 0,
+            };
+            fs::write(local_slot(dir.path(), 0), header.encode()).expect("a write");
+        };
+        slot(1 << 40);
+        let found = newest_checkpoint(Some(dir.path()), &BTreeMap::new(), 4 << 20, layer_tag);
+        assert!(matches!(found, Ok(None)), "not taken: {found:?}");
+        slot(u64::MAX / 8);
+        let found = newest_checkpoint(Some(dir.path()), &BTreeMap::new(), 4 << 20, layer_tag);
+        assert!(
+            matches!(found, Err(EngineError::Damaged(_))),
+            "damaged: {found:?}"
         );
     }
 
