@@ -12,8 +12,8 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::codegen::BoxStream;
 use tonic::{Code, Status, Streaming};
 use virtax_init_proto::init::{
-    ExecNameTaken, ExecRequest, Exited, JoinRequest, Joined, NoSuchExec, NoSuchUser, Signal, Taken,
-    Terminal, Typed, Written, exited, typed, written,
+    ExecNameTaken, ExecRequest, Exited, ForgetAnswer, JoinRequest, Joined, NoSuchExec, NoSuchUser,
+    Signal, Taken, Terminal, Typed, Written, exited, typed, written,
 };
 
 use crate::channel;
@@ -95,6 +95,9 @@ struct Command {
     /// counts them once queued, and comes down to this at a hand-off, where
     /// what was queued and not written is let go and typed again.
     typed_in: std::sync::atomic::AtomicU64,
+    /// Whether the command has ended: from the moment its end is known, before
+    /// it is handed to whoever has it.
+    exited: std::sync::atomic::AtomicBool,
 }
 
 /// What a session of a kept command gives back at a hand-off: its own copies
@@ -112,8 +115,10 @@ struct HandedIo {
 impl Command {
     fn new(name: Option<String>, input: mpsc::Sender<Input>, held: Held) -> Self {
         let typed_in = std::sync::atomic::AtomicU64::new(held.read);
+        let exited = std::sync::atomic::AtomicBool::new(held.ended.is_some());
         Self {
             typed_in,
+            exited,
             name,
             held: Mutex::new(held),
             changed: Notify::new(),
@@ -355,6 +360,8 @@ impl Command {
     /// Says how the command ended to whoever has it; with nobody to tell, a
     /// kept command remembers it for the first join, or for an hour.
     async fn finish(self: &Arc<Self>, ending: Written) {
+        self.exited
+            .store(true, std::sync::atomic::Ordering::Release);
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -447,6 +454,29 @@ fn no_such_exec(exec: String) -> Status {
         "virtax.init.NoSuchExec",
         &NoSuchExec { exec },
     )
+}
+
+/// Forgets the kept command `name` once its caller has had its end: nothing
+/// of what it wrote is kept from then on, and a join of it is NoSuchExec.
+/// One that still runs is left as it is (false).
+pub fn forget(name: String) -> Result<ForgetAnswer, Status> {
+    let forgotten = {
+        let mut kept = kept();
+        let Some(command) = kept.get(&name) else {
+            return Err(no_such_exec(name));
+        };
+        if !command.exited.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(ForgetAnswer { forgotten: false });
+        }
+        kept.remove(&name)
+    };
+    if let Some(command) = forgotten {
+        let mut held = command.held();
+        held.tail_from += held.tail_bytes as u64;
+        held.tail.clear();
+        held.tail_bytes = 0;
+    }
+    Ok(ForgetAnswer { forgotten: true })
 }
 
 fn typing_of_exec(requests: Streaming<ExecRequest>) -> Typing {
@@ -944,6 +974,8 @@ pub async fn hand_off() -> Vec<crate::handoff::Exec> {
             pids,
             // Come down to `read` by the session before it handed.
             typed_in: _,
+            // The next library has it from `ended`.
+            exited: _,
         } = &*command;
         let held = held.lock().unwrap_or_else(PoisonError::into_inner);
         let Held {
