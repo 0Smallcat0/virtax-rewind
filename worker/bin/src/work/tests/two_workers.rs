@@ -3629,7 +3629,7 @@ async fn a_move_asked_of_a_run_that_ended_unseen_moves_the_run_started_again_fro
         .expect("the move is asked");
     // worker-0's own node holds the move before the worker starts again: one
     // that applies it only later starts the machine again from its disks
-    // first, the late case the release after 0.1.24 mends.
+    // first: the late case, which these tests are not of.
     tokio::time::timeout(PATIENCE, async {
         while crate::cluster::Cluster::state(&*bench.sides[0].real)
             .machines
