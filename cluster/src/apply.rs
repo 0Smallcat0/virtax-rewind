@@ -5449,12 +5449,12 @@ fn read_through<'a>(capture: &'a proto::HeldCapture, layer: &'a str) -> &'a str 
     layer
 }
 
-/// Why a point fails whose disk can no longer be named: a disk of its
-/// machine was unplugged, or removed after that, before the worker took it.
 /// From the thirteenth rules, why a point fails whose machine's run ended,
 /// unseen by its worker, before the point was taken.
 const RUN_ENDED: &str = "its machine's run ended before the point was taken";
 
+/// Why a point fails whose disk can no longer be named: a disk of its
+/// machine was unplugged, or removed after that, before the worker took it.
 const TAKEN_FROM_THE_MACHINE: &str =
     "a disk of its machine was taken from the machine before the point was taken";
 
