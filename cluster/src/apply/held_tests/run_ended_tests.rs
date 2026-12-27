@@ -134,7 +134,9 @@ fn from_the_thirteenth_rules_a_run_ended_naming_a_point_fails_that_point_alone()
         (12, None),
         (
             13,
-            Some("its machine's run ended before the point was taken"),
+            Some(
+                "its worker never takes it: it was asked of its machine's run that ended, or agreed before the worker had seen the run that followed",
+            ),
         ),
     ] {
         let mut state = at(rules);

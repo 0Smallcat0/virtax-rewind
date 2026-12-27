@@ -4024,7 +4024,7 @@ fn stayed(state: &mut State, stayed: proto::reported::Stayed, by: &str) -> Appli
             .is_some_and(|point| point.of == id && !point.ready && point.failed.is_none())
             && state.table::<Taken>().get(&stayed.point).is_none();
         if open {
-            fail_point(state, &stayed.point, String::from(RUN_ENDED));
+            fail_point(state, &stayed.point, String::from(NEVER_TAKEN));
         }
         return Ok(Answer::of(machine_at(state, &id)?));
     }
@@ -5467,6 +5467,11 @@ fn read_through<'a>(capture: &'a proto::HeldCapture, layer: &'a str) -> &'a str 
 /// From the thirteenth rules, why a point fails whose machine's run ended,
 /// unseen by its worker, before the point was taken.
 const RUN_ENDED: &str = "its machine's run ended before the point was taken";
+
+/// From the thirteenth rules, why a point fails that its worker named as
+/// never to be taken: asked of a run that ended unseen, or agreed before the
+/// worker had seen the run after it, which it may be of.
+const NEVER_TAKEN: &str = "its worker never takes it: it was asked of its machine's run that ended, or agreed before the worker had seen the run that followed";
 
 /// Why a point fails whose disk can no longer be named: a disk of its
 /// machine was unplugged, or removed after that, before the worker took it.

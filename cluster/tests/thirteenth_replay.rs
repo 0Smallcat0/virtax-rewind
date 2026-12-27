@@ -287,7 +287,9 @@ fn at_the_thirteenth_each_run_ended_unseen_fails_the_points_not_taken() {
                     .expect("the point named is there");
                 assert_eq!(
                     point.failed.as_deref(),
-                    Some("its machine's run ended before the point was taken"),
+                    Some(
+                        "its worker never takes it: it was asked of its machine's run that ended, or agreed before the worker had seen the run that followed"
+                    ),
                     "seed {seed}: the point named fails"
                 );
                 named_said += 1;

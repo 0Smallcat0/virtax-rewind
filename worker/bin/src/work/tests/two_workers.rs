@@ -3797,7 +3797,10 @@ async fn a_point_left_untaken_at_the_twelfth_rules_is_failed_after_the_raise_by_
     })
     .await
     .expect("the point is failed after the raise");
-    assert_eq!(failed, "its machine's run ended before the point was taken");
+    assert_eq!(
+        failed,
+        "its worker never takes it: it was asked of its machine's run that ended, or agreed before the worker had seen the run that followed"
+    );
     let away = point_named(&bench, "pnt-named-away").expect("there");
     assert_eq!(
         away.failed.as_deref(),
@@ -3895,7 +3898,7 @@ async fn left_untaken(bench: &mut Bench, machine: &str, point: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn below_the_thirteenth_a_move_waits_for_a_point_never_taken_says_so_and_goes_once_it_is_removed()
  {
-    let mut bench = Bench::up(6, None).await;
+    let mut bench = Bench::up(6, Some(cluster::Applies { from: 5, to: 12 })).await;
     let machine = "mch-move-untaken";
     bench.machine(machine, "worker-0").await;
     left_untaken(&mut bench, machine, "pnt-move-untaken").await;
@@ -3941,7 +3944,7 @@ async fn below_the_thirteenth_a_move_waits_for_a_point_never_taken_says_so_and_g
 
 #[tokio::test(flavor = "multi_thread")]
 async fn below_the_thirteenth_a_capture_asked_after_a_point_never_taken_is_taken() {
-    let mut bench = Bench::up(6, None).await;
+    let mut bench = Bench::up(6, Some(cluster::Applies { from: 5, to: 12 })).await;
     let machine = "mch-later";
     bench.machine(machine, "worker-0").await;
     left_untaken(&mut bench, machine, "pnt-later-untaken").await;
