@@ -484,3 +484,54 @@ fn a_change_in_a_full_cluster_picks_every_waiting_machine_over_one_reckoning() {
         "a change that moves nothing writes nothing"
     );
 }
+
+/// What the unplaced pass costs, after a change that moves nothing, with
+/// 1,000 machines waiting for room on 50 workers: at the thirteenth rules,
+/// whose waiting says which workers are short and of what, it costs what it
+/// does at the twelfth and 50 reads more, one a worker: the reckoning is made
+/// once for each size waiting in a pass, not once a machine (once a machine
+/// it is 50,050 reads more, as counted). What the pass costs at the twelfth
+/// is its own: every machine waiting is tried again after every change.
+#[test]
+fn a_thousand_machines_waiting_for_room_cost_the_pass_one_reckoning_a_size() {
+    use super::no_room_tests::{at, waits_for_room};
+    let workers: Vec<String> = (0..50).map(|at| format!("w-{at:02}")).collect();
+    let names: Vec<&str> = workers.iter().map(String::as_str).collect();
+    let counted = |rules: u32| {
+        let mut state = at(rules, &names);
+        let one = state
+            .table::<Machines>()
+            .get(&String::from("m1"))
+            .cloned()
+            .expect("m1");
+        for at in 0..1_000 {
+            let mut machine = one.clone();
+            machine.id = format!("m-{at:04}");
+            machine.on = None;
+            let Ok(_) = state.put::<Machines>(machine);
+        }
+        waits_for_room(&mut state, &names, None);
+        assert_eq!(
+            state
+                .table::<Machines>()
+                .in_order()
+                .filter(|machine| machine.waiting.is_some())
+                .count(),
+            1_001,
+            "at rules {rules}"
+        );
+        let cost = cost_of(|| settle_unplaced(&mut state));
+        (cost.read, cost.walks, cost.walked, cost.written)
+    };
+    let (twelfth, thirteenth) = (counted(12), counted(13));
+    assert_eq!(
+        twelfth,
+        (207_207, 3_003, 51_051, 0),
+        "the pass at the twelfth, as counted on a run of this test"
+    );
+    assert_eq!(
+        thirteenth,
+        (twelfth.0 + 50, twelfth.1, twelfth.2, 0),
+        "at the thirteenth: 50 reads more, nothing written"
+    );
+}

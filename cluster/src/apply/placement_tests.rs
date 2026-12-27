@@ -449,12 +449,14 @@ fn a_worker_whose_ratio_falls_keeps_its_machines_and_takes_no_new_one() {
         .cloned()
         .expect("the worker");
     assert_eq!(
-        super::place::short_of(&state, "w", &member, 1, 1 << 30),
+        super::place::short_of(&state, "w", &member, 1, 1 << 30, &place::Under::Nothing),
         Some(super::place::Short::MayGive {
             given: 20 << 30,
             total: 10 << 30,
             times: 1.0,
             needs: 1 << 30,
+            point: 0,
+            under: 0,
         })
     );
 }

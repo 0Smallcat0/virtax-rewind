@@ -144,137 +144,18 @@ pub fn said_of_named(state: &State, status: Status, asked: Asked<'_>) -> Status 
     }
 }
 
-/// What every worker `asked` could have gone to is short of, in words; none
-/// when one of them is short of nothing placement weighs here (something
-/// else keeps the machine off), or there is none.
+/// What every worker `asked` could have gone to is short of, in words, as
+/// the record says it from the thirteenth rules; none when one of them is
+/// short of nothing placement weighs here, or there is none.
 fn room_why(state: &State, asked: Asked<'_>) -> Option<String> {
-    use virtax_cluster::apply::{Short, short_of};
-    use virtax_cluster::state::member_name;
-    let members = state.table::<Members>();
-    let workers: Vec<(&str, &virtax_cluster::proto::Member)> = match asked.named {
-        Some(named) => members
-            .in_order()
-            .filter(|member| member_name(member) == Some(named))
-            .filter_map(|member| Some((member_name(member)?, member)))
-            .collect(),
-        None => members
-            .on::<MemberTakingMachines>(&true)
-            .filter_map(|member| Some((member_name(member)?, member)))
-            .filter(|(name, _)| Some(*name) != asked.not)
-            .collect(),
-    };
-    if workers.is_empty() {
-        return None;
-    }
-    let mut shorts = Vec::with_capacity(workers.len());
-    for (name, member) in workers {
-        shorts.push((
-            name,
-            short_of(state, name, member, asked.cpus, asked.more, &asked.under)?,
-        ));
-    }
-    let kind = |short: &Short| match short {
-        Short::Processors { .. } => "processors",
-        Short::Memory { .. } => "free memory",
-        Short::MayGive { .. } => "memory it may still give",
-    };
-    let mut kinds: Vec<&str> = shorts.iter().map(|(_, short)| kind(short)).collect();
-    kinds.sort_unstable();
-    kinds.dedup();
-    let clauses: Vec<String> = shorts
-        .iter()
-        .map(|(name, short)| clause(name, short))
-        .collect();
-    let who = match asked.named {
-        Some(named) => named.to_owned(),
-        None => String::from("every worker"),
-    };
-    Some(format!(
-        "{who} lacks {}: {}",
-        kinds.join(" or "),
-        clauses.join("; ")
-    ))
-}
-
-/// One worker's short, with its figures.
-fn clause(name: &str, short: &virtax_cluster::apply::Short) -> String {
-    use virtax_cluster::apply::Short;
-    match *short {
-        Short::Processors { has, needs } => {
-            format!("{name} has {has} processors and the machine needs {needs}")
-        }
-        Short::Memory {
-            free,
-            total,
-            needs,
-            point,
-        } => format!(
-            "{name} has {} free of {} and the machine needs {}{}",
-            gib(free),
-            gib(total),
-            gib(needs),
-            of_the_point(point)
-        ),
-        Short::MayGive {
-            given,
-            total,
-            times,
-            needs,
-            point,
-            under,
-        } => {
-            #[expect(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "bytes of memory are far below 2^53, and the most is never negative"
-            )]
-            let most = (total as f64 * times) as u64;
-            format!(
-                "{name} has given {}{} of the {} it may give ({} times {times}) and the machine needs {}{}",
-                gib(given),
-                of_its_points(under),
-                gib(most),
-                gib(total),
-                gib(needs),
-                of_the_point(point)
-            )
-        }
-    }
-}
-
-/// What of a machine's need its point's memory is, from the thirteenth
-/// rules, said after it: nothing when the point needs nothing more there.
-fn of_the_point(point: u64) -> String {
-    match point {
-        0 => String::new(),
-        point => format!(
-            ", and the point it starts from needs {} more there",
-            gib(point)
-        ),
-    }
-}
-
-/// What of a worker's given is the memory under its machines, from the
-/// thirteenth rules, said after it: nothing when there is none.
-fn of_its_points(under: u64) -> String {
-    match under {
-        0 => String::new(),
-        under => format!(
-            " ({} of it the memory of the points its machines start from)",
-            gib(under)
-        ),
-    }
-}
-
-/// Bytes as GiB with one decimal.
-fn gib(bytes: u64) -> String {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "bytes of memory are far below 2^53"
-    )]
-    let gib = bytes as f64 / f64::from(1u32 << 30);
-    format!("{gib:.1} GiB")
+    virtax_cluster::apply::why_short(
+        state,
+        asked.named,
+        asked.not,
+        asked.cpus,
+        asked.more,
+        &asked.under,
+    )
 }
 
 #[cfg(test)]

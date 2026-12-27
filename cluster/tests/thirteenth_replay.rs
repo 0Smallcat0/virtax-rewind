@@ -470,3 +470,74 @@ fn at_the_thirteenth_what_is_under_a_worker_s_machines_is_counted_once_and_at_th
         );
     }
 }
+
+/// At the thirteenth a machine the generator's log leaves waiting for room
+/// says, in its waiting, which workers are short and of what
+/// (`short_of_whom`, from a refusal's reckoning), and a drain that cannot
+/// move a machine says the same; at the twelfth the same log says only that
+/// no worker has room.
+#[test]
+fn at_the_thirteenth_a_machine_waiting_for_room_says_what_each_worker_is_short_of() {
+    use virtax_cluster::apply::{DRAIN_STAYS, short_of_whom};
+    use virtax_cluster::state::{AskedOn, Machines};
+    for seed in SEEDS {
+        for rules in [12, 13] {
+            let mut state = adapter::hold_whole(&generator::start(rules, seed));
+            let (mut short, mut plain) = (0, 0);
+            for change in generator::generated(seed, STEPS, rules) {
+                adapter::apply(&mut state, change);
+                for machine in state.table::<Machines>().in_order() {
+                    let Some(waiting) = machine.waiting.as_deref() else {
+                        continue;
+                    };
+                    let shape = machine.shape.clone().unwrap_or_default();
+                    let draining = waiting.strip_prefix(DRAIN_STAYS);
+                    let named = state
+                        .table::<AskedOn>()
+                        .get(&machine.id)
+                        .map(|asked| asked.worker.clone());
+                    let (said, named, not) = match draining {
+                        Some(said) => (said, None, machine.on.as_deref()),
+                        None if machine.on.is_none() => (waiting, named.as_deref(), None),
+                        None => continue,
+                    };
+                    let words = short_of_whom(
+                        &state,
+                        named,
+                        not,
+                        shape.cpus,
+                        shape.memory,
+                        &virtax_cluster::apply::Under::Machine(machine.id.clone()),
+                    );
+                    let lacks = said.contains(" lack");
+                    if rules == 12 {
+                        assert!(
+                            !lacks,
+                            "seed {seed}: at the twelfth {} says {said:?}",
+                            machine.id
+                        );
+                        continue;
+                    }
+                    let of_room = said.contains("has room") || said.contains("has no room");
+                    match &words {
+                        Some(words) if of_room => {
+                            assert!(
+                                said.starts_with(words.as_str()),
+                                "seed {seed}: {} says {said:?} where the record's reckoning says {words:?}",
+                                machine.id
+                            );
+                            short += 1;
+                        }
+                        _ => plain += 1,
+                    }
+                }
+            }
+            if rules == 13 {
+                assert!(
+                    short > 0,
+                    "seed {seed}: the log leaves a machine waiting for room ({plain} other waitings)"
+                );
+            }
+        }
+    }
+}
