@@ -356,8 +356,13 @@ where
         Upstream::Console(_, own) => Watch::Own(own.clone()),
     };
     let forwarding = Arc::new(forwarding);
+    // A request is under way from its head until its response's last byte;
+    // the connection is closed after a while with none.
+    let under = super::bounds::UnderWay::new();
+    let counting = under.clone();
     let service = hyper::service::service_fn(move |request| {
         let forwarding = Arc::clone(&forwarding);
+        let answering = counting.begin();
         async move {
             let started = std::time::Instant::now();
             let upstream = match forwarding.to {
@@ -366,7 +371,10 @@ where
             };
             let response = forwarding.pass(request).await;
             crate::metered::http_forwarded(upstream, response.status().as_u16(), started);
-            Ok::<_, Infallible>(response)
+            Ok::<_, Infallible>(response.map(|body| Counted {
+                body,
+                answering: Some(answering),
+            }))
         }
     });
     let mut server = auto::Builder::new(TokioExecutor::new());
@@ -379,6 +387,9 @@ where
         biased;
         lost = lost(Some(&watch)) => {
             tracing::info!(reason = %lost, "ending the connection");
+        }
+        () = under.idle(super::bounds::BETWEEN_REQUESTS) => {
+            tracing::debug!("a connection with no request for a while is closed");
         }
         served = serving => if let Err(error) = served {
             tracing::debug!(error = %error, "an https connection ended");
@@ -431,6 +442,38 @@ fn upstream(at: &str, uri: &Uri) -> Uri {
 /// A response's body for a request for another name than its connection's:
 /// it ends, broken, once that name holds no longer, though the connection's
 /// own name still does.
+/// A response's body, its request counted as under way until the body ends
+/// or is given up.
+struct Counted {
+    body: Body,
+    answering: Option<super::bounds::Answering>,
+}
+
+impl hyper::body::Body for Counted {
+    type Data = Bytes;
+    type Error = Failed;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<hyper::body::Frame<Bytes>, Failed>>> {
+        let this = self.get_mut();
+        let polled = Pin::new(&mut this.body).poll_frame(cx);
+        if matches!(polled, Poll::Ready(None | Some(Err(_)))) {
+            this.answering = None;
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
 struct HeldBody {
     body: Incoming,
     lost: Option<Pin<Box<dyn Future<Output = super::standing::Lost> + Send>>>,
