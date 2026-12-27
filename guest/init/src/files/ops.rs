@@ -689,7 +689,11 @@ pub(crate) fn remove(place: &Place, given: &Given, recursive: bool) -> Result<Ve
     let parent = open(place.root(), &parent, OFlag::O_PATH | OFlag::O_DIRECTORY).at(path)?;
     let found = fstatat(&parent, name.as_slice(), AtFlags::AT_SYMLINK_NOFOLLOW).at(path)?;
     match (Type::of(&found), recursive) {
-        (Type::Directory, false) => return Err(Failure::At(Kind::IsDirectory, path.to_vec())),
+        // Without recursive, an empty directory alone: one with anything in
+        // it is refused as NotEmpty, as rmdir refuses it.
+        (Type::Directory, false) => {
+            unlinkat(&parent, name.as_slice(), UnlinkatFlags::RemoveDir).at(path)?;
+        }
         (Type::Directory, true) => {
             empty(&parent, &name, given)?;
             unlinkat(&parent, name.as_slice(), UnlinkatFlags::RemoveDir).at(path)?;
