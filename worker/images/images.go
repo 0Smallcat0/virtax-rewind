@@ -253,7 +253,7 @@ func authenticator(username, password string) authn.Authenticator {
 func fetch(ctx context.Context, reference name.Reference, username, password string, r *reach, architecture string, checked bool) (v1.Image, error) {
 	options := []remote.Option{
 		remote.WithContext(ctx),
-		remote.WithTransport(r.transport()),
+		remote.WithTransport(keptFor(r.transport(), reference, username != "" || password != "")),
 		remote.WithAuth(authenticator(username, password)),
 	}
 	img, err := remote.Image(reference, append(options, remote.WithPlatform(v1.Platform{OS: "linux", Architecture: architecture}))...)
