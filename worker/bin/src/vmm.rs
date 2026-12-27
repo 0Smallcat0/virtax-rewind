@@ -144,6 +144,19 @@ pub trait Processes: Send + Sync + 'static {
         within: Duration,
     ) -> impl Future<Output = anyhow::Result<()>> + Send;
 
+    /// Ends the vmm of `socket` as the worker asks it to, for good (a
+    /// hibernation, a stop, a move away, a vmm kept for a machine that
+    /// another takes or that no longer comes): its log goes with it once the
+    /// vmm was ended here. One already gone keeps its log, the evidence of
+    /// how it ended, as [`sweep_logs`] bounds.
+    fn end_as_asked(
+        &self,
+        socket: &Path,
+        within: Duration,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
+        self.end(socket, within)
+    }
+
     fn make_tap(&self, tap: &str) -> anyhow::Result<()>;
 
     fn remove_tap(&self, tap: &str);
@@ -174,7 +187,7 @@ impl Processes for Program {
     }
 
     fn spawn(&self, socket: &Path) -> anyhow::Result<()> {
-        let log = std::fs::File::create(socket.with_extension("log"))?;
+        let log = std::fs::File::create(log_of(socket))?;
         let mut command = tokio::process::Command::new(&self.program);
         command
             .arg("--orders")
@@ -232,7 +245,19 @@ impl Processes for Program {
     }
 
     async fn end(&self, socket: &Path, within: Duration) -> anyhow::Result<()> {
-        end(socket, within).await
+        end(socket, within).await.map(|_| ())
+    }
+
+    async fn end_as_asked(&self, socket: &Path, within: Duration) -> anyhow::Result<()> {
+        if end(socket, within).await? == Ended::Here {
+            let log = log_of(socket);
+            if let Err(error) = std::fs::remove_file(&log)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(log = %log.display(), %error, "the log of a vmm ended as asked stays");
+            }
+        }
+        Ok(())
     }
 
     fn make_tap(&self, tap: &str) -> anyhow::Result<()> {
@@ -248,13 +273,25 @@ impl Processes for Program {
 /// not there or its connection is refused, as when the process it belonged
 /// to is gone. A vmm that is slow, busy or answers with an error listens.
 pub fn listened(socket: &Path) -> bool {
-    match std::os::unix::net::UnixStream::connect(socket) {
-        Ok(_) => true,
-        Err(error) => !matches!(
-            error.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-        ),
-    }
+    !matches!(
+        reached(socket),
+        Err(nix::errno::Errno::ENOENT | nix::errno::Errno::ECONNREFUSED)
+    )
+}
+
+/// A connection to `socket` made without waiting: one whose listener takes
+/// no more for now (a backlog full) fails at once rather than waiting.
+fn reached(socket: &Path) -> Result<std::os::fd::OwnedFd, nix::errno::Errno> {
+    use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect};
+    let address = UnixAddr::new(socket)?;
+    let stream = nix::sys::socket::socket(
+        AddressFamily::Unix,
+        SockType::Stream,
+        SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC,
+        None,
+    )?;
+    connect(std::os::fd::AsRawFd::as_raw_fd(&stream), &address)?;
+    Ok(stream)
 }
 
 pub async fn connect(socket: &Path) -> anyhow::Result<Orders> {
@@ -269,20 +306,34 @@ pub async fn connect(socket: &Path) -> anyhow::Result<Orders> {
 }
 
 fn peer(socket: &Path) -> anyhow::Result<nix::unistd::Pid> {
-    let stream = std::os::unix::net::UnixStream::connect(socket)
-        .with_context(|| format!("nothing listens on {}", socket.display()))?;
+    let stream = reached(socket)
+        .with_context(|| format!("the vmm at {} is not reached", socket.display()))?;
     let credentials =
         nix::sys::socket::getsockopt(&stream, nix::sys::socket::sockopt::PeerCredentials)?;
     Ok(nix::unistd::Pid::from_raw(credentials.pid()))
 }
 
-async fn end(socket: &Path, within: Duration) -> anyhow::Result<()> {
+/// How a vmm the worker ended came to its end: ended here, or gone before
+/// (nothing listened on its socket any more).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    Here,
+    Gone,
+}
+
+async fn end(socket: &Path, within: Duration) -> anyhow::Result<Ended> {
     let pid = match peer(socket) {
         Ok(pid) => pid,
-        Err(error) => {
+        // Only a socket nothing listens on is of a vmm gone: one that could
+        // not be reached otherwise (a backlog full) is of a vmm still there,
+        // which keeps its socket and is ended at a later try.
+        Err(error) if !listened(socket) => {
             tracing::warn!("{error:#}");
             let _ = std::fs::remove_file(socket);
-            return Ok(());
+            return Ok(Ended::Gone);
+        }
+        Err(error) => {
+            return Err(error.context("the vmm is there but cannot be reached to be ended"));
         }
     };
     held(&ENDED_HERE).insert(socket.to_owned());
@@ -296,7 +347,65 @@ async fn end(socket: &Path, within: Duration) -> anyhow::Result<()> {
     }
     let _ = std::fs::remove_file(socket);
     tracing::info!(%pid, socket = %socket.display(), "a vmm is ended");
-    Ok(())
+    Ok(Ended::Here)
+}
+
+/// Where the vmm of `socket` writes what it says.
+pub fn log_of(socket: &Path) -> PathBuf {
+    socket.with_extension("log")
+}
+
+/// How many logs of vmms that ended other than as asked are kept, the
+/// newest; and for how long at most.
+pub const LOGS_KEPT: usize = 64;
+pub const LOGS_KEPT_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// A log this young is of a vmm that may still be starting, its socket not
+/// there yet: it is left as it is.
+const LOG_YOUNG: Duration = STARTING;
+
+/// Bounds the logs of vmms in `vmms` that are no longer there: a log with
+/// no vmm listening beside it goes once it is older than [`LOGS_KEPT_FOR`],
+/// and beyond the newest [`LOGS_KEPT`]. Those are the vmms that ended on
+/// their own, were ended by the host, or whose machine faulted, or that an
+/// earlier run left: a vmm ended as asked takes its log with it. Says how
+/// many went.
+pub fn sweep_logs(vmms: &Path, now: std::time::SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(vmms) else {
+        return 0;
+    };
+    let mut ended: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "log"))
+        .filter(|log| {
+            log.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("vmm"))
+        })
+        .filter_map(|log| {
+            let written = std::fs::metadata(&log)
+                .and_then(|meta| meta.modified())
+                .ok()?;
+            let young = now.duration_since(written).unwrap_or_default() < LOG_YOUNG;
+            (!young && !listened(&log.with_extension("sock"))).then_some((written, log))
+        })
+        .collect();
+    ended.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
+    let mut gone = 0;
+    for (at, (written, log)) in ended.iter().enumerate() {
+        let old = now.duration_since(*written).unwrap_or_default() > LOGS_KEPT_FOR;
+        if (at >= LOGS_KEPT || old) && std::fs::remove_file(log).is_ok() {
+            gone += 1;
+        }
+    }
+    if gone > 0 {
+        tracing::info!(
+            gone,
+            kept = ended.len() - gone,
+            "logs of vmms no longer here go: beyond the newest kept, or past the time they are kept"
+        );
+    }
+    gone
 }
 
 fn ip(arguments: &[&str]) -> anyhow::Result<()> {
@@ -347,6 +456,195 @@ fn remove_tap(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    /// A log of a vmm named `name` in `vmms`, last written `ago`.
+    fn log(vmms: &Path, name: &str, ago: Duration) -> PathBuf {
+        let path = vmms.join(format!("{name}.log"));
+        std::fs::write(&path, b"what the vmm said").expect("a log");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("the log");
+        file.set_modified(std::time::SystemTime::now() - ago)
+            .expect("its time");
+        path
+    }
+
+    #[test]
+    fn the_logs_of_vmms_no_longer_here_are_the_newest_64_and_none_older_than_7_days() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let mut ended = Vec::new();
+        for minutes in 1..=70_u64 {
+            ended.push(log(
+                vmms.path(),
+                &format!("vmm.ended-{minutes}"),
+                Duration::from_secs(60 * (60 + minutes)),
+            ));
+        }
+        let old = log(vmms.path(), "vmm.old", 8 * DAY);
+        let starting = log(vmms.path(), "vmm.starting", Duration::ZERO);
+        let live = log(vmms.path(), "vmm.live", 30 * DAY);
+        let _listening = std::os::unix::net::UnixListener::bind(vmms.path().join("vmm.live.sock"))
+            .expect("a vmm listening");
+        let other = vmms.path().join("worker.log");
+        std::fs::write(&other, b"not a vmm's").expect("another file");
+
+        let gone = sweep_logs(vmms.path(), std::time::SystemTime::now());
+
+        assert_eq!(
+            gone,
+            70 + 1 - LOGS_KEPT,
+            "the 6 oldest ended and the one past 7 days"
+        );
+        assert!(
+            ended[..LOGS_KEPT].iter().all(|log| log.exists()),
+            "the newest 64 are kept"
+        );
+        assert!(
+            ended[LOGS_KEPT..].iter().all(|log| !log.exists()),
+            "the rest go"
+        );
+        assert!(!old.exists(), "none older than 7 days");
+        assert!(live.exists(), "a vmm listening keeps its log, however old");
+        assert!(
+            starting.exists(),
+            "a vmm just started, its socket not there yet, keeps its log"
+        );
+        assert!(other.exists(), "nothing but vmms' logs is looked at");
+        assert_eq!(
+            sweep_logs(vmms.path(), std::time::SystemTime::now()),
+            0,
+            "and again nothing"
+        );
+    }
+
+    #[test]
+    fn a_log_beside_a_socket_nothing_listens_on_is_of_a_vmm_gone() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let gone = log(vmms.path(), "vmm.gone", 8 * DAY);
+        let socket = vmms.path().join("vmm.gone.sock");
+        drop(std::os::unix::net::UnixListener::bind(&socket).expect("a socket"));
+        // A process another test forks may hold the listener a moment
+        // before its exec closes it.
+        let started = Instant::now();
+        while listened(&socket) && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(sweep_logs(vmms.path(), std::time::SystemTime::now()), 1);
+        assert!(!gone.exists());
+    }
+
+    /// A process of its own listening on `socket`, as a vmm does, waited
+    /// for on a thread of its own as the worker waits for its vmms.
+    fn listening(socket: &Path) -> std::thread::JoinHandle<()> {
+        let mut child = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import socket, sys, time\ns = socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\ns.listen()\ntime.sleep(60)",
+            ])
+            .arg(socket)
+            .spawn()
+            .expect("a process that listens");
+        let started = Instant::now();
+        while !listened(socket) {
+            assert!(started.elapsed() < Duration::from_secs(10), "it listens");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        })
+    }
+
+    fn program() -> Program {
+        Program {
+            program: PathBuf::from("/nonexistent/virtax-vmm"),
+            blocks: PathBuf::from("/nonexistent/blocks"),
+            assets: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_vmm_that_listens_but_cannot_be_reached_keeps_its_socket_and_its_log() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.full.sock");
+        let kept = log(vmms.path(), "vmm.full", Duration::ZERO);
+        // A listener that takes no connection, its backlog filled: a connect
+        // fails, though it listens.
+        let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+        listener.set_nonblocking(true).expect("non-blocking");
+        use nix::sys::socket::{AddressFamily, SockFlag, SockType, UnixAddr, connect};
+        let address = UnixAddr::new(&socket).expect("an address");
+        let mut held = Vec::new();
+        let full = loop {
+            let stream = nix::sys::socket::socket(
+                AddressFamily::Unix,
+                SockType::Stream,
+                SockFlag::SOCK_NONBLOCK | SockFlag::SOCK_CLOEXEC,
+                None,
+            )
+            .expect("a socket");
+            match connect(std::os::fd::AsRawFd::as_raw_fd(&stream), &address) {
+                Ok(()) => held.push(stream),
+                Err(nix::errno::Errno::EAGAIN) => break true,
+                Err(_) => break false,
+            }
+            if held.len() > 10_000 {
+                break false;
+            }
+        };
+        assert!(full, "the backlog fills");
+        assert!(listened(&socket), "it still listens");
+        let ended = program()
+            .end_as_asked(&socket, Duration::from_secs(1))
+            .await;
+        assert!(ended.is_err(), "not ended: tried again later");
+        assert!(socket.exists(), "its socket stays");
+        assert!(kept.exists(), "and so does its log");
+        drop(listener);
+    }
+
+    #[tokio::test]
+    async fn a_vmm_ended_as_asked_takes_its_log_with_it_and_one_gone_before_keeps_it() {
+        let vmms = tempfile::tempdir().expect("a directory");
+        let socket = vmms.path().join("vmm.asked.sock");
+        let asked = log(vmms.path(), "vmm.asked", Duration::ZERO);
+        let waited = listening(&socket);
+        program()
+            .end_as_asked(&socket, Duration::from_secs(5))
+            .await
+            .expect("ended");
+        waited.join().expect("waited for");
+        assert!(!asked.exists(), "ended here as asked: its log goes");
+        assert!(!socket.exists());
+
+        let socket = vmms.path().join("vmm.crashed.sock");
+        let crashed = log(vmms.path(), "vmm.crashed", Duration::ZERO);
+        drop(std::os::unix::net::UnixListener::bind(&socket).expect("a socket left behind"));
+        program()
+            .end_as_asked(&socket, Duration::from_secs(5))
+            .await
+            .expect("nothing to end");
+        assert!(
+            crashed.exists(),
+            "a vmm gone before keeps its log, the evidence"
+        );
+        assert!(!socket.exists(), "its socket goes");
+
+        let socket = vmms.path().join("vmm.ended.sock");
+        let kept = log(vmms.path(), "vmm.ended", Duration::ZERO);
+        let waited = listening(&socket);
+        program()
+            .end(&socket, Duration::from_secs(5))
+            .await
+            .expect("ended");
+        waited.join().expect("waited for");
+        assert!(
+            kept.exists(),
+            "ended otherwise (a start that failed): its log is kept"
+        );
+    }
 
     #[test]
     fn a_tap_is_named_the_same_for_the_same_net_of_the_same_machine() {

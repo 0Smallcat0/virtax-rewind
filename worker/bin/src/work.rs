@@ -4067,6 +4067,9 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         for socket in sockets {
             self.take_in(socket).await;
         }
+        // What an earlier run left of vmms no longer here is bounded, once
+        // their sockets were looked at.
+        crate::vmm::sweep_logs(&self.shared.parts.paths.vmms, std::time::SystemTime::now());
         Ok(())
     }
 
@@ -6986,6 +6989,15 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                 }
                 Ok(Holding::Machine(..)) | Err(_) => {
                     tracing::warn!(socket = %socket.display(), "a spare vmm is not spare any more");
+                    // One gone leaves no socket behind; its log is kept, as
+                    // the evidence of how it ended, and bounded.
+                    if !crate::vmm::listened(&socket) {
+                        let _ = std::fs::remove_file(&socket);
+                        crate::vmm::sweep_logs(
+                            &self.parts.paths.vmms,
+                            std::time::SystemTime::now(),
+                        );
+                    }
                 }
             }
         }
@@ -8045,7 +8057,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     .send(answer.map_err(|error| format!("{error:#}")));
             }
             Job::Leave => {
-                if let Err(error) = self.give_up_machine(id, Leaving::Leaves).await {
+                if let Err(error) = self
+                    .give_up_machine(id, Leaving::Leaves, VmmLog::Goes)
+                    .await
+                {
                     tracing::error!(%id, "{error:#}");
                 }
             }
@@ -8255,6 +8270,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// nothing inside as it was: init is told everything again, the guest
     /// services' files included.
     async fn look(&mut self, id: &MachineId) -> anyhow::Result<()> {
+        let vmms = self.parts.paths.vmms.clone();
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
@@ -8296,6 +8312,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Err(error) => {
                 tracing::warn!(%id, "the machine's vmm is gone: nothing listens on its socket ({error:#})");
                 running.phase = Phase::Stopped;
+                // Its log is kept, the evidence of how it ended, and the
+                // logs so kept are bounded.
+                crate::vmm::sweep_logs(&vmms, std::time::SystemTime::now());
                 let socket = running.socket.clone();
                 // Its end is told as soon as its process is waited for, which
                 // may come a moment after its socket is gone.
@@ -8641,7 +8660,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if let Some(socket) = removed.as_ref().and_then(|expected| expected.vmm.as_ref())
             && let Err(error) = async {
                 self.gate.may_end()?;
-                self.parts.processes.end(socket, crate::vmm::ENDING).await
+                self.parts
+                    .processes
+                    .end_as_asked(socket, crate::vmm::ENDING)
+                    .await
             }
             .await
         {
@@ -8928,7 +8950,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     .get(id)
                     .is_some_and(|held| !held.regions.is_empty() || !held.taps.is_empty());
                 if holds {
-                    self.give_up_machine(id, Leaving::Stays).await?;
+                    self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
+                        .await?;
                 }
                 if wanted.phase != Phase::Stopped || wanted.on.as_ref() == Some(&self.node()) {
                     self.let_disks_go(id, wanted).await?;
@@ -8942,7 +8965,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             (Some(Phase::Stopped | Phase::Hibernated), _) if lock(&self.arriving).contains(id) => {
                 tracing::warn!(%id, "the vmm here holds a machine on its way here that never ran here: it is ended with its taps; the machine is neither reported stopped nor are its disks let go here");
-                self.give_up_machine(id, Leaving::Stays).await?;
+                self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
+                    .await?;
                 for (tap, _, _) in self.nets_of(id, wanted) {
                     self.untap(&tap);
                 }
@@ -8963,7 +8987,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     && !self.reached(wanted);
                 let why_ended = self.why_ended.take();
                 let faulted = std::mem::take(&mut self.faulted);
-                self.give_up_machine(id, Leaving::Stays).await?;
+                self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
+                    .await?;
                 self.let_disks_go(id, wanted).await?;
                 self.report(id, Phase::Stopped);
                 // From the eleventh rules a machine whose vmm ended by a
@@ -9020,7 +9045,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     if !stopped {
                         self.end_now(id).await?;
                     }
-                    self.give_up_machine(id, Leaving::Stays).await?;
+                    self.give_up_machine(id, Leaving::Stays, VmmLog::Goes).await?;
                     self.let_disks_go(id, wanted).await?;
                     self.report(id, Phase::Stopped);
                     Ok::<_, anyhow::Error>(())
@@ -10200,7 +10225,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             if adopted.is_some() {
                 durable::Window::ends(window);
                 self.shared.end_kept(id).await;
-                if let Err(not) = self.give_up_machine(id, Leaving::Stays).await {
+                if let Err(not) = self.give_up_machine(id, Leaving::Stays, VmmLog::Kept).await {
                     tracing::warn!(%id, "what this worker made of a machine whose disks it could not open is not given up yet: {not:#}");
                     return Err(error.context(format!(
                         "and what was made of it here is not given up yet: {not:#}"
@@ -10230,7 +10255,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let vmm_from = seen.elapsed().as_micros();
         if let Err(refused) = runs::may_start(&self.shared.runs, id, self.toward_here(id)) {
             durable::Window::ends(window);
-            self.give_up_machine(id, Leaving::Stays).await?;
+            self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
+                .await?;
             return Err(refused);
         }
         // Its guest is starting: whatever this worker started again with is
@@ -10328,7 +10354,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             Err(error) => {
                 durable::Window::ends(window);
-                self.give_up_machine(id, Leaving::Stays).await?;
+                self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
+                    .await?;
                 Err(error)
             }
         }
@@ -10368,7 +10395,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Ok(held) => Ok(held),
             Err(error) => {
                 durable::Window::ends(window);
-                self.give_up_machine(id, Leaving::Stays).await?;
+                self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
+                    .await?;
                 Err(error)
             }
         }
@@ -11464,7 +11492,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             return self.call_off(state, id, &point, &error).await;
         }
-        self.give_up_machine(id, Leaving::Leaves).await?;
+        self.give_up_machine(id, Leaving::Leaves, VmmLog::Goes)
+            .await?;
         lock(&self.sent).remove(&point);
         self.report(id, Phase::Hibernated);
         Ok(())
@@ -11496,7 +11525,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .collect();
         if own.iter().any(|point| point.kept_in_pool) {
             tracing::warn!(%id, "the machine has no vmm here and its hibernation is kept in the pool: it is hibernated");
-            self.give_up_machine(id, Leaving::Leaves).await?;
+            self.give_up_machine(id, Leaving::Leaves, VmmLog::Goes)
+                .await?;
             self.report(id, Phase::Hibernated);
             return Ok(());
         }
@@ -11511,7 +11541,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             doing: crate::state::Doing::Hibernation,
             point: None,
         });
-        self.give_up_machine(id, Leaving::Stays).await?;
+        self.give_up_machine(id, Leaving::Stays, VmmLog::Goes)
+            .await?;
         self.let_disks_go(id, wanted).await?;
         self.report(id, Phase::Stopped);
         bail!("{why}")
@@ -11849,7 +11880,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
         }
         self.drop_move_peer(id);
-        self.give_up_machine(id, Leaving::Leaves).await
+        self.give_up_machine(id, Leaving::Leaves, VmmLog::Goes)
+            .await
     }
 
     #[expect(clippy::too_many_arguments, reason = "the steps of one hand-over")]
@@ -12715,7 +12747,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         }
     }
 
-    async fn give_up_machine(&mut self, id: &MachineId, leaving: Leaving) -> anyhow::Result<()> {
+    async fn give_up_machine(
+        &mut self,
+        id: &MachineId,
+        leaving: Leaving,
+        log: VmmLog,
+    ) -> anyhow::Result<()> {
         lock(&self.shared.brought_back).remove(id);
         match &self.still {
             Some(still) => still.may_end()?,
@@ -12731,7 +12768,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 Phase::Stopped => crate::vmm::STOPPED,
                 Phase::Running | Phase::Paused | Phase::Hibernated => crate::vmm::ENDING,
             };
-            self.parts.processes.end(&running.socket, within).await?;
+            match log {
+                VmmLog::Goes => {
+                    self.parts
+                        .processes
+                        .end_as_asked(&running.socket, within)
+                        .await?;
+                }
+                VmmLog::Kept => self.parts.processes.end(&running.socket, within).await?,
+            }
         }
         // Only once its vmm has ended: a vmm that could not be ended may still
         // run the machine slowed, and keeps the mark that says so.
@@ -12920,7 +12965,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .collect();
         tracing::error!(%id, disks = ?disks, "the machine is stopped: the storage server does not serve its disks, whose live layers are not in its store, which is new to it; they stay held here");
         self.end_now(id).await?;
-        self.give_up_machine(id, Leaving::Stays).await?;
+        self.give_up_machine(id, Leaving::Stays, VmmLog::Kept)
+            .await?;
         self.report(id, Phase::Stopped);
         waiting::says(
             id,
@@ -13065,6 +13111,17 @@ impl Drop for Landed {
 enum Leaving {
     Stays,
     Leaves,
+}
+
+/// Whether the log of a machine's vmm goes with the vmm as it is given up:
+/// it goes when the machine is given up as asked (a stop, a hibernation, a
+/// move away, its leaving this worker); it is kept when the vmm ended or
+/// stopped the machine on its own (a fault, a start that did not finish, a
+/// machine it no longer holds), the evidence of how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VmmLog {
+    Goes,
+    Kept,
 }
 
 enum Steer {

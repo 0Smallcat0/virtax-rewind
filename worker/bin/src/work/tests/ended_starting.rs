@@ -648,6 +648,11 @@ async fn from_the_eleventh_rules_a_machine_whose_vmm_faults_while_it_runs_says_s
             ),
             false => assert!(off.is_empty(), "{name}: {off:?}"),
         }
+        assert_eq!(
+            *ending.processes.ended_as_asked.lock().unwrap(),
+            Vec::<PathBuf>::new(),
+            "{name}: the vmm of a machine that faulted is not ended as asked: its log is kept"
+        );
         ending.end().await;
     }
 }
