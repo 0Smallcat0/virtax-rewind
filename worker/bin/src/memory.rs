@@ -62,6 +62,14 @@ pub trait Memory: Send + Sync + 'static {
         None
     }
 
+    /// What machines may hold of the host's memory here (the module's keep)
+    /// and the room its file to put memory away in has left, in bytes: what
+    /// a layer the module has no room for is told against. None where
+    /// nothing is put away, or where it is not known.
+    fn kept_and_room(&self) -> Option<(u64, u64)> {
+        None
+    }
+
     /// The pages of `region`, `size` bytes, written since this was last asked:
     /// runs of (start in the region, bytes).
     fn written(&self, region: &RegionName, size: u64) -> anyhow::Result<Vec<(u64, u64)>> {
@@ -598,6 +606,8 @@ pub struct Module {
     reader: MoveReader,
     check: bool,
     put_away: bool,
+    /// The keep this worker set the module to put memory away past.
+    keep: Option<u64>,
     /// Where each region is mapped, by the memory it is mapped into: what
     /// laying through the module goes by.
     placed: std::sync::Mutex<std::collections::HashMap<String, Vec<(u64, RegionName)>>>,
@@ -719,6 +729,13 @@ impl Module {
             put_away,
             ..Self::default()
         }
+    }
+
+    /// The module's keep as this worker set it at its start, where it puts
+    /// memory away.
+    #[must_use]
+    pub fn keeping(self, keep: Option<u64>) -> Self {
+        Self { keep, ..self }
     }
 
     /// Lays `len` bytes at `at` of the memory named `memory`, `data` or
@@ -857,6 +874,12 @@ impl Memory for Module {
             true => None,
             false => crate::measure::memory_available(),
         }
+    }
+
+    fn kept_and_room(&self) -> Option<(u64, u64)> {
+        let keep = self.keep?;
+        let held = control().ok()?.held().ok()?;
+        Some((keep, held.room.0))
     }
 
     fn create(

@@ -1176,6 +1176,11 @@ struct Shared<C, P> {
     /// said in the log not to be made here, so that a start looked at again
     /// at every pass is said once a minute.
     too_little_said: Mutex<BTreeMap<MachineId, Instant>>,
+    /// The layers of memory the host module said it has no room for, each
+    /// with what machines might hold here and the room the file to put
+    /// memory away in had left then: none is ordered again while those stay
+    /// as they were.
+    no_room: Mutex<BTreeMap<MemoryLayerName, Option<(u64, u64)>>>,
     /// The machines whose last came straight and which are not yet run here,
     /// nor failed to: a move's run is answered only once each has.
     landing: Landing,
@@ -1544,6 +1549,14 @@ impl EndedStarting {
 fn is_a_start(wanted: &Machine) -> bool {
     wanted.phase == Phase::Stopped
 }
+
+/// A layer of a machine's memory the host module has no room for however
+/// long it is waited for: its bring is not ordered again until the host
+/// changes, and what follows is what follows for a machine this host cannot
+/// hold. In words, with the figures.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct NoRoomForMemory(String);
 
 /// Why a machine's vmm ended, when a signal this worker did not send ended
 /// it: the kernel's OOM killer sends SIGKILL, as a person's kill may.
@@ -1967,6 +1980,92 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                 point: None,
             });
         }
+        Some(why)
+    }
+
+    /// Calls off the start of a stopped machine `id` (`start`) from the
+    /// eleventh rules, saying `why` on it, as a start this host cannot hold
+    /// is called off.
+    fn call_off_start(&self, id: &MachineId, why: &str, start: bool) {
+        if start && virtax_cluster::rules::eleventh_number(self.parts.cluster.rules()) {
+            self.parts.cluster.register(Change::Stayed {
+                machine: id.clone(),
+                why: why.to_owned(),
+                doing: crate::state::Doing::Start,
+                point: None,
+            });
+        }
+    }
+
+    /// Why the host has no room for `layers` as the module said, with the
+    /// figures: the layers' size, what machines may hold here (keep) and the
+    /// room the file to put memory away in has left.
+    fn no_room_why(&self, layers: &[MemoryLayerName]) -> String {
+        let state = self.parts.cluster.state();
+        let size: u64 = layers
+            .iter()
+            .filter_map(|layer| state.memory.get(layer))
+            .map(|found| {
+                u64::try_from(found.segments.len())
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(state.segment)
+            })
+            .fold(0, u64::saturating_add);
+        match self.parts.memory.kept_and_room() {
+            Some((keep, room)) => format!(
+                "the host has no room for its memory: {} GiB of it to bring, while machines here may hold {} GiB and the file to put memory away in has {} GiB left",
+                crate::fits::gib(size),
+                crate::fits::gib(keep),
+                crate::fits::gib(room)
+            ),
+            None => format!(
+                "the host has no room for its memory: {} GiB of it to bring",
+                crate::fits::gib(size)
+            ),
+        }
+    }
+
+    /// Why `layers` are not brought, when the module said it had no room
+    /// for one of them and the host is as it was then: nothing is ordered.
+    fn still_no_room(&self, layers: &[MemoryLayerName]) -> Option<String> {
+        let now = self.parts.memory.kept_and_room();
+        let mut kept = lock(&self.no_room);
+        let refused: Vec<MemoryLayerName> = layers
+            .iter()
+            .filter(|layer| kept.get(*layer).is_some_and(|then| *then == now))
+            .cloned()
+            .collect();
+        // What changed since is tried again.
+        for layer in layers {
+            if kept.get(layer).is_some_and(|then| *then != now) {
+                kept.remove(layer);
+            }
+        }
+        drop(kept);
+        (!refused.is_empty()).then(|| self.no_room_why(&refused))
+    }
+
+    /// Notes the layers of `layers` the storage server said the module has
+    /// no room for, with the host as it is now; their why, when any.
+    fn note_no_room(&self, layers: &[MemoryLayerName]) -> Option<String> {
+        let refused: Vec<MemoryLayerName> = self.parts.link.heard.read(|heard| {
+            layers
+                .iter()
+                .filter(|layer| heard.no_room.contains(*layer))
+                .cloned()
+                .collect()
+        });
+        if refused.is_empty() {
+            return None;
+        }
+        let now = self.parts.memory.kept_and_room();
+        let mut kept = lock(&self.no_room);
+        for layer in &refused {
+            kept.insert(layer.clone(), now);
+        }
+        drop(kept);
+        let why = self.no_room_why(&refused);
+        tracing::warn!(layers = ?refused, "{why}: it is not ordered again until that changes");
         Some(why)
     }
 
@@ -3251,6 +3350,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 unopened: Mutex::default(),
                 unsettled_said: Mutex::default(),
                 too_little_said: Mutex::default(),
+                no_room: Mutex::default(),
                 landing: Arc::default(),
                 runs: Arc::default(),
                 longest: LONGEST,
@@ -7307,8 +7407,15 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         // begins meanwhile, and one under way is waited for (`bring_lacking`).
         let _needed = Marked::new(&self.using, needed.iter().cloned());
         let mut confirmed = BTreeSet::new();
+        let listed: Vec<MemoryLayerName> = needed.iter().cloned().collect();
+        if let Some(why) = self.still_no_room(&listed) {
+            return Err(NoRoomForMemory(why).into());
+        }
         let brought = tokio::time::timeout(RECEIVING, async {
             loop {
+                if let Some(why) = self.note_no_room(&listed) {
+                    return Err(NoRoomForMemory(why).into());
+                }
                 if !self.bring_lacking(id, &needed, &mut confirmed)? {
                     return anyhow::Ok(());
                 }
@@ -7604,6 +7711,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             if let Some(expected) = lock(&self.expecting).get_mut(id) {
                 expected.layers.extend(ordered.iter().cloned());
             }
+            self.parts.link.heard.forget_no_room(&ordered);
             self.parts.link.order(Order::Bring(ordered));
         }
         Ok(lacking)
@@ -9905,6 +10013,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         }
         self.in_cluster_until(id, "its memory to be in the pool", until, in_the_pool)
             .await?;
+        // A layer the module had no room for is not ordered again while the
+        // host is as it was: each try would read it whole for nothing.
+        if let Some(why) = self.shared.still_no_room(layers) {
+            return Err(NoRoomForMemory(why).into());
+        }
         let shared = Arc::clone(&self.shared);
         let progress = move || {
             let (done, all) = brought(
@@ -9924,9 +10037,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             loop {
                 let brought = self.bring_once(layers).await;
                 match brought {
-                    Err(error)
-                        if error.downcast_ref::<Refused>().is_some() && Instant::now() < until =>
-                    {
+                    Err(error) if error.downcast_ref::<Refused>().is_some() => {
+                        if let Some(why) = self.shared.note_no_room(layers) {
+                            return Err(NoRoomForMemory(why).into());
+                        }
+                        if Instant::now() >= until {
+                            return Err(error);
+                        }
                         match std::mem::replace(&mut said, true) {
                             false => tracing::info!(
                                 ?layers,
@@ -10005,6 +10122,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             ordered.push(layer.clone());
         }
         if !ordered.is_empty() {
+            self.parts.link.heard.forget_no_room(&ordered);
             self.parts.link.order(Order::Bring(ordered));
         }
         let brought = self
@@ -10333,6 +10451,21 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             waiting::says(id, waiting::Source::Worker, why);
             return Ok(());
         }
+        // Nor while the module said it has no room for a layer of it and the
+        // host is as it was then: a wait as the one above, nothing ordered.
+        if adopted.is_none() {
+            let layers: Vec<MemoryLayerName> = from
+                .iter()
+                .flat_map(|taken| &taken.memory)
+                .flat_map(|region| region.layers.iter().cloned())
+                .collect();
+            if let Some(why) = self.shared.still_no_room(&layers) {
+                self.shared
+                    .call_off_start(id, &why, wanted.phase == Phase::Stopped);
+                waiting::says(id, waiting::Source::Worker, why);
+                return Ok(());
+            }
+        }
         let carried: Option<&Saved> = from
             .as_ref()
             .map(|taken| &taken.state)
@@ -10397,8 +10530,22 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let held = match adopted {
             Some(held) => held,
             None => {
-                self.make_or_bring(id, wanted, from.as_ref(), keeping, window)
-                    .await?
+                match self
+                    .make_or_bring(id, wanted, from.as_ref(), keeping, window)
+                    .await
+                {
+                    Ok(held) => held,
+                    Err(error) => {
+                        if let Some(no_room) = error.downcast_ref::<NoRoomForMemory>() {
+                            self.shared.call_off_start(
+                                id,
+                                &no_room.0,
+                                wanted.phase == Phase::Stopped,
+                            );
+                        }
+                        return Err(error);
+                    }
+                }
             }
         };
         let vmm_from = seen.elapsed().as_micros();

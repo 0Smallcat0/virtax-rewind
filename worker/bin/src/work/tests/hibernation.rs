@@ -24,6 +24,7 @@ use super::*;
 
 mod fits;
 mod named;
+mod no_room;
 mod order;
 mod run;
 mod store;
@@ -125,6 +126,12 @@ pub(super) struct Memories {
     saves_begun: Arc<AtomicUsize>,
     holding_brings: Arc<AtomicBool>,
     brings_begun: Arc<AtomicUsize>,
+    /// The errno every hand-in of memory is answered with, as a module that
+    /// refuses it does: none, it takes it.
+    pub(super) refusing_brings: Arc<Mutex<Option<i32>>>,
+    /// What the module says machines may hold here and the room its file to
+    /// put memory away in has left.
+    pub(super) kept_and_room: Arc<Mutex<Option<(u64, u64)>>>,
     /// What the host has available for machines' memory, as a host whose
     /// module puts nothing away says it: none, as one that puts memory away.
     pub(super) available: Arc<Mutex<Option<u64>>>,
@@ -141,6 +148,10 @@ impl Memories {
 }
 
 impl Memory for Memories {
+    fn kept_and_room(&self) -> Option<(u64, u64)> {
+        *self.kept_and_room.lock().unwrap()
+    }
+
     fn available(&self) -> Option<u64> {
         *self.available.lock().unwrap()
     }
@@ -335,6 +346,10 @@ impl PageSink for Incoming {
     fn write(&self, from: u64, data: &[u8]) -> std::io::Result<()> {
         while self.memories.holding_brings.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(20));
+        }
+        let refused = *self.memories.refusing_brings.lock().unwrap();
+        if let Some(errno) = refused {
+            return Err(std::io::Error::from_raw_os_error(errno));
         }
         let mut wanted = vec![0u8; data.len()];
         content(seed(&self.layer.0), from, &mut wanted);
