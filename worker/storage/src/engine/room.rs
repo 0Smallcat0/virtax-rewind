@@ -261,6 +261,8 @@ impl Engine {
         // The pins' copies from before the start that no pin claimed yet go
         // first: room that is no one's.
         let mut freed = self.free_unclaimed();
+        // Parts set aside past a log's end go before anything served.
+        freed += super::store::free_set_aside(&self.shared.layers_root);
         for (_, name, path) in self.closed_and_whole() {
             if freed >= want {
                 return freed;

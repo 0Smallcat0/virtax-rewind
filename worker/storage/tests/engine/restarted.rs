@@ -1729,22 +1729,35 @@ fn a_part_in_the_middle_of_the_log_that_ends_early_stops_its_read_back_and_the_p
         .record
         .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
     let first = place.worker("worker-0");
+    // No part is given back while it writes, and no checkpoint is taken
+    // past its first: the part cut below is there, and the log past the
+    // checkpoint is read back from the copy, as after a power loss before
+    // the next checkpoint (one the copy's parts were synced for).
+    first.hold_cleaning(true);
     let disk = first.warm(&volume).expect("warm");
     let mut model = Model::new(SIZE);
     while stats(&first, "v-0").end < 3 * place.segment {
         scribble(&mut model, &disk, 83 + stats(&first, "v-0").end, 20);
     }
+    first.hold_checkpoints(true);
+    while stats(&first, "v-0").end < 6 * place.segment {
+        scribble(&mut model, &disk, 183 + stats(&first, "v-0").end, 20);
+    }
     disk.flush().expect("a flush");
-    settle(&first);
+    let since = Instant::now();
+    while {
+        let now = stats(&first, "v-0");
+        now.pushed < now.end
+    } {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "the log is pushed"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     drop(disk);
     away(&first, Away::Killed);
-    let middle = place
-        .dir
-        .path()
-        .join("worker-0")
-        .join("layers")
-        .join("v-0")
-        .join("1");
+    let middle = middle_part_past(&place, 3);
     std::fs::OpenOptions::new()
         .write(true)
         .open(&middle)
@@ -1754,6 +1767,145 @@ fn a_part_in_the_middle_of_the_log_that_ends_early_stops_its_read_back_and_the_p
     let disk = again
         .warm(&volume)
         .expect("the disk is served after the start");
+    model.check(&disk);
+    drop(disk);
+    let _ = again.stop();
+}
+
+/// The lowest part of v-0's log on worker-0's disk past its first: one in
+/// the middle of the log.
+fn middle_part(place: &Place) -> std::path::PathBuf {
+    middle_part_past(place, 0)
+}
+
+/// The lowest part of v-0's log on worker-0's disk past part `from` and
+/// past the first of those: one in the middle of what lies there.
+fn middle_part_past(place: &Place, from: u32) -> std::path::PathBuf {
+    let dir = place.dir.path().join("worker-0").join("layers").join("v-0");
+    let mut parts: Vec<u32> = std::fs::read_dir(&dir)
+        .expect("the layer's dir")
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|ordinal| *ordinal >= from)
+        .collect();
+    parts.sort_unstable();
+    assert!(
+        parts.len() >= 3,
+        "parts before, in and after the middle: {parts:?}"
+    );
+    dir.join(parts[1].to_string())
+}
+
+/// A part in the middle of the log that ends early, the pool having nothing
+/// of what follows it (its writes never pushed, as a power loss before the
+/// push leaves them): the disk is served from where that part ends, and the
+/// parts after it that hold batches are set aside under names no part has,
+/// never read as parts, and not removed.
+#[test]
+fn parts_past_a_part_that_ends_early_are_set_aside_and_not_read() {
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let failing = Arc::new(AtomicBool::new(true));
+    let pool = Arc::new(PushesFail {
+        pool: place.base(),
+        failing: Arc::clone(&failing),
+    });
+    let first = place.worker_on("worker-0", pool as Arc<dyn PoolIo>);
+    first.hold_cleaning(true);
+    let disk = first.warm(&volume).expect("warm");
+    let mut model = Model::new(SIZE);
+    while stats(&first, "v-0").end < 3 * place.segment {
+        scribble(&mut model, &disk, 91 + stats(&first, "v-0").end, 20);
+    }
+    disk.flush().expect("a flush");
+    drop(disk);
+    away(&first, Away::Killed);
+    let middle = middle_part(&place);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&middle)
+        .and_then(|file| file.set_len(0))
+        .expect("the middle part cut short");
+    let dir = middle.parent().expect("the layer's dir").to_path_buf();
+    let again = place.worker("worker-0");
+    let disk = again
+        .warm(&volume)
+        .expect("the disk is served after the start");
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .expect("the layer's dir")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    let middle_ordinal: u32 = middle
+        .file_name()
+        .and_then(|name| name.to_str()?.parse().ok())
+        .expect("a part's name");
+    assert!(
+        names.iter().any(|name| name.ends_with(".past-the-end")),
+        "the parts after it are set aside: {names:?}"
+    );
+    assert!(
+        !names
+            .iter()
+            .filter_map(|name| name.parse::<u32>().ok())
+            .any(|ordinal| ordinal > middle_ordinal),
+        "no part past it is left to be read: {names:?}"
+    );
+    drop(disk);
+    let _ = again.stop();
+}
+
+/// A part of the log that cannot be opened (its mode 000, as for any
+/// failure to open it or read its length) is no part that ends early: the
+/// start fails, naming it, and every part is left as it was; once it can be
+/// read, the next start serves the disk with every flushed write.
+#[test]
+fn a_part_of_the_log_that_cannot_be_opened_fails_the_start_and_nothing_is_cut() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = Place::small();
+    let volume = VolumeName::from("v");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let failing = Arc::new(AtomicBool::new(true));
+    let pool = Arc::new(PushesFail {
+        pool: place.base(),
+        failing: Arc::clone(&failing),
+    });
+    let first = place.worker_on("worker-0", pool as Arc<dyn PoolIo>);
+    first.hold_cleaning(true);
+    let disk = first.warm(&volume).expect("warm");
+    let mut model = Model::new(SIZE);
+    while stats(&first, "v-0").end < 3 * place.segment {
+        scribble(&mut model, &disk, 97 + stats(&first, "v-0").end, 20);
+    }
+    disk.flush().expect("a flush");
+    drop(disk);
+    away(&first, Away::Killed);
+    let middle = middle_part(&place);
+    let dir = middle.parent().expect("the layer's dir").to_path_buf();
+    let names = || {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("the layer's dir")
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = names();
+    std::fs::set_permissions(&middle, std::fs::Permissions::from_mode(0o000)).expect("unreadable");
+    let refused = place.worker("worker-0").warm(&volume).err();
+    std::fs::set_permissions(&middle, std::fs::Permissions::from_mode(0o644)).expect("readable");
+    assert!(
+        refused.is_some(),
+        "the start fails while the part cannot be opened"
+    );
+    assert_eq!(names(), before, "every part is left as it was");
+    let again = place.worker("worker-0");
+    let disk = again
+        .warm(&volume)
+        .expect("the disk is served once the part can be read");
     model.check(&disk);
     drop(disk);
     let _ = again.stop();

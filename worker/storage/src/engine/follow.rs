@@ -244,8 +244,8 @@ impl Pooled<'_> {
 /// rest of the segment for nothing. Once it is a batch, its payload is read
 /// with the batches after it.
 impl LogBytes for Pooled<'_> {
-    fn has(&self, ordinal: u32) -> bool {
-        self.places.contains_key(&ordinal)
+    fn has(&self, ordinal: u32) -> Result<bool, StoreError> {
+        Ok(self.places.contains_key(&ordinal))
     }
 
     fn read(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {

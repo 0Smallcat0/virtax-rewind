@@ -1500,7 +1500,8 @@ impl Layer {
                 !live.contains(ordinal)
                     && !reached.contains(ordinal)
                     && !given_back.contains(ordinal)
-                    && (self.store.has_ordinal(*ordinal) || self.store.place(*ordinal).is_some())
+                    && (self.store.has_ordinal(*ordinal).unwrap_or(true)
+                        || self.store.place(*ordinal).is_some())
             })
             .count() as u64
     }
@@ -2892,7 +2893,7 @@ impl Layer {
 /// Where a replay reads a layer's log: this worker's store, or the pool's
 /// places of a layer another worker writes.
 pub trait LogBytes {
-    fn has(&self, ordinal: u32) -> bool;
+    fn has(&self, ordinal: u32) -> Result<bool, StoreError>;
     fn read(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError>;
     /// Reads the payload of a batch whose descriptor read back whole: where
     /// a reader may read on ahead, as more batches likely follow.
@@ -2902,17 +2903,17 @@ pub trait LogBytes {
     /// Whether `len` bytes at `at` lie wholly in what the log's part there
     /// holds: false where the part ends before them, as a part made and not
     /// yet given its size, or cut short, does when its server ended.
-    fn reads_whole(&self, _at: u64, _len: u64) -> bool {
-        true
+    fn reads_whole(&self, _at: u64, _len: u64) -> Result<bool, StoreError> {
+        Ok(true)
     }
 }
 
 impl LogBytes for Arc<LayerStore> {
-    fn has(&self, ordinal: u32) -> bool {
+    fn has(&self, ordinal: u32) -> Result<bool, StoreError> {
         self.has_ordinal(ordinal)
     }
 
-    fn reads_whole(&self, at: u64, len: u64) -> bool {
+    fn reads_whole(&self, at: u64, len: u64) -> Result<bool, StoreError> {
         self.holds_locally(at, len)
     }
 
@@ -2938,6 +2939,9 @@ enum Batch {
     Unpushed,
     Torn,
     Absent,
+    /// The part of the log ends before what would be read next: made and
+    /// not yet sized, or cut short, when its server ended.
+    Short,
 }
 
 /// A replay of a layer's log that can be taken further as the log grows.
@@ -2947,6 +2951,8 @@ pub struct Replay {
     pub seq: u64,
     pub ends: BTreeMap<u32, u64>,
     pub from: u64,
+    /// Whether the read back ended at a part of the log that ends early.
+    pub ended_short: bool,
     tag: u64,
     segment: u64,
 }
@@ -2967,6 +2973,7 @@ impl Replay {
             seq,
             ends: BTreeMap::new(),
             from: at,
+            ended_short: false,
             tag: layer_tag,
             segment,
         }
@@ -2977,12 +2984,12 @@ impl Replay {
     }
 
     fn batch(&self, log: &dyn LogBytes, through: Option<u64>) -> Result<Batch, StoreError> {
-        if !log.has(self.ordinal(self.at)) {
+        if !log.has(self.ordinal(self.at))? {
             return Ok(Batch::Absent);
         }
         // A part that ends before a descriptor holds none: the log's end.
-        if !log.reads_whole(self.at, BLOCK_U64) {
-            return Ok(Batch::Absent);
+        if !log.reads_whole(self.at, BLOCK_U64)? {
+            return Ok(Batch::Short);
         }
         let mut block = vec![0; BLOCK];
         log.read(self.at, &mut block)?;
@@ -3001,8 +3008,8 @@ impl Replay {
         }
         let mut payload = vec![0; descriptor.payload_blocks as usize * BLOCK];
         // A batch whose payload goes past the part's end was cut short.
-        if !log.reads_whole(self.at + BLOCK_U64, payload.len() as u64) {
-            return Ok(Batch::Torn);
+        if !log.reads_whole(self.at + BLOCK_U64, payload.len() as u64)? {
+            return Ok(Batch::Short);
         }
         log.read_payload(self.at + BLOCK_U64, &mut payload)?;
         let mut offset = 0usize;
@@ -3047,18 +3054,24 @@ impl Replay {
     /// in the next.
     pub fn through_end(&mut self, log: &dyn LogBytes) -> Result<(), StoreError> {
         let mut turned = false;
+        let mut short = false;
         loop {
             match self.batch(log, None)? {
                 Batch::Whole(descriptor) => {
                     self.apply(&descriptor);
                     turned = false;
+                    short = false;
                 }
-                Batch::Unpushed | Batch::Torn | Batch::Absent if turned => {
+                missed @ (Batch::Unpushed | Batch::Torn | Batch::Absent | Batch::Short)
+                    if turned =>
+                {
                     let ordinal = self.ordinal(self.at) - 1;
                     self.at = self.ends.remove(&ordinal).unwrap_or(self.at);
+                    self.ended_short = short || matches!(missed, Batch::Short);
                     return Ok(());
                 }
-                Batch::Unpushed | Batch::Torn | Batch::Absent => {
+                missed @ (Batch::Unpushed | Batch::Torn | Batch::Absent | Batch::Short) => {
+                    short = matches!(missed, Batch::Short);
                     let ordinal = self.ordinal(self.at);
                     self.ends.insert(ordinal, self.at);
                     self.at = (u64::from(ordinal) + 1) * self.segment + BLOCK_U64;
@@ -3076,14 +3089,14 @@ impl Replay {
                 return Ok(Stopped::Caught);
             }
             let ordinal = self.ordinal(self.at);
-            if !log.has(ordinal) {
+            if !log.has(ordinal)? {
                 return Ok(Stopped::Lacks(ordinal));
             }
             match self.batch(log, Some(through))? {
                 Batch::Whole(descriptor) => self.apply(&descriptor),
                 Batch::Unpushed => return Ok(Stopped::Caught),
                 Batch::Torn => return Ok(Stopped::Broken(self.at)),
-                Batch::Absent => {
+                Batch::Absent | Batch::Short => {
                     let next = (u64::from(ordinal) + 1) * self.segment + BLOCK_U64;
                     if through < next {
                         return Ok(Stopped::Broken(self.at));
@@ -3105,6 +3118,7 @@ impl Replay {
             seq: self.seq,
             ends: BTreeMap::new(),
             from: self.at,
+            ended_short: false,
             tag: self.tag,
             segment: self.segment,
         };
@@ -3545,7 +3559,7 @@ fn write_checkpoint(
     let last = layer.store.ordinal(snapshot.safe.saturating_sub(1));
     for ordinal in first..=last {
         if u64::from(ordinal + 1) * shared.segment > layer.store.local_from()
-            && layer.store.has_ordinal(ordinal)
+            && layer.store.has_ordinal(ordinal)?
         {
             layer
                 .store
@@ -4433,7 +4447,8 @@ fn give_back(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                 !given_back.contains(ordinal)
                     && !live.contains(ordinal)
                     && !newest.ordinals.contains(ordinal)
-                    && (layer.store.has_ordinal(*ordinal) || layer.store.place(*ordinal).is_some())
+                    && (layer.store.has_ordinal(*ordinal).unwrap_or(true)
+                        || layer.store.place(*ordinal).is_some())
             })
             .collect()
     };

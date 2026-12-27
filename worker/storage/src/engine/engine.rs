@@ -627,7 +627,7 @@ impl Engine {
             || !open_here
             || record.left.is_some()
             || identity.is_behind(&live)
-            || LayerStore::exists(&self.shared.layers_root, live.as_str())
+            || LayerStore::exists(&self.shared.layers_root, live.as_str())?
         {
             return Ok(None);
         }
@@ -1384,7 +1384,7 @@ impl Engine {
         live: bool,
         head: Option<&MapHeader>,
     ) -> Result<bool, EngineError> {
-        if !LayerStore::exists(&self.shared.layers_root, name.as_str()) {
+        if !LayerStore::exists(&self.shared.layers_root, name.as_str())? {
             return Ok(false);
         }
         match self.local_store_fits(name, found, live, head) {
@@ -1424,7 +1424,7 @@ impl Engine {
         let whole = read.is_ok() && reading.at == head.log_end && reading.seq == head.next_seq;
         let synced = whole
             && (store.ordinal(store.local_from())..=store.ordinal(head.log_end.saturating_sub(1)))
-                .filter(|ordinal| store.has_ordinal(*ordinal))
+                .filter(|ordinal| store.has_ordinal(*ordinal).unwrap_or(true))
                 .all(|ordinal| store.sync(ordinal).is_ok())
             && !store.sync_failed();
         let dir = store.dir().to_path_buf();
@@ -1945,7 +1945,11 @@ impl Engine {
                 // from a recorded place whose header was not read could be
                 // another layer's, were this worker's view behind. Nothing is
                 // set aside on the record's account.
-                let fits = match LayerStore::exists(&self.shared.layers_root, name.as_str()) {
+                // A copy that cannot be looked for is taken as there: it is
+                // checked, never cleared for a failure to find it.
+                let fits = match LayerStore::exists(&self.shared.layers_root, name.as_str())
+                    .unwrap_or(true)
+                {
                     true => self.local_store_fits(
                         name,
                         &found,
@@ -2438,6 +2442,7 @@ impl Engine {
                 .map_or(0, |last| (u64::from(*last) + 1) * self.shared.segment);
             return self.replayed(name, found, end, phase);
         }
+        let ended_short = reading.ended_short;
         let replayed = reading.replayed();
         let pooled = match store.local_from() {
             0 => BLOCK_U64,
@@ -2457,7 +2462,15 @@ impl Engine {
         if phase == Phase::Live {
             let past = store.parts_with_batches_past(end, layer_tag);
             if !past.is_empty() {
-                tracing::error!(layer = %name, end, parts = ?past, "a part of this layer's log on this worker's disk ends early, and parts after it hold batches: the log is taken to end where that part ends, and what those parts hold that the pool has not is lost");
+                let aside = store.set_aside_past(&past);
+                match ended_short {
+                    true => {
+                        tracing::error!(layer = %name, end, parts = ?past, aside = ?aside, "the read back of this layer's log on this worker's disk stopped at a part that ends early, and parts after it begin with batches of this layer, or cannot be read: the disk goes on from where that part ends. Those parts may hold writes made after it that the pool has not (lost to the disk, as a power loss may take them), or be left from an older life of the layer; they are not read, and are kept aside under these names to be looked at, removed a week from now or when the worker's disk is short of room")
+                    }
+                    false => {
+                        tracing::warn!(layer = %name, end, parts = ?past, aside = ?aside, "parts of this layer's log on this worker's disk past where its read back ended begin with batches of this layer, or cannot be read: a batch torn by a power loss, or parts of an older life of the layer. They are not read, and are kept aside under these names to be looked at, removed a week from now or when the worker's disk is short of room")
+                    }
+                }
             }
         }
         // Where the copy's log ends, nothing past it is left to be read on
@@ -2484,7 +2497,7 @@ impl Engine {
         let dirty = match store.local_from() {
             u64::MAX => BTreeSet::new(),
             from => (store.ordinal(from)..=store.ordinal(end.saturating_sub(1)))
-                .filter(|ordinal| store.has_ordinal(*ordinal))
+                .filter(|ordinal| store.has_ordinal(*ordinal).unwrap_or(true))
                 .collect(),
         };
         let log = Log {
@@ -2641,7 +2654,7 @@ impl Engine {
             .keys()
             .next_back()
             .map_or(0, |last| (u64::from(*last) + 1) * self.shared.segment);
-        let recorded = LayerStore::exists(&self.shared.layers_root, name.as_str());
+        let recorded = LayerStore::exists(&self.shared.layers_root, name.as_str())?;
         if let Some(identity) = identity {
             self.shared.between_store_reads(identity);
         }
@@ -2766,7 +2779,9 @@ impl Engine {
         let root = &self.shared.layers_root;
         chain[at..].iter().all(|layer| {
             let any = AnyLayer::Disk((*layer).clone());
-            !LayerStore::exists(root, layer.as_str())
+            // One that cannot be looked for is taken as made: never let go of
+            // as never made for a failure to find it.
+            !LayerStore::exists(root, layer.as_str()).unwrap_or(true)
                 && !segments.iter().any(|segment| segment.layer() == Some(&any))
         })
     }
@@ -2801,7 +2816,7 @@ impl Engine {
                 LayerStore::own_log_from(root, layer.as_str()),
                 Some(Some(_))
             );
-            let anything = LayerStore::exists(root, layer.as_str())
+            let anything = LayerStore::exists(root, layer.as_str())?
                 || segments.iter().any(|segment| segment.layer() == Some(&any));
             if held_here || written_here {
                 own = Some(layer.clone());
@@ -2837,7 +2852,7 @@ impl Engine {
     ) -> Result<Option<usize>, EngineError> {
         let root = &self.shared.layers_root;
         if let Some(live) = &chain.live
-            && LayerStore::exists(root, live.as_str())
+            && LayerStore::exists(root, live.as_str())?
         {
             return Ok(None);
         }
@@ -2919,7 +2934,7 @@ impl Engine {
             if next == *live
                 || chain.frozen.contains(&next)
                 || followed.contains(&next)
-                || !LayerStore::exists(root, next.as_str())
+                || !LayerStore::exists(root, next.as_str())?
             {
                 break;
             }
@@ -3478,7 +3493,9 @@ impl Engine {
                 .frozen
                 .iter()
                 .chain(&record.chain.live)
-                .any(|layer| LayerStore::exists(&self.shared.layers_root, layer.as_str()));
+                .any(|layer| {
+                    LayerStore::exists(&self.shared.layers_root, layer.as_str()).unwrap_or(true)
+                });
             if !open_here || !left_here {
                 if left_here {
                     tracing::info!(%volume, open = ?record.open, "a volume that is not open here is let go without opening it again");
