@@ -387,9 +387,10 @@ pub mod names {
     /// How many flows [`BY_NODES`] was ever given: once it is more than the
     /// map holds, each new one put out the least recently used.
     pub const BY_NODES_MADE: &str = "VIRTAX_BY_MADE";
-    /// The ranges wider than one address that the host's local table
-    /// delivers here, outside the blocks the programs take for the host's
-    /// own anyway: a machine reaches none of their addresses.
+    /// The ranges wider than one address that the host's local and
+    /// broadcast routes, in any of its tables, deliver here, outside the
+    /// blocks the programs take for the host's own anyway: a machine
+    /// reaches none of their addresses.
     pub const WIDE: &str = "VIRTAX_WIDE";
     /// How many ranges [`WIDE`] holds: while none, it is not looked up.
     pub const WIDE_HELD: &str = "VIRTAX_WIDE_N";

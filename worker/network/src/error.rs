@@ -126,6 +126,14 @@ pub enum Error {
         #[source]
         source: aya::maps::MapError,
     },
+    #[error(
+        "the host's own local and broadcast routes, in all of its tables, deliver {held} ranges wider than one address here, more than the {most} the programs can keep from the machines: they are not taken, since a machine could reach a range left out"
+    )]
+    TooManyRanges { held: usize, most: u32 },
+    #[error(
+        "the cluster's nodes and the host's own addresses, from its devices and from the local and broadcast routes in all of its tables, are {held}, more than the {most} the programs can keep from the machines: they are not taken, since a machine could reach an address left out"
+    )]
+    TooManyAddresses { held: usize, most: u32 },
     #[error("{what} cannot be kept from the machines in {name}, so a machine could reach it")]
     NotKept {
         name: &'static str,

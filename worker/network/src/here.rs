@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use aya::maps::lpm_trie::{Key, LpmTrie};
 use aya::maps::{Array, HashMap as Table, Map, MapData, MapError};
 use tracing::{debug, warn};
-use virtax_network_maps::{Address, names, node};
+use virtax_network_maps::{Address, most, names, node};
 
 use crate::Error;
 use crate::netlink::{AddressChanges, Here, Netlink, Range};
@@ -69,14 +69,18 @@ impl Nodes {
         Ok(opened)
     }
 
+    /// Takes `nodes` for the cluster's; when they cannot all be kept, the
+    /// ones before stay, and so do the maps.
     pub(crate) fn nodes(&mut self, nodes: HashSet<Address>) -> Result<(), Error> {
-        self.nodes = nodes;
-        self.bring()
+        let before = std::mem::replace(&mut self.nodes, nodes);
+        self.bring().inspect_err(|_| self.nodes = before)
     }
 
+    /// Takes `here` for this host's own; when it cannot all be kept, the
+    /// addresses and ranges before stay, and so do the maps.
     pub(crate) fn here(&mut self, here: &Here) -> Result<(), Error> {
-        self.here.clone_from(here);
-        self.bring()
+        let before = std::mem::replace(&mut self.here, here.clone());
+        self.bring().inspect_err(|_| self.here = before)
     }
 
     fn bring(&mut self) -> Result<(), Error> {
@@ -87,11 +91,39 @@ impl Nodes {
         for address in &self.here.addresses {
             *wanted.entry(address.octets()).or_default() |= node::HERE;
         }
+        if wanted.len() > most::HOSTS as usize {
+            return Err(Error::TooManyAddresses {
+                held: wanted.len(),
+                most: most::HOSTS,
+            });
+        }
+        if self.here.ranges.len() > most::WIDE as usize {
+            return Err(Error::TooManyRanges {
+                held: self.here.ranges.len(),
+                most: most::WIDE,
+            });
+        }
         let current: HashMap<Address, u8> = self
             .map
             .iter()
             .collect::<Result<_, _>>()
             .map_err(failed(names::NODES))?;
+        let gone: Vec<Address> = current
+            .keys()
+            .filter(|address| !wanted.contains_key(*address))
+            .copied()
+            .collect();
+        let added = wanted
+            .keys()
+            .filter(|address| !current.contains_key(*address))
+            .count();
+        // What is let go goes after what is taken, so that no address is
+        // reachable meanwhile; only when the map has no room for both is
+        // it let go first, since the host delivers it no longer.
+        let room_for_both = current.len() + added <= most::HOSTS as usize;
+        if !room_for_both {
+            self.forget_addresses(&gone)?;
+        }
         for (address, kind) in &wanted {
             if current.get(address) != Some(kind) {
                 self.map
@@ -108,12 +140,26 @@ impl Nodes {
                 length: u8::try_from(key.prefix_len()).unwrap_or(u8::MAX),
             })
             .collect();
-        for range in &self.here.ranges {
-            if !ranges.contains(range) {
-                self.wide
-                    .insert(&key(*range), &node::HERE, 0)
-                    .map_err(not_kept(names::WIDE, range.to_string()))?;
-            }
+        let gone_ranges: Vec<Range> = ranges
+            .iter()
+            .filter(|range| !self.here.ranges.contains(range))
+            .copied()
+            .collect();
+        let new_ranges: Vec<Range> = self
+            .here
+            .ranges
+            .iter()
+            .filter(|range| !ranges.contains(range))
+            .copied()
+            .collect();
+        let ranges_room = ranges.len() + new_ranges.len() <= most::WIDE as usize;
+        if !ranges_room {
+            self.forget_ranges(&gone_ranges)?;
+        }
+        for range in &new_ranges {
+            self.wide
+                .insert(&key(*range), &node::HERE, 0)
+                .map_err(not_kept(names::WIDE, range.to_string()))?;
         }
         let count = u32::try_from(self.here.ranges.len()).unwrap_or(u32::MAX);
         if count != 0 {
@@ -121,22 +167,30 @@ impl Nodes {
                 .set(0, &count, 0)
                 .map_err(failed(names::WIDE_HELD))?;
         }
-        for range in ranges
-            .iter()
-            .filter(|range| !self.here.ranges.contains(range))
-        {
+        if ranges_room {
+            self.forget_ranges(&gone_ranges)?;
+        }
+        if count == 0 {
+            self.held.set(0, &0, 0).map_err(failed(names::WIDE_HELD))?;
+        }
+        if room_for_both {
+            self.forget_addresses(&gone)?;
+        }
+        Ok(())
+    }
+
+    fn forget_ranges(&mut self, gone: &[Range]) -> Result<(), Error> {
+        for range in gone {
             match self.wide.remove(&key(*range)) {
                 Ok(()) | Err(MapError::KeyNotFound) => {}
                 Err(source) => return Err(failed(names::WIDE)(source)),
             }
         }
-        if count == 0 {
-            self.held.set(0, &0, 0).map_err(failed(names::WIDE_HELD))?;
-        }
-        for address in current
-            .keys()
-            .filter(|address| !wanted.contains_key(*address))
-        {
+        Ok(())
+    }
+
+    fn forget_addresses(&mut self, gone: &[Address]) -> Result<(), Error> {
+        for address in gone {
             match self.map.remove(address) {
                 Ok(()) | Err(MapError::KeyNotFound) => {}
                 Err(source) => return Err(failed(names::NODES)(source)),
@@ -225,7 +279,7 @@ pub(crate) fn follow(
             }
             Err(error) => {
                 if !owed {
-                    warn!(%error, "the host's addresses changed and could not be kept from the machines: tried again until they are, the last ones kept meanwhile");
+                    warn!(%error, "the host's addresses changed and the new ones could not be kept from the machines: the last ones are kept meanwhile, and the new ones read and tried again at each wait until they are");
                 }
                 owed = true;
             }
