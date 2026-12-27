@@ -9523,7 +9523,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     }
 
     fn tell(&mut self, id: &MachineId, wanted: &Machine) {
-        let told = match self.told(wanted) {
+        let told = match self.told(id, wanted) {
             Some(Ok(told)) => told,
             Some(Err(error)) => {
                 tracing::error!(%id, "{error:#}");
@@ -9550,12 +9550,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             missing,
             Arc::clone(&running.given),
         );
-        let telling = crate::inside::tell(
-            id.0.clone(),
-            running.socket.clone(),
-            told.clone(),
-            running.begun.load(Ordering::Acquire),
-        );
+        // Only a machine carried on from a point of another machine has its
+        // library checked before it is told: its devices are still named for
+        // the other machine's addresses, which an older library may not know
+        // to follow. A wake or a move keeps its own, and its order.
+        let carried = running.begun.load(Ordering::Acquire);
+        let from_another = carried
+            && alter::carried_from(&self.shared.parts.cluster.state(), id, wanted).is_some();
+        let telling =
+            crate::inside::tell(id.0.clone(), running.socket.clone(), told.clone(), carried);
         let (after, mut told_orders, machine) = (
             Arc::clone(&running.after),
             running.orders.clone(),
@@ -9605,38 +9608,50 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let task = tokio::spawn(async move {
             use tracing::Instrument;
             async move {
-            gaining.await;
-            telling.await;
-            told_begin.store(true, Ordering::Release);
-            beginning.answered();
-            answering.store(true, Ordering::Release);
-            moment_told(&machine, &after, &told_orders).await;
-            // A machine carried on had begun already: once its services have
-            // heard, it runs, without waiting for the library's check.
-            let report = match (begun.load(Ordering::Acquire), report) {
-                (true, Some((cluster, running))) => {
+                // A machine carried on from a point has its library checked, and
+                // replaced when it is another, before it is told: so that what
+                // it is told (its nets' new addresses above all) is set by this
+                // worker's library, not by an older one that knows less of it.
+                let mut library = library;
+                if from_another && let Some(library) = library.take() {
+                    library_ensured(
+                        &machine,
+                        &mut told_orders,
+                        &library,
+                        &replaced,
+                        &library_checked,
+                    )
+                    .await;
+                }
+                gaining.await;
+                telling.await;
+                told_begin.store(true, Ordering::Release);
+                beginning.answered();
+                answering.store(true, Ordering::Release);
+                moment_told(&machine, &after, &told_orders).await;
+                // A machine carried on had begun already: once its services have
+                // heard, it runs, without waiting for the library's check.
+                let report = match (begun.load(Ordering::Acquire), report) {
+                    (true, Some((cluster, running))) => {
+                        cluster.register(running);
+                        None
+                    }
+                    (_, report) => report,
+                };
+                if let Some(library) = library {
+                    library_ensured(
+                        &machine,
+                        &mut told_orders,
+                        &library,
+                        &replaced,
+                        &library_checked,
+                    )
+                    .await;
+                }
+                begun.store(true, Ordering::Release);
+                if let Some((cluster, running)) = report {
                     cluster.register(running);
-                    None
                 }
-                (_, report) => report,
-            };
-            if let Some(library) = library {
-                match crate::services::library::ensure(&machine, &mut told_orders, &library).await {
-                    Ok(swapped) => {
-                        if swapped {
-                            replaced.fetch_add(1, Ordering::AcqRel);
-                        }
-                        library_checked.store(true, Ordering::Release);
-                    }
-                    Err(error) => {
-                        tracing::warn!(%machine, "the machine's init library could not be checked: {error:#}");
-                    }
-                }
-            }
-            begun.store(true, Ordering::Release);
-            if let Some((cluster, running)) = report {
-                cluster.register(running);
-            }
             }
             .instrument(telling_span)
             .await;
@@ -13456,6 +13471,28 @@ fn waiting_point(state: &State, id: &MachineId) -> Option<PointId> {
 /// to [`ENDS_AGAIN_AT_MOST`], and back to this once one is answered.
 const ENDS_AGAIN: Duration = Duration::from_secs(1);
 const ENDS_AGAIN_AT_MOST: Duration = Duration::from_secs(30);
+
+/// Checks the machine's init library, replacing it with `library` when it is
+/// another, and counts a replace.
+async fn library_ensured(
+    machine: &MachineId,
+    orders: &mut crate::vmm::Orders,
+    library: &crate::services::library::Library,
+    replaced: &std::sync::atomic::AtomicU64,
+    checked: &AtomicBool,
+) {
+    match crate::services::library::ensure(machine, orders, library).await {
+        Ok(swapped) => {
+            if swapped {
+                replaced.fetch_add(1, Ordering::AcqRel);
+            }
+            checked.store(true, Ordering::Release);
+        }
+        Err(error) => {
+            tracing::warn!(%machine, "the machine's init library could not be checked: {error:#}");
+        }
+    }
+}
 
 /// Asks init through `socket` how `machine`'s command ended, again and
 /// again, reporting each end as [`reported_end`] says, until init says it

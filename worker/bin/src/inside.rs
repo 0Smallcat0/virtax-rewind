@@ -174,10 +174,21 @@ pub struct Nets {
 }
 
 impl Nets {
-    pub fn settings(&self, nets: &[Net]) -> Vec<init::NetSettings> {
+    /// What init is told of `nets`: for a machine carried on from a point of
+    /// another machine, each net's address at that point too (`former`, the
+    /// point's nets), which its device's hardware address follows from until
+    /// init sets it.
+    pub fn settings(&self, nets: &[Net], former: &[Net]) -> Vec<init::NetSettings> {
         nets.iter()
             .filter_map(|net| {
                 let address: Ipv4Addr = net.address.parse().ok()?;
+                let former = former
+                    .iter()
+                    .find(|was| was.name == net.name)
+                    .and_then(|was| was.address.parse::<Ipv4Addr>().ok())
+                    .filter(|was| *was != address)
+                    .map(|was| was.to_string())
+                    .unwrap_or_default();
                 Some(init::NetSettings {
                     net: net.name.0.clone(),
                     address: address.to_string(),
@@ -185,6 +196,7 @@ impl Nets {
                     largest: u32::from(self.largest),
                     name_servers: vec![self.gateway.to_string()],
                     routes: net.routes.clone(),
+                    former,
                 })
             })
             .collect()
@@ -1006,6 +1018,37 @@ mod tests {
         );
     }
 
+    /// Issue 2454: a net carried on from a point of another machine is told
+    /// with its address there, which its device's hardware address follows
+    /// from; one whose address is the same there, or that the point has not,
+    /// is told none.
+    #[test]
+    fn a_carried_net_is_told_with_its_address_at_the_point() {
+        let nets = Nets {
+            gateway: Ipv4Addr::new(10, 64, 0, 1),
+            largest: 1450,
+        };
+        let net = |name: &str, address: &str| Net {
+            name: name.into(),
+            address: address.into(),
+            scope: None,
+            routes: Vec::new(),
+        };
+        let now = [
+            net("eth0", "10.64.0.9"),
+            net("eth1", "10.64.1.2"),
+            net("eth2", "10.64.2.9"),
+        ];
+        let point = [net("eth0", "10.64.0.3"), net("eth1", "10.64.1.2")];
+        let told = nets.settings(&now, &point);
+        assert_eq!(
+            told.iter()
+                .map(|net| (net.net.as_str(), net.former.as_str()))
+                .collect::<Vec<_>>(),
+            [("eth0", "10.64.0.3"), ("eth1", ""), ("eth2", "")]
+        );
+    }
+
     #[test]
     fn each_net_is_told_with_its_address_the_gateway_the_largest_packet_the_gateway_as_its_name_server_and_its_routes()
      {
@@ -1038,7 +1081,7 @@ mod tests {
             ..Default::default()
         }
         .encode_to_vec();
-        let told = told(&begin, nets.settings(&shape)).expect("a begin request");
+        let told = told(&begin, nets.settings(&shape, &[])).expect("a begin request");
         assert_eq!(told.machine, "mch_a");
         assert_eq!(
             told.nets,
@@ -1050,6 +1093,7 @@ mod tests {
                     largest: 1450,
                     name_servers: vec!["10.64.0.1".into()],
                     routes: Vec::new(),
+                    former: String::new(),
                 },
                 init::NetSettings {
                     net: "eth1".into(),
@@ -1058,6 +1102,7 @@ mod tests {
                     largest: 1450,
                     name_servers: vec!["10.64.0.1".into()],
                     routes: vec!["10.200.0.0/16".into()],
+                    former: String::new(),
                 },
             ]
         );

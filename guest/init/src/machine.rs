@@ -1016,7 +1016,7 @@ impl Machine {
             told: Told::new(last, handoff.heard, handoff.asked),
             state: Mutex::new(State {
                 begun: handoff.begun,
-                known: crate::nets::Known::default(),
+                known: crate::nets::Known::taken(handoff.nets),
                 dropped: handoff.dropped,
                 marks: handoff
                     .marks
@@ -1158,6 +1158,7 @@ impl Machine {
                 .is_some_and(|(_, _, goes_off)| goes_off),
             asked: self.told.asked(),
             unanswered_counted: true,
+            nets: Some(state.known.handed()),
             heard: *self.told.heard.borrow(),
         }
     }
