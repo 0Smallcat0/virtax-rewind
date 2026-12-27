@@ -839,6 +839,50 @@ async fn set_keeps_a_set_user_id_and_a_set_group_id_mode_asked_with_an_owner() {
     }
 }
 
+/// An owner and a mode asked together: the file first keeps only the bits it
+/// has and is asked too (no set-id bit), then takes its owner, then the mode
+/// asked; so no moment is more open than both the old and the new.
+#[test]
+fn set_narrows_the_mode_before_the_owner_and_gives_the_mode_asked_after() {
+    use super::ops::{Step, steps};
+    assert_eq!(
+        steps(true, Some(0o600), Some(0o640)),
+        vec![Step::Mode(0o600), Step::Owner, Step::Mode(0o600)]
+    );
+    assert_eq!(
+        steps(true, Some(0o6750), Some(0o644)),
+        vec![Step::Mode(0o640), Step::Owner, Step::Mode(0o6750)]
+    );
+    assert_eq!(steps(true, None, None), vec![Step::Owner]);
+    assert_eq!(steps(false, Some(0o4755), None), vec![Step::Mode(0o4755)]);
+    assert_eq!(steps(false, None, None), vec![]);
+}
+
+/// A set whose owner is refused leaves the file's mode as it was.
+#[tokio::test]
+async fn set_refused_its_owner_leaves_the_mode_as_it_was() {
+    // SAFETY: getuid cannot fail.
+    if unsafe { libc::getuid() } == 0 {
+        return;
+    }
+    let machine = Machine::start().await;
+    machine.write(b"/f", b"x").await.unwrap();
+    fs::set_permissions(machine.at("f"), fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = machine
+        .set(SetRequest {
+            mode: Some(0o600),
+            uid: Some(0),
+            ..set_of(b"/f")
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    assert_eq!(
+        fs::metadata(machine.at("f")).unwrap().mode() & 0o7777,
+        0o644
+    );
+}
+
 #[tokio::test]
 async fn set_follows_a_symlink_and_a_size_is_for_a_regular_file_only() {
     let machine = Machine::start().await;

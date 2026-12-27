@@ -617,12 +617,42 @@ pub(crate) struct Settings {
     pub(crate) gid: Option<u32>,
 }
 
+/// One change [`set`] makes of a file's owner and permission bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Mode(u32),
+    Owner,
+}
+
+/// The changes of owner and mode a set makes, in order, given whether an
+/// owner is asked, the mode asked, and, when both are, the file's own bits
+/// now. Asked both, the file is first left only the bits it has now and is
+/// asked too, the set-id ones out; then given its owner; then the mode
+/// asked: at no moment may anyone do more with it than both the old owner
+/// and mode and the new ones let them (a new group never meets the old
+/// bits), and the change of owner, which clears the set-id bits of what is
+/// not a directory, clears none of the mode asked. A directory takes the
+/// same steps: the moment its new group meets its old bits is closed as for
+/// a file, and narrowing it first takes nothing that is not given back.
+pub(crate) fn steps(owned: bool, mode: Option<u32>, now: Option<u32>) -> Vec<Step> {
+    match (owned, mode, now) {
+        (true, Some(mode), Some(now)) => vec![
+            Step::Mode(now & mode & 0o777),
+            Step::Owner,
+            Step::Mode(mode & 0o7777),
+        ],
+        (true, Some(mode), None) => vec![Step::Owner, Step::Mode(mode & 0o7777)],
+        (true, None, _) => vec![Step::Owner],
+        (false, Some(mode), _) => vec![Step::Mode(mode & 0o7777)],
+        (false, None, _) => Vec::new(),
+    }
+}
+
 /// Changes what is at the path, a symlink followed, as the user this runs as
-/// may: its size (a regular file only), its owner, its permission bits and
-/// its times, in that order (so that a mode taking away the user's own
-/// write does not refuse the size asked with it, and a change of owner,
-/// which clears the set-user-id and set-group-id bits, does not clear those
-/// of the mode asked with it), each only when given; then its entry as it is.
+/// may: its size (a regular file only), its owner and its permission bits
+/// ([`Step`]), and its times, in that order (so that a mode taking away the
+/// user's own write does not refuse the size asked with it), each only when
+/// given; then its entry as it is.
 /// The file is found once, inside the root, and every change is made to that
 /// one file: what is renamed over the path meanwhile is not touched. The
 /// kernel says what the user may not do (EPERM, EACCES).
@@ -648,22 +678,36 @@ pub(crate) fn set(place: &Place, given: &Given, settings: Settings) -> Result<En
         let written = File::options().write(true).open(&itself).at(path)?;
         written.set_len(size).at(path)?;
     }
-    if settings.uid.is_some() || settings.gid.is_some() {
-        nix::unistd::fchownat(
-            &file,
-            "",
-            settings.uid.map(Uid::from_raw),
-            settings.gid.map(Gid::from_raw),
-            AtFlags::AT_EMPTY_PATH,
-        )
-        .at(path)?;
-    }
-    if let Some(mode) = settings.mode {
-        std::fs::set_permissions(
-            &itself,
-            std::os::unix::fs::PermissionsExt::from_mode(mode & 0o7777),
-        )
-        .at(path)?;
+    let owned = settings.uid.is_some() || settings.gid.is_some();
+    let now = match (owned, settings.mode) {
+        (true, Some(_)) => Some(fstat(&file).at(path)?.st_mode & 0o7777),
+        _ => None,
+    };
+    let moded = |mode: u32| {
+        std::fs::set_permissions(&itself, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .at(path)
+    };
+    for step in steps(owned, settings.mode, now) {
+        match step {
+            Step::Mode(mode) => moded(mode)?,
+            Step::Owner => {
+                let owner = nix::unistd::fchownat(
+                    &file,
+                    "",
+                    settings.uid.map(Uid::from_raw),
+                    settings.gid.map(Gid::from_raw),
+                    AtFlags::AT_EMPTY_PATH,
+                )
+                .at(path);
+                if let Err(refused) = owner {
+                    // Refused: the file is left as it was, its mode among it.
+                    if let Some(now) = now {
+                        let _ = moded(now);
+                    }
+                    return Err(refused);
+                }
+            }
+        }
     }
     if settings.accessed.is_some() || settings.modified.is_some() {
         let omitted = libc::timespec {
