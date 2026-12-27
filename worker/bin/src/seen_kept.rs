@@ -245,8 +245,8 @@ pub fn open_under(directory: &Path) -> BTreeSet<PathBuf> {
 /// `before` while any of its files is in use: that is a vmm of a build
 /// before, which may name any file there next, an old one included (a vmm
 /// names the file already there when it makes the same assets again). Once
-/// none is, everything in `before` goes, the directory with it. Says how
-/// many were copied.
+/// none is, and every copy wanted went through, everything in `before`
+/// goes, the directory with it. Says how many were copied.
 pub fn carry_over(before: &Path, cache: &Path, in_use: &BTreeSet<PathBuf>, budget: u64) -> usize {
     let (before, cache) = (&resolved(before), &resolved(cache));
     if before == cache {
@@ -256,7 +256,7 @@ pub fn carry_over(before: &Path, cache: &Path, in_use: &BTreeSet<PathBuf>, budge
     let mut all = seen_in(before);
     all.sort_by_key(|seen| (!in_use.contains(&seen.path), std::cmp::Reverse(seen.used)));
     let into = cache.join(SEEN);
-    let (mut copied, mut taken) = (0, 0u64);
+    let (mut copied, mut taken, mut failed) = (0, 0u64, false);
     for seen in all {
         let Some(name) = seen.path.file_name() else {
             continue;
@@ -273,6 +273,7 @@ pub fn carry_over(before: &Path, cache: &Path, in_use: &BTreeSet<PathBuf>, budge
                 Err(error) => {
                     let _ = std::fs::remove_file(&making);
                     tracing::warn!(file = %seen.path.display(), %error, "assets a build before kept in memory are not carried to the worker's disk: they are left where they are");
+                    failed = true;
                     continue;
                 }
             }
@@ -281,7 +282,9 @@ pub fn carry_over(before: &Path, cache: &Path, in_use: &BTreeSet<PathBuf>, budge
             taken = taken.saturating_add(seen.bytes);
         }
     }
-    if in_use.is_empty() {
+    // A copy that failed leaves everything where it is, to be tried again
+    // at the next pass: what it says stays true.
+    if in_use.is_empty() && !failed {
         let _ = std::fs::remove_dir_all(before);
     }
     copied
