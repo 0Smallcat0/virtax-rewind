@@ -140,23 +140,27 @@ impl Nodes {
             .count();
         // What is let go goes after what is taken, so that nothing the host
         // still delivers is reachable meanwhile. A map with no room for both
-        // first lets go of what nothing taken now still holds: a range that
-        // meets none of the new set's ranges and holds none of its
-        // addresses, an address no range of the new set holds. When even
-        // that leaves no room, nothing is written.
+        // first lets go of what it may: a range as below, an address no
+        // range of the new set holds. When even that leaves no room, nothing
+        // is written.
         let still_held = |address: Address| {
             self.here
                 .ranges
                 .iter()
                 .any(|range| range.holds(Ipv4Addr::from(address)))
         };
+        // Prefixes nest or do not meet: a gone range that covers a new range,
+        // or an address not kept yet, already keeps it and stays until it is
+        // in; one that a new range covers, or that meets nothing new, may go
+        // first, a new range covering it once it is in.
         let ranges_first: Vec<Range> = if ranges.len() + new_ranges.len() > most::WIDE as usize {
             gone_ranges
                 .iter()
                 .filter(|range| {
-                    !self.here.ranges.iter().any(|new| new.meets(**range))
+                    !new_ranges.iter().any(|new| range.covers(*new))
                         && !wanted
                             .keys()
+                            .filter(|address| !current.contains_key(*address))
                             .any(|address| range.holds(Ipv4Addr::from(*address)))
                 })
                 .copied()
@@ -178,6 +182,7 @@ impl Nodes {
                 name: names::WIDE,
                 held: ranges_meanwhile,
                 most: most::WIDE,
+                not_taken: some(new_ranges.iter().map(ToString::to_string)),
             });
         }
         let addresses_meanwhile = current.len() - addresses_first.len() + added;
@@ -186,6 +191,12 @@ impl Nodes {
                 name: names::NODES,
                 held: addresses_meanwhile,
                 most: most::HOSTS,
+                not_taken: some(
+                    wanted
+                        .keys()
+                        .filter(|address| !current.contains_key(*address))
+                        .map(|address| Ipv4Addr::from(*address).to_string()),
+                ),
             });
         }
         self.forget_ranges(&ranges_first)?;
@@ -234,6 +245,22 @@ impl Nodes {
             }
         }
         Ok(())
+    }
+}
+
+/// The first few of `all`, and how many more, to be told.
+fn some(all: impl Iterator<Item = String>) -> String {
+    const TOLD: usize = 8;
+    let all: Vec<String> = all.collect();
+    let told = all
+        .iter()
+        .take(TOLD)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    match all.len().saturating_sub(TOLD) {
+        0 => told,
+        more => format!("{told} and {more} more"),
     }
 }
 
@@ -349,15 +376,18 @@ mod tests {
     }
 
     #[test]
-    fn a_range_holds_its_own_addresses_and_meets_what_shares_one() {
+    fn a_range_holds_its_own_addresses_and_covers_the_ranges_inside_it() {
         let sixteen = range("198.18.0.0/16");
         assert!(sixteen.holds(Ipv4Addr::new(198, 18, 255, 255)));
         assert!(!sixteen.holds(Ipv4Addr::new(198, 19, 0, 0)));
-        assert!(sixteen.meets(range("198.0.0.0/8")));
-        assert!(range("198.0.0.0/8").meets(sixteen));
-        assert!(sixteen.meets(range("198.18.128.0/17")));
-        assert!(!sixteen.meets(range("198.19.0.0/16")));
-        assert!(range("0.0.0.0/0").meets(sixteen));
+        assert!(!sixteen.covers(range("198.0.0.0/8")));
+        assert!(range("198.0.0.0/8").covers(sixteen));
+        assert!(sixteen.covers(range("198.18.128.0/17")));
+        assert!(sixteen.covers(sixteen));
+        assert!(!sixteen.covers(range("198.19.0.0/16")));
+        assert!(range("0.0.0.0/0").covers(sixteen));
+        assert!(range("198.18.0.1/32").holds(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(!range("198.18.0.1/32").holds(Ipv4Addr::new(198, 18, 0, 2)));
         assert!(range("0.0.0.0/0").holds(Ipv4Addr::new(1, 2, 3, 4)));
     }
 

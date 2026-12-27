@@ -3017,34 +3017,66 @@ fn wide_ranges(network: &mut Network) -> BTreeSet<(Address, u32)> {
     .collect()
 }
 
+/// Waits until the wide ranges held are as `wanted` says, or for as long
+/// as anything that comes takes; says whether they came to be.
+fn wide_comes_to(
+    network: &mut Network,
+    wanted: impl Fn(&BTreeSet<(Address, u32)>) -> bool,
+) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < COMES_WITHIN {
+        if wanted(&wide_ranges(network)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
 #[test]
 #[ignore = "needs CAP_NET_ADMIN and CAP_BPF: ./check runs it with sudo"]
 fn at_the_cap_a_range_the_host_still_delivers_goes_only_once_what_replaces_it_is_in() {
     let most = virtax_network_maps::most::WIDE;
+    let eight = ([198, 0, 0, 0], 8);
+    let sixteen = ([198, 18, 0, 0], 16);
+    let low = ([198, 0, 0, 0], 9);
+    let high = ([198, 128, 0, 0], 9);
     isolated("cap-first", |settings| {
         ip_batch(&local_ranges("add", 0, most - 1));
         sh("ip route add local 198.18.0.0/16 dev lo table main");
         let mut network = Network::open(settings).expect("the network opens at the cap");
         assert_eq!(wide_held(&mut network), most);
+
         sh("ip route add local 198.0.0.0/8 dev lo table main
             ip route del local 198.18.0.0/16 dev lo table main");
+        assert!(
+            wide_comes_to(&mut network, |held| held.contains(&eight)
+                && !held.contains(&sixteen)),
+            "a range the new one covers goes first, and the new one is taken"
+        );
+        assert_eq!(wide_held(&mut network), most);
+
+        ip_batch(&local_ranges("del", 0, 1));
+        assert!(wide_comes_to(&mut network, |held| held.len() == most as usize - 1));
+        sh("ip route add local 198.0.0.0/9 dev lo table main
+            ip route add local 198.128.0.0/9 dev lo table main
+            ip route del local 198.0.0.0/8 dev lo table main");
         std::thread::sleep(Duration::from_secs(1));
         let held = wide_ranges(&mut network);
         assert!(
-            held.contains(&([198, 18, 0, 0], 16)) && !held.contains(&([198, 0, 0, 0], 8)),
-            "with no room for both, the range the wider one replaces stays"
+            held.contains(&eight) && !(held.contains(&low) && held.contains(&high)),
+            "with no room for both halves, the range that covers them stays: {:?}",
+            held.iter()
+                .filter(|(first, _)| first[0] == 198)
+                .collect::<Vec<_>>()
         );
-        ip_batch(&local_ranges("del", 0, 1));
-        let started = std::time::Instant::now();
-        let taken = |held: &BTreeSet<(Address, u32)>| {
-            held.contains(&([198, 0, 0, 0], 8)) && !held.contains(&([198, 18, 0, 0], 16))
-        };
-        while !taken(&wide_ranges(&mut network)) && started.elapsed() < COMES_WITHIN {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+
+        ip_batch(&local_ranges("del", 1, 2));
         assert!(
-            taken(&wide_ranges(&mut network)),
-            "once a range nothing new holds goes, the wider one is taken and the narrower let go"
+            wide_comes_to(&mut network, |held| held.contains(&low)
+                && held.contains(&high)
+                && !held.contains(&eight)),
+            "once a range nothing new needs goes, both halves are taken and the whole let go"
         );
         assert_eq!(wide_held(&mut network), most - 1);
     });

@@ -59,10 +59,9 @@ impl Range {
         (u32::from(address) ^ u32::from(self.first)) & self.mask() == 0
     }
 
-    /// Whether the range and `other` have an address in common.
-    pub(crate) fn meets(self, other: Self) -> bool {
-        let mask = self.mask() & other.mask();
-        (u32::from(self.first) ^ u32::from(other.first)) & mask == 0
+    /// Whether every address of `other` is one of the range's.
+    pub(crate) fn covers(self, other: Self) -> bool {
+        other.length >= self.length && self.holds(other.first)
     }
 }
 
