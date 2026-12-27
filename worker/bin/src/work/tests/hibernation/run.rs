@@ -50,8 +50,9 @@ pub(super) fn point_of(staged: &Staged, point: &str) -> Option<model::Point> {
 /// Waits until the worker's own node holds what `holds` looks for in its
 /// view: what the cluster agreed while the worker was down. A worker whose
 /// node applies such a change only after it has started the machine again
-/// cannot tell it from one of the run that follows (the late case the
-/// release after 0.1.24 mends), and these tests are of the case it can.
+/// cannot tell it from one of the run that follows: that late case holds the
+/// machine's captures until the worker has seen it (hibernation/seen.rs),
+/// and these tests are of the case it sees at once.
 async fn until_its_node_holds(
     staged: &Staged,
     what: &str,

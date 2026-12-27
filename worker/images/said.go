@@ -77,7 +77,7 @@ func sayable(doing string, err error) string {
 			return said
 		}
 		return said + ": " + sayable(doing, known.Err)
-	case *stalled, *statusError, *notPublic, syscall.Errno, *os.PathError, *os.SyscallError, flate.CorruptInputError, flate.InternalError:
+	case *stalled, *statusError, *notPublic, *withheld, syscall.Errno, *os.PathError, *os.SyscallError, flate.CorruptInputError, flate.InternalError:
 		return err.Error()
 	case net.Error:
 		return err.Error()

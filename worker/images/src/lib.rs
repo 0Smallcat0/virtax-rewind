@@ -215,6 +215,10 @@ pub enum Reach {
 pub struct Public {
     registries: BTreeSet<String>,
     cluster: BTreeSet<String>,
+    /// A registry's token endpoint may be on any host, not only in the
+    /// registry's own registrable domain (the cluster's
+    /// registry_token_hosts = "any").
+    any_token_host: bool,
     #[cfg(any(test, feature = "testing"))]
     treated_as_public: BTreeSet<std::net::IpAddr>,
 }
@@ -229,9 +233,19 @@ impl Public {
         Self {
             registries: registries.into_iter().collect(),
             cluster: cluster.into_iter().collect(),
+            any_token_host: false,
             #[cfg(any(test, feature = "testing"))]
             treated_as_public: BTreeSet::new(),
         }
+    }
+
+    /// A registry's token endpoint taken on any host when `any`, as the
+    /// cluster's registry_token_hosts = "any" says; in the registry's own
+    /// registrable domain alone otherwise.
+    #[must_use]
+    pub fn with_any_token_host(mut self, any: bool) -> Self {
+        self.any_token_host = any;
+        self
     }
 
     /// `address` taken for a public one: for tests that serve on loopback,
@@ -264,6 +278,7 @@ impl Public {
             "registries": registries,
             "denied": self.cluster,
             "public": public,
+            "token_hosts": if self.any_token_host { "any" } else { "own-domain" },
         })
         .to_string()
     }

@@ -261,6 +261,7 @@ pub const away = struct {
     extern fn virtax_kept_take(slot: u64) ?*Page;
     extern fn virtax_kept_copy(slot: u64, into: *Page) bool;
     extern fn virtax_fail_writeback() bool;
+    extern fn virtax_fail_read() bool;
     extern fn virtax_hold_writeback() void;
     extern fn virtax_away_report_failed(failure: c_int, pages: u64, restored: u64) void;
     pub const keptAdd = virtax_kept_add;
@@ -268,6 +269,7 @@ pub const away = struct {
     pub const keptTake = virtax_kept_take;
     pub const keptCopy = virtax_kept_copy;
     pub const failWriteback = virtax_fail_writeback;
+    pub const failRead = virtax_fail_read;
     pub const holdWriteback = virtax_hold_writeback;
     pub const reportFailed = virtax_away_report_failed;
     extern fn virtax_held_pages() u64;

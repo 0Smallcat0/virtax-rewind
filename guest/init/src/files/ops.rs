@@ -485,19 +485,41 @@ pub(crate) fn write(
     given: &Given,
     mode: Option<u32>,
     size: Option<u64>,
+    new: bool,
     mut arrivals: mpsc::Receiver<Arrived>,
 ) -> Result<Entry, Status> {
     let path = given.bytes();
     let absolute = given.absolute(place.home());
-    let mut parts = resolve(place.root(), &absolute).at(path)?;
-    let Some(name) = parts.pop() else {
-        return Err(Failure::At(Kind::IsDirectory, path.to_vec()).into());
+    // A new file's own name is taken as given, its directory as resolved: a
+    // link at the path, dangling or not, is something there, never followed
+    // to a name of its target's.
+    let (parts, name) = match new {
+        true => {
+            let Some(Leaf { parent, name }) = leaf(&absolute) else {
+                return Err(Failure::At(Kind::IsDirectory, path.to_vec()).into());
+            };
+            (resolve(place.root(), &parent).at(path)?, name)
+        }
+        false => {
+            let mut parts = resolve(place.root(), &absolute).at(path)?;
+            let Some(name) = parts.pop() else {
+                return Err(Failure::At(Kind::IsDirectory, path.to_vec()).into());
+            };
+            (parts, name)
+        }
     };
     let directory = directories(place.root(), &parts, NEW_DIRECTORY, Last::OnTheWay, path)?;
-    let existing = match fstatat(&directory, name.as_slice(), AtFlags::AT_SYMLINK_NOFOLLOW) {
-        Ok(found) => Some(regular(&found, path)?),
+    let found = match fstatat(&directory, name.as_slice(), AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(found) => Some(found),
         Err(Errno::ENOENT) => None,
         Err(errno) => return Err(Failure::At(Kind::of(errno), path.to_vec()).into()),
+    };
+    if new && found.is_some() {
+        return Err(Failure::At(Kind::Exists, path.to_vec()).into());
+    }
+    let existing = match found {
+        Some(found) => Some(regular(&found, path)?),
+        None => None,
     };
     let temporary = Temporary::make(&directory, path)?;
     let mut file = File::from(temporary.opened.try_clone().at(path)?);
@@ -537,14 +559,28 @@ pub(crate) fn write(
     let mode = mode.unwrap_or_else(|| existing.as_ref().map_or(NEW_FILE, permissions));
     fchmod(&file, Mode::from_bits_truncate(mode)).at(path)?;
     file.sync_all().at(path)?;
-    renameat2(
+    // A new file is put only where nothing is, the kernel's own test at the
+    // rename: what came there meanwhile refuses it; a file system that
+    // cannot test so refuses it too, never replacing what is there.
+    let flags = match new {
+        true => RenameFlags::RENAME_NOREPLACE,
+        false => RenameFlags::empty(),
+    };
+    match renameat2(
         &directory,
         temporary.name.as_slice(),
         &directory,
         name.as_slice(),
-        RenameFlags::empty(),
-    )
-    .at(path)?;
+        flags,
+    ) {
+        Ok(()) => {}
+        Err(Errno::EINVAL) if new => {
+            return Err(Status::failed_precondition(
+                "this file system cannot put a file only where nothing is: the new file is not written",
+            ));
+        }
+        Err(errno) => return Err(Failure::At(Kind::of(errno), path.to_vec()).into()),
+    }
     temporary.kept();
     Ok(stat(place, given)?)
 }

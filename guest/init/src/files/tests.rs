@@ -101,12 +101,30 @@ impl Machine {
         size: Option<u64>,
         bytes: &[u8],
     ) -> Result<Entry, tonic::Status> {
+        self.write_as(path, mode, size, None, bytes).await
+    }
+
+    /// A write that asks for a new file: put only where nothing is.
+    async fn write_new(&self, path: &[u8], bytes: &[u8]) -> Result<Entry, tonic::Status> {
+        self.write_as(path, None, Some(bytes.len() as u64), Some(true), bytes)
+            .await
+    }
+
+    async fn write_as(
+        &self,
+        path: &[u8],
+        mode: Option<u32>,
+        size: Option<u64>,
+        new: Option<bool>,
+        bytes: &[u8],
+    ) -> Result<Entry, tonic::Status> {
         let mut messages = vec![WriteRequest {
             path: path.to_vec(),
             mode,
             size,
             bytes: None,
             user: self.user.clone(),
+            new,
         }];
         for chunk in bytes.chunks(1000) {
             messages.push(WriteRequest {
@@ -2482,6 +2500,130 @@ async fn a_directory_browsed_by_a_symlink_is_said_as_stat_says_it() {
     assert_eq!(entry, stat, "as Stat says");
 }
 
+/// A write that asks for a new file puts it only where nothing is: a path
+/// that holds something is refused as Exists and keeps what it held, and a
+/// path that holds nothing gets the file.
+#[tokio::test]
+async fn a_new_file_is_written_only_where_nothing_is() {
+    let machine = Machine::start().await;
+    fs::write(machine.at("held"), b"first").unwrap();
+    let status = refused(
+        machine.write_new(b"/held", b"second").await,
+        Code::FailedPrecondition,
+    );
+    assert_eq!(path_of::<proto::Exists>(&status, "Exists"), b"/held");
+    assert_eq!(fs::read(machine.at("held")).unwrap(), b"first");
+    machine.write_new(b"/fresh", b"only").await.unwrap();
+    assert_eq!(fs::read(machine.at("fresh")).unwrap(), b"only");
+    let left: Vec<_> = fs::read_dir(machine.at(""))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with('.'))
+        .collect();
+    assert_eq!(
+        left,
+        Vec::<std::ffi::OsString>::new(),
+        "no temporary file is left"
+    );
+}
+
+/// A write that asks for a new file looks at the path's own name, never
+/// through a link: a link there, dangling or not, is something at the path,
+/// and nothing is written to where it points.
+#[tokio::test]
+async fn a_new_file_is_not_written_through_a_link() {
+    let machine = Machine::start().await;
+    symlink("/elsewhere", machine.at("dangling")).unwrap();
+    fs::write(machine.at("target"), b"kept").unwrap();
+    symlink("/target", machine.at("pointing")).unwrap();
+    for (link, path) in [
+        ("dangling", b"/dangling".as_slice()),
+        ("pointing", b"/pointing".as_slice()),
+    ] {
+        let status = refused(
+            machine.write_new(path, b"through").await,
+            Code::FailedPrecondition,
+        );
+        assert_eq!(path_of::<proto::Exists>(&status, "Exists"), path);
+        assert!(
+            machine
+                .at(link)
+                .symlink_metadata()
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+    assert!(
+        machine.at("elsewhere").symlink_metadata().is_err(),
+        "nothing made through the link"
+    );
+    assert_eq!(fs::read(machine.at("target")).unwrap(), b"kept");
+}
+
+/// A new file is put only where nothing is at the rename itself: what is put
+/// at the path after the write began, while its bytes still arrive, refuses
+/// it, and stays as it is.
+#[tokio::test]
+async fn a_new_file_is_refused_where_something_came_while_it_was_written() {
+    let machine = Machine::start().await;
+    let (send, sent) = tokio::sync::mpsc::channel(4);
+    send.send(WriteRequest {
+        path: b"/raced".to_vec(),
+        size: Some(5),
+        user: machine.user.clone(),
+        new: Some(true),
+        ..WriteRequest::default()
+    })
+    .await
+    .unwrap();
+    let mut client = machine.client.clone();
+    let writing = tokio::spawn(async move {
+        client
+            .write(tokio_stream::wrappers::ReceiverStream::new(sent))
+            .await
+            .map(tonic::Response::into_inner)
+    });
+    // Past the early look once init has made its temporary file beside it.
+    let started = std::time::Instant::now();
+    while !fs::read_dir(machine.at("")).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with('.')
+    }) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "init never began the write"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    fs::write(machine.at("raced"), b"first").unwrap();
+    send.send(WriteRequest {
+        bytes: Some(Chunk {
+            bytes: b"after".to_vec(),
+        }),
+        ..WriteRequest::default()
+    })
+    .await
+    .unwrap();
+    drop(send);
+    let status = refused(writing.await.unwrap(), Code::FailedPrecondition);
+    assert_eq!(path_of::<proto::Exists>(&status, "Exists"), b"/raced");
+    assert_eq!(fs::read(machine.at("raced")).unwrap(), b"first");
+    let left: Vec<_> = fs::read_dir(machine.at(""))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with('.'))
+        .collect();
+    assert_eq!(
+        left,
+        Vec::<std::ffi::OsString>::new(),
+        "no temporary file is left"
+    );
+}
+
 /// Remove answers each of the files API's own cases as the API says, and so
 /// does what stands in for init where the gateway is tried: both are held
 /// to the same cases (virtax_init_proto::remove_cases).
@@ -2534,4 +2676,157 @@ fn a_directory_not_removed_as_eexist_is_not_empty() {
         super::ops::not_removed(Errno::EACCES),
         Kind::Denied
     ));
+}
+
+/// A file being read and a file being written are held as an opened file
+/// is: counted with them, so that one more read, write, listing or Open is
+/// refused RESOURCE_EXHAUSTED past the most; and one whose caller takes or
+/// sends nothing for so long is let go: the read fails, the write fails and
+/// is written nowhere, and the file is closed.
+#[tokio::test]
+async fn reads_and_writes_are_counted_as_opened_files_are_and_let_go_when_idle() {
+    let machine = Machine::start().await;
+    let big = machine.at("/home/me/big");
+    fs::File::create(&big).unwrap().set_len(64 << 20).unwrap();
+    let read = || ReadRequest {
+        path: b"big".to_vec(),
+        offset: None,
+        length: None,
+        user: machine.user.clone(),
+    };
+    let mut reads = Vec::new();
+    for _ in 0..super::MOST_HELD / 2 {
+        let mut answers = machine
+            .client
+            .clone()
+            .read(read())
+            .await
+            .unwrap()
+            .into_inner();
+        answers.next().await.unwrap().unwrap();
+        reads.push(answers);
+    }
+    let mut writes = Vec::new();
+    for n in 0..super::MOST_HELD - super::MOST_HELD / 2 {
+        let first = WriteRequest {
+            path: format!("written-{n}").into_bytes(),
+            size: Some(5),
+            user: machine.user.clone(),
+            ..WriteRequest::default()
+        };
+        let mut client = machine.client.clone();
+        writes.push(tokio::spawn(async move {
+            client
+                .write(tokio_stream::iter([first]).chain(tokio_stream::pending()))
+                .await
+        }));
+    }
+    // Every write is counted once init has made its temporary file.
+    let started = std::time::Instant::now();
+    let temporaries = || {
+        fs::read_dir(machine.at("/home/me"))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".virtax-write-")
+            })
+            .count()
+    };
+    while temporaries() < writes.len() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "init never began the writes"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refused = machine
+        .client
+        .clone()
+        .read(read())
+        .await
+        .map(|_| ())
+        .expect_err("one read more is refused");
+    assert_eq!(refused.code(), Code::ResourceExhausted, "{refused:?}");
+    let refused = machine
+        .client
+        .clone()
+        .open(tokio_stream::iter([opening(b"big")]).chain(tokio_stream::pending()))
+        .await
+        .map(|_| ())
+        .expect_err("and so is an Open");
+    assert_eq!(refused.code(), Code::ResourceExhausted, "{refused:?}");
+    let refused = machine
+        .write(b"/home/me/one-more", b"x")
+        .await
+        .expect_err("and so is one more write");
+    assert_eq!(refused.code(), Code::ResourceExhausted, "{refused:?}");
+    drop(reads.pop());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let another = machine
+        .client
+        .clone()
+        .read(read())
+        .await
+        .expect("one let go, another read")
+        .into_inner();
+    // Its bytes are not asked: the reads held unread above hold the
+    // connection's window, which h2 shares between them.
+    reads.push(another);
+
+    tokio::time::sleep(super::IDLE + Duration::from_millis(300)).await;
+    for write in writes {
+        let failed = write.await.unwrap().expect_err("a write let go fails");
+        assert_eq!(failed.code(), Code::Aborted, "{failed:?}");
+    }
+    assert!(let_go_soon(&big).await, "the file read is closed");
+    for mut answers in reads {
+        let ended = loop {
+            match answers.next().await {
+                Some(Ok(_)) => {}
+                Some(Err(status)) => break Some(status),
+                None => break None,
+            }
+        };
+        let failed = ended.expect("a read let go fails, never ends as if whole");
+        assert_eq!(failed.code(), Code::Aborted, "{failed:?}");
+    }
+    let left: Vec<_> = fs::read_dir(machine.at("/home/me"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name != "big")
+        .collect();
+    assert_eq!(left, Vec::<std::ffi::OsString>::new(), "nothing is written");
+}
+
+/// A write whose bytes keep arriving is never idle, however long it takes.
+#[tokio::test]
+async fn a_slow_write_is_not_idle_while_its_bytes_arrive() {
+    let machine = Machine::start().await;
+    let (send, sent) = mpsc::channel(4);
+    send.send(WriteRequest {
+        path: b"slow".to_vec(),
+        size: Some(4),
+        user: machine.user.clone(),
+        ..WriteRequest::default()
+    })
+    .await
+    .unwrap();
+    let mut client = machine.client.clone();
+    let writing = tokio::spawn(async move { client.write(ReceiverStream::new(sent)).await });
+    for byte in *b"slow" {
+        tokio::time::sleep(super::IDLE / 2).await;
+        send.send(WriteRequest {
+            bytes: Some(Chunk { bytes: vec![byte] }),
+            ..WriteRequest::default()
+        })
+        .await
+        .unwrap();
+    }
+    drop(send);
+    writing.await.unwrap().expect("written");
+    assert_eq!(fs::read(machine.at("/home/me/slow")).unwrap(), b"slow");
 }

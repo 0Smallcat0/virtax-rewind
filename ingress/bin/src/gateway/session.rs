@@ -9,7 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::forward;
 use super::inside::{
-    Exec, ExecFailed, Exited, JoinFailed, Signal, Size, Typed, WORKER_DOES_NOT_ANSWER, Written,
+    Exec, ExecFailed, Exited, Forgot, JoinFailed, Signal, Size, Typed, WORKER_DOES_NOT_ANSWER,
+    Written,
 };
 use super::scp::{self, Scp};
 use super::server::Signed;
@@ -33,6 +34,8 @@ const SFTP_PIPE: usize = 256 * 1024;
 /// How long a session that ended waits for its command's call to take the
 /// hang-up.
 const HANGING_UP: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long init is given to answer that it forgot a command.
+const FORGETTING: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How soon a join that found nobody inside to answer is tried again.
 const AGAIN: std::time::Duration = std::time::Duration::from_millis(300);
@@ -344,6 +347,9 @@ async fn exec(
     // How many bytes of what the command wrote the person has had: a join
     // goes on exactly after them.
     let mut had = 0u64;
+    // Whether the person was given how the command ended: init is told so
+    // then, and keeps nothing of it.
+    let mut told_end = false;
     let mut next: Option<Written> = None;
     let mut replaying: Option<tokio::task::JoinHandle<()>> = None;
     let mut ended = false;
@@ -397,12 +403,14 @@ async fn exec(
                 let _ = writing
                     .exit_status(u32::from_ne_bytes(code.to_ne_bytes()))
                     .await;
+                told_end = true;
                 break;
             }
             Some(Written::Exited(Exited::Signal(name))) => {
                 let _ = handle
                     .exit_signal_request(id, sig(&name), false, String::new(), String::new())
                     .await;
+                told_end = true;
                 break;
             }
             Some(Written::Taken) => {
@@ -456,6 +464,27 @@ async fn exec(
         drop(written);
     }
     end(&writing, None).await;
+    if told_end {
+        forget(&signed, &name).await;
+    }
+}
+
+/// Tells init the person has had the end of the kept command `name`: it is
+/// forgotten in the machine at once, not kept its hour.
+async fn forget(signed: &Signed, name: &str) {
+    let forgot = tokio::time::timeout(FORGETTING, signed.init.forget(name)).await;
+    match forgot {
+        Ok(Forgot::Forgotten | Forgot::NoSuchExec | Forgot::Unknown) => {}
+        Ok(Forgot::Runs) => {
+            tracing::warn!(machine = %signed.machine, exec = name, "init says a command whose end it gave still runs; it keeps it its hour");
+        }
+        Ok(Forgot::Unreachable(why)) => {
+            tracing::info!(machine = %signed.machine, exec = name, %why, "init could not be told a command's end was had; it keeps it its hour");
+        }
+        Err(_) => {
+            tracing::info!(machine = %signed.machine, exec = name, "init did not answer forget in time; it keeps the command its hour");
+        }
+    }
 }
 
 /// Gives the call that has the command the hang-up, and ends what is typed

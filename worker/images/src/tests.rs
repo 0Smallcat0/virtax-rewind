@@ -1427,6 +1427,20 @@ fn compressed_layers_are_read_by_klauspost_compress_v1_21_or_later() {
     assert!(numbers >= vec![1, 21, 0], "klauspost/compress v{version}");
 }
 
+/// What a fetch's reach tells the image code of where a registry's token
+/// endpoint may be: "own-domain" unless the cluster says "any".
+#[test]
+fn a_reach_tells_where_a_registry_s_token_endpoint_may_be() {
+    let told = |public: Public| -> serde_json::Value {
+        serde_json::from_str(&Reach::Public(public).told()).expect("json")
+    };
+    assert_eq!(told(Public::new([], []))["token_hosts"], "own-domain");
+    assert_eq!(
+        told(Public::new([], []).with_any_token_host(true))["token_hosts"],
+        "any"
+    );
+}
+
 /// A registry password or a URL that cannot be handed on, as it holds a NUL
 /// byte, is refused in words that name what it is and never what it holds.
 #[test]

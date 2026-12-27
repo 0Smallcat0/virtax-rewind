@@ -103,6 +103,25 @@ async fn said_pid(channel: &mut russh::Channel<client::Msg>) -> u32 {
     }
 }
 
+/// The names the fake init was asked to forget, once there are `at_least`
+/// of them, or after five seconds.
+async fn forget_asked(root: &std::path::Path, at_least: usize) -> Vec<String> {
+    let read = || {
+        std::fs::read_to_string(root.join(worker::FORGET_ASKED))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..50 {
+        if read().len() >= at_least {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    read()
+}
+
 /// `N` ports free on `address`, each another: every one is held until all
 /// are picked, so the kernel cannot give one just let go again.
 fn free<const N: usize>(address: IpAddr) -> [u16; N] {
@@ -301,6 +320,54 @@ async fn reaches_init_through_the_worker_the_machine_is_on() {
     }
     assert_eq!(output, b"TYPED IN");
     assert_eq!(status, Some(0));
+    let asked = forget_asked(&root, 3).await;
+    assert_eq!(asked.len(), 3, "init is told each end was had: {asked:?}");
+    assert!(
+        asked
+            .iter()
+            .all(|name| name.starts_with("gw-") && name.len() == 35),
+        "{asked:?}"
+    );
+    assert_eq!(
+        asked.iter().collect::<std::collections::HashSet<_>>().len(),
+        3,
+        "each command's own name"
+    );
+
+    // An init from before forget is asked once, and then no more.
+    std::fs::write(root.join(worker::BEFORE_FORGET), b"").unwrap();
+    let older = client::connect(
+        Arc::new(client::Config::default()),
+        at,
+        Client(host.public_key().clone()),
+    )
+    .await
+    .unwrap();
+    let mut older = older;
+    assert!(
+        older
+            .authenticate_publickey(
+                "anyone",
+                PrivateKeyWithHashAlg::new(Arc::new(known.clone()), None),
+            )
+            .await
+            .unwrap()
+            .success()
+    );
+    for _ in 0..3 {
+        let (output, status) = run(&older, "echo older").await;
+        assert_eq!(output, b"older\n");
+        assert_eq!(status, Some(0));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let asked = forget_asked(&root, 4).await;
+    assert_eq!(
+        asked.get(3..).unwrap_or_default(),
+        ["unknown"],
+        "asked once of an init that does not know it: {asked:?}"
+    );
+    std::fs::remove_file(root.join(worker::BEFORE_FORGET)).unwrap();
+    drop(older);
 
     // A busy command on a terminal whose session ends is hung up through the
     // worker's call: the call is held until the hang-up is on its way.
@@ -338,6 +405,12 @@ async fn reaches_init_through_the_worker_the_machine_is_on() {
         }
         assert!(!runs, "the busy command {pid} was hung up");
     }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        forget_asked(&root, 5).await.len(),
+        4,
+        "a command hung up is not forgotten for a person who never had its end"
+    );
 
     let socket = directory.path().join("inside.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
