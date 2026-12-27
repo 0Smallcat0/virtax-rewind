@@ -663,7 +663,7 @@ async fn typed(flags: TypeFlags) -> anyhow::Result<()> {
     };
     let lines = console::typed(
         &flags.at,
-        virtax_cluster::proof::NodeProof::new(key.as_ref()).carry(),
+        virtax_cluster::proof::NodeProof::new(key.as_ref())?.carry(),
         &flags.machine,
         &flags.command.join(" "),
         std::time::Duration::from_secs(flags.seconds),
@@ -1042,7 +1042,7 @@ async fn serve<C: cluster::Cluster>(
         Some(Networked { network, said }) => (Some(network), said),
         None => (None, None),
     };
-    let proof = virtax_cluster::proof::NodeProof::new(nodes.common().node_key.as_ref());
+    let proof = virtax_cluster::proof::NodeProof::new(nodes.common().node_key.as_ref())?;
     let sockets = work::Sockets::default();
     let landing = work::Landing::default();
     let runs = work::runs::Runs::default();
