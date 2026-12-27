@@ -8492,7 +8492,20 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
                         }
                     }
                     Err(error) => {
-                        tracing::warn!(%id, %region, "the pages sent straight are not kept: {error:#}");
+                        // The module refuses to freeze a region a write still
+                        // lays into: here that is a chunk of the move laid past
+                        // its last round, which the move's order never allows.
+                        // The machine reads these pages from the layers it was
+                        // sent from, brought from the pool: slower, none lost.
+                        let written = error
+                            .downcast_ref::<std::io::Error>()
+                            .and_then(std::io::Error::raw_os_error)
+                            == Some(libc::EBUSY);
+                        if written {
+                            tracing::error!(%id, %region, "a region of a coming machine's pages is still being written as the machine starts, which the move's order does not allow: its pages are taken from the pool instead");
+                        } else {
+                            tracing::warn!(%id, %region, "the pages sent straight are not kept: {error:#}");
+                        }
                     }
                 }
             }
