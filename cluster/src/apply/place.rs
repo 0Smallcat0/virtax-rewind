@@ -253,6 +253,11 @@ enum Room {
 
 /// Whether a worker puts memory away: it says the room it has to, as only
 /// such a worker does, from its first report on and at every report after.
+/// Read from its last report: a worker of a build before the thirteenth's
+/// says none at a report whose reading of its module failed, and is counted
+/// for that report as putting nothing away, the stricter side; a cluster is
+/// raised to the thirteenth only once every worker's build is of it, which
+/// says what it last read instead.
 fn puts_away(member: &proto::Member) -> bool {
     member.put_away_room.is_some()
 }

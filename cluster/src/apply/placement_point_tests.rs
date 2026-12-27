@@ -370,3 +370,116 @@ fn a_pass_that_places_a_machine_counts_what_is_under_it_for_the_next_pick() {
         "2 + 3 given, and 2 + 3 more: 10 of 8; one that counted nothing under mch-a would take it"
     );
 }
+
+/// What the worker was given of layers under its machines.
+fn under_given(state: &State, worker: &str) -> u64 {
+    place::reckon(state, worker, 0, &Under::Nothing)
+        .expect("a worker")
+        .under_given
+}
+
+/// A machine stopped, hibernated, removed or moved away gives back what was
+/// under it: the worker is given the layer no longer.
+#[test]
+fn a_machine_stopped_hibernated_removed_or_moved_away_gives_back_what_was_under_it() {
+    let change_of = |state: &mut State, what: &str| match what {
+        "stopped" => {
+            let _ = state.update::<Machines, _>(&String::from("mch-1"), |machine| {
+                machine.set_wanted(Phase::Stopped);
+                machine.set_phase(Phase::Stopped);
+            });
+        }
+        "hibernated" => {
+            let _ = state.update::<Machines, _>(&String::from("mch-1"), |machine| {
+                machine.set_wanted(Phase::Hibernated);
+                machine.set_phase(Phase::Hibernated);
+            });
+        }
+        "removed" => {
+            let _ = state.delete::<Machines>(&String::from("mch-1"));
+        }
+        _ => {
+            let _ = state.update::<Machines, _>(&String::from("mch-1"), |machine| {
+                machine.on = Some(String::from("w2"));
+            });
+        }
+    };
+    for what in ["stopped", "hibernated", "removed", "moved away"] {
+        let mut state = bench(13, false);
+        assert_eq!(under_given(&state, W), 2 * GIB, "{what}: before");
+        change_of(&mut state, what);
+        assert_eq!(under_given(&state, W), 0, "{what}: given back");
+    }
+}
+
+/// A machine on its way counts on both workers: the one it is on, until it
+/// has left, and the one it moves to.
+#[test]
+fn a_machine_moving_counts_what_is_under_it_on_both_workers() {
+    let mut state = bench(13, false);
+    let _ = state.update::<Machines, _>(&String::from("mch-1"), |machine| {
+        machine.moving = Some(String::from("w2"));
+    });
+    assert_eq!(under_given(&state, W), 2 * GIB, "the worker it leaves");
+    assert_eq!(
+        place::reckon(&state, "w2", 0, &Under::Nothing),
+        None,
+        "w2 is no worker here"
+    );
+    // The worker it moves to, as a member.
+    let joined = apply_to(
+        &mut state,
+        proto::Change {
+            change: Some(proto::change::Change::Join(proto::JoinNode {
+                name: String::from("w2"),
+                at: String::from("10.0.0.10"),
+                kind: proto::NodeKind::Worker as i32,
+                applies: Some(crate::APPLIES),
+                has: Some(virtax_machine::proto::Has {
+                    architecture: virtax_machine::proto::Architecture::X8664 as i32,
+                    interrupt_controllers: Vec::new(),
+                }),
+            })),
+        },
+    );
+    assert!(matches!(joined, Outcome::Done(_)), "{joined:?}");
+    assert_eq!(under_given(&state, "w2"), 2 * GIB, "the worker it moves to");
+}
+
+/// A worker already past what the thirteenth rules count keeps every
+/// machine it has through a change: nothing placed is moved or stopped.
+#[test]
+fn a_worker_past_the_count_keeps_every_machine_it_has() {
+    let mut state = bench(13, false);
+    machine(&mut state, "mch-2", 5 * GIB, Some("pnt-q"));
+    let given = place::reckon(&state, W, 0, &Under::Nothing).expect("a worker");
+    assert!(
+        given.given > 8 * GIB,
+        "2 + 2 under it, 5 + 3 under the other: past the 8 it may give: {given:?}"
+    );
+    let applied = apply_to(
+        &mut state,
+        proto::Change {
+            change: Some(proto::change::Change::Include(proto::IncludeNode {
+                node: String::from(W),
+            })),
+        },
+    );
+    assert!(matches!(applied, Outcome::Done(_)), "{applied:?}");
+    for id in ["mch-1", "mch-2"] {
+        let placed = state
+            .table::<Machines>()
+            .get(&String::from(id))
+            .cloned()
+            .expect("there");
+        assert_eq!(
+            (
+                placed.on.as_deref(),
+                placed.wanted(),
+                placed.moving.as_deref()
+            ),
+            (Some(W), Phase::Running, None),
+            "{id} stays where it is"
+        );
+    }
+}
