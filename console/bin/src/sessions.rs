@@ -17,7 +17,9 @@ use crate::outside::Scheme;
 
 const SESSION: &str = "virtax-console";
 const ATTEMPT: &str = "virtax-console-attempt";
-const ATTEMPT_LIFE: Duration = Duration::from_secs(15 * 60);
+/// How long an attempt is kept, and its cookie lasts: as long as control
+/// keeps the sign-in, from the one number of the cluster.
+const ATTEMPT_LIFE: Duration = virtax_cluster::apply::ATTEMPT_LASTS;
 /// The most attempts the console keeps: as many as control lets wait, so
 /// that the console never holds more than control does.
 const ATTEMPTS_AT_MOST: usize = virtax_cluster::apply::WAITING_AT_MOST;
@@ -251,6 +253,57 @@ impl Sessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An attempt is kept as long as control keeps its sign-in, and no
+    /// longer: one begun more than that ago is neither counted against the
+    /// bound nor taken.
+    #[test]
+    fn an_attempt_is_kept_as_long_as_control_keeps_the_sign_in() {
+        let sessions = Sessions::new(fresh_key());
+        let begun_ago = |ago: Duration| Attempt {
+            id: "a-old".to_owned(),
+            started: Instant::now()
+                .checked_sub(ago)
+                .expect("the clock runs that far back"),
+        };
+        let lasts = virtax_cluster::apply::ATTEMPT_LASTS;
+        let over = lasts + Duration::from_secs(1);
+        let within = lasts - Duration::from_secs(1);
+        {
+            let mut attempts = sessions.attempts();
+            for n in 0..ATTEMPTS_AT_MOST {
+                attempts.insert(BrowserId(format!("b-{n}")), begun_ago(over));
+            }
+        }
+        assert!(
+            sessions.room().is_ok(),
+            "an attempt past control's time takes no room"
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_static("virtax-console-attempt=late"),
+        );
+        sessions
+            .attempts()
+            .insert(BrowserId("late".to_owned()), begun_ago(over));
+        assert_eq!(
+            sessions.take(&headers),
+            None,
+            "an attempt past control's time is not taken"
+        );
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_static("virtax-console-attempt=kept"),
+        );
+        sessions
+            .attempts()
+            .insert(BrowserId("kept".to_owned()), begun_ago(within));
+        assert!(sessions.take(&headers).is_some(), "one within it is taken");
+    }
 
     #[test]
     fn a_sign_in_begun_when_the_system_gives_no_random_bytes_is_unavailable_and_kept_nowhere() {

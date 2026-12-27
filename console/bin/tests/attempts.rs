@@ -173,11 +173,42 @@ async fn an_attempt_is_kept_only_while_control_keeps_it_and_no_more_than_control
     );
 
     // As many attempts as control lets wait are kept, the wrong ones above
-    // among none of them; one more is refused as control says it.
-    for n in 0..WAITING_AT_MOST {
+    // among none of them; the last places are taken by sign-ins all asked
+    // at once, of which no more are kept than there are places; one more
+    // after is refused as control says it, and control is not asked.
+    const AT_ONCE: usize = 100;
+    const LEFT: usize = 10;
+    for n in 0..WAITING_AT_MOST - LEFT {
         let (status, _, body) = asked(&mut running, at, post("/console/signIn", None, "")).await;
         assert!(status.starts_with("HTTP/1.1 200"), "{n}: {status} {body}");
     }
+    let asking: Vec<_> = (0..AT_ONCE)
+        .map(|_| {
+            tokio::spawn(async move {
+                let mut stream = TcpStream::connect(at).await.expect("the console listens");
+                stream
+                    .write_all(post("/console/signIn", None, "").as_bytes())
+                    .await
+                    .expect("the console takes the request");
+                let mut answer = Vec::new();
+                stream
+                    .read_to_end(&mut answer)
+                    .await
+                    .expect("the console answers");
+                String::from_utf8_lossy(&answer).into_owned()
+            })
+        })
+        .collect();
+    let mut kept = 0;
+    for asked in asking {
+        let answer = asked.await.expect("asked");
+        match answer.lines().next().unwrap_or_default() {
+            line if line.starts_with("HTTP/1.1 200") => kept += 1,
+            line if line.starts_with("HTTP/1.1 429") => {}
+            line => panic!("{line}"),
+        }
+    }
+    assert_eq!(kept, LEFT, "no more kept than there were places");
     let begun = BEGUN.load(Ordering::SeqCst);
     let (status, _, body) = asked(&mut running, at, post("/console/signIn", None, "")).await;
     assert!(status.starts_with("HTTP/1.1 429"), "{status} {body}");
