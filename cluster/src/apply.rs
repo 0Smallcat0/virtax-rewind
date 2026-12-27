@@ -4008,6 +4008,42 @@ fn stayed(state: &mut State, stayed: proto::reported::Stayed, by: &str) -> Appli
     let doing = stayed.doing();
     let machine = machine_at(state, &id)?;
     let eleventh = crate::rules::eleventh(state);
+    // From the thirteenth rules a worker that finds a machine's process gone
+    // while the cluster has it running or paused says that run ended, before
+    // it starts the machine again: every point of the machine not yet taken
+    // was asked of the run that ended, and fails. Its phase and its wanted
+    // phase stay as they are: the machine runs again.
+    // From the thirteenth rules a Run word that names a point is the
+    // worker's word that that one point was asked of a run that ended unseen
+    // before the raise: it fails that point alone, while it is the machine's,
+    // not ready, not failed and not taken, and changes nothing else.
+    if crate::rules::thirteenth(state) && doing == proto::Doing::Run && !stayed.point.is_empty() {
+        let open = state
+            .table::<Points>()
+            .get(&stayed.point)
+            .is_some_and(|point| point.of == id && !point.ready && point.failed.is_none())
+            && state.table::<Taken>().get(&stayed.point).is_none();
+        if open {
+            fail_point(state, &stayed.point, String::from(NEVER_TAKEN));
+        }
+        return Ok(Answer::of(machine_at(state, &id)?));
+    }
+    if crate::rules::thirteenth(state)
+        && doing == proto::Doing::Run
+        && matches!(machine.phase(), Phase::Running | Phase::Paused)
+    {
+        let open: Vec<String> = state
+            .table::<Points>()
+            .in_order()
+            .filter(|point| point.of == id && !point.ready && point.failed.is_none())
+            .filter(|point| state.table::<Taken>().get(&point.id).is_none())
+            .map(|point| point.id.clone())
+            .collect();
+        for point in open {
+            fail_point(state, &point, String::from(RUN_ENDED));
+        }
+        return Ok(Answer::of(machine_at(state, &id)?));
+    }
     // From the eleventh rules a worker calls off a start that keeps failing,
     // while the machine is still wanted up and has not run; and says that a
     // machine it ran ended by a fault, once it is stopped. Below them a
@@ -5427,6 +5463,15 @@ fn read_through<'a>(capture: &'a proto::HeldCapture, layer: &'a str) -> &'a str 
     }
     layer
 }
+
+/// From the thirteenth rules, why a point fails whose machine's run ended,
+/// unseen by its worker, before the point was taken.
+const RUN_ENDED: &str = "its machine's run ended before the point was taken";
+
+/// From the thirteenth rules, why a point fails that its worker named as
+/// never to be taken: asked of a run that ended unseen, or agreed before the
+/// worker had seen the run after it, which it may be of.
+const NEVER_TAKEN: &str = "its worker never takes it: it was asked of its machine's run that ended, or agreed before the worker had seen the run that followed";
 
 /// Why a point fails whose disk can no longer be named: a disk of its
 /// machine was unplugged, or removed after that, before the worker took it.

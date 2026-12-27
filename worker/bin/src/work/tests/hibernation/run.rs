@@ -79,7 +79,7 @@ fn waiting_of(_: &Staged, machine: &str) -> Option<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_capture_asked_of_a_run_that_ended_unseen_is_never_taken_of_the_next() {
-    let mut staged = Staged::up(60).await;
+    let mut staged = Staged::up_applying(60, cluster::Applies { from: 5, to: 12 }).await;
     staged.machine("mch-run", SMALL).await;
     staged.stop_worker().await;
     kill_vmm(&staged, "mch-run").await;
@@ -160,6 +160,54 @@ async fn a_hibernation_asked_of_a_run_that_ended_unseen_stops_the_machine_saying
         staged.states.last("mch-run-h").is_none(),
         "no hibernation's state was saved for it"
     );
+    staged.down().await;
+}
+
+/// From the thirteenth rules the worker says the run ended before it starts
+/// the machine again, and the cluster fails the point in those words; the
+/// machine runs on.
+#[tokio::test(flavor = "multi_thread")]
+async fn from_the_thirteenth_rules_a_capture_asked_of_a_run_that_ended_unseen_fails() {
+    let mut staged = Staged::up(62).await;
+    staged.machine("mch-run-13", SMALL).await;
+    staged.stop_worker().await;
+    kill_vmm(&staged, "mch-run-13").await;
+    staged
+        .propose(cluster::change::Change::CaptureMachine(
+            cluster::CaptureMachine {
+                machine: "mch-run-13".into(),
+                point: "pnt-run-13".into(),
+                made: None,
+                described: None,
+                disks: vec![cluster::CapturedDisk {
+                    name: "boot".into(),
+                    disk: "dsk-pnt-run-13".into(),
+                    live: "lyr-pnt-run-13".into(),
+                }],
+            },
+        ))
+        .await;
+    staged.start_worker();
+    let failed = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(why) = point_of(&staged, "pnt-run-13").and_then(|point| point.failed) {
+                return why;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the point fails");
+    assert_eq!(failed, "its machine's run ended before the point was taken");
+    assert!(!point_of(&staged, "pnt-run-13").expect("there").ready);
+    staged
+        .until_phase("mch-run-13", model::Phase::Running)
+        .await;
+    assert_eq!(
+        staged.placed("mch-run-13").map(|placed| placed.wanted()),
+        Some(model::Phase::Running)
+    );
+    staged.capture("mch-run-13", "pnt-run-13-again").await;
     staged.down().await;
 }
 
