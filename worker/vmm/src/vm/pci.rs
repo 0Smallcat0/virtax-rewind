@@ -351,6 +351,22 @@ impl Root {
         })
     }
 
+    /// Every slot whose device is `kind` named `name`, for a test that a
+    /// machine never has two.
+    #[cfg(test)]
+    pub fn slots_of(&self, kind: saved::Kind, name: &str) -> Vec<usize> {
+        self.functions
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| {
+                function.as_ref().is_some_and(|function| {
+                    function.label().kind == kind && function.label().name == name
+                })
+            })
+            .map(|(slot, _)| slot)
+            .collect()
+    }
+
     pub fn stale(&self) -> Vec<(usize, Label)> {
         self.functions
             .iter()
