@@ -59,7 +59,12 @@ fi
 export VIRTAX_API VIRTAX_API_KEY
 vx() { timeout "$patience" "$VX" "$@"; }
 json() { timeout "$patience" "$VX" --json "$@"; }
-phase() { json machine get "$1" 2>/dev/null | jq -r '.phase // "gone"'; }
+# A machine that is not there answers nothing, which jq turns into nothing: that is "gone" too.
+phase() {
+    local now
+    now=$(json machine get "$1" 2>/dev/null | jq -r '.phase // empty' 2>/dev/null)
+    echo "${now:-gone}"
+}
 until_phase() {
     local machine=$1 wanted=$2 now="" deadline=$((SECONDS + patience))
     while [ $SECONDS -lt $deadline ]; do
@@ -85,7 +90,11 @@ remove_machine() {
         sleep 0.2
     done
     vx machine remove "$1" >/dev/null 2>&1
-    gone machine "$1"
+    gone machine "$1" || return 1
+    # Removed: the clean-up at the end has nothing of it left to wait for.
+    local kept=() machine
+    for machine in "${machines[@]}"; do [ "$machine" = "$1" ] || kept+=("$machine"); done
+    machines=("${kept[@]}")
 }
 cleanup() {
     local left=() machine point disk
