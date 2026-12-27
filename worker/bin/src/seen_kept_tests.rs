@@ -108,7 +108,8 @@ fn files_not_named_as_assets_are_never_counted_nor_removed() {
 }
 
 #[test]
-fn assets_kept_in_memory_by_a_build_before_are_carried_to_the_disk_and_left_only_while_mapped() {
+fn assets_kept_in_memory_by_a_build_before_are_carried_to_the_disk_and_all_go_once_none_is_in_use()
+{
     let before = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let mapped = seen(before.path(), "dd01", MIB, HOUR);
@@ -127,25 +128,17 @@ fn assets_kept_in_memory_by_a_build_before_are_carried_to_the_disk_and_left_only
         vec![1u8; usize::try_from(MIB).unwrap()]
     );
     assert_eq!(std::fs::read(&there).unwrap(), b"already here");
-    assert!(mapped.exists(), "an older vmm maps it: left for later");
-    assert!(!unmapped.exists());
-    // A pass later, its vmm ended: the copy read it, and that was long ago.
-    let long_ago = SystemTime::now() - HOUR;
-    File::open(&mapped)
-        .unwrap()
-        .set_times(
-            FileTimes::new()
-                .set_accessed(long_ago)
-                .set_modified(long_ago),
-        )
-        .unwrap();
+    assert!(
+        mapped.exists() && unmapped.exists(),
+        "an older vmm maps one: nothing goes from memory while it lives"
+    );
     assert_eq!(
         carry_over(before.path(), cache.path(), &BTreeSet::new(), BUDGET),
         0
     );
     assert!(
         !before.path().exists(),
-        "once nothing is left, the old cache goes"
+        "once none is in use, the old cache goes whole"
     );
 }
 
@@ -201,9 +194,12 @@ fn a_build_before_s_assets_are_carried_over_mapped_first_then_the_newest_within_
     let into = cache.path().join(SEEN);
     assert!(into.join("ac01.assets").exists() && into.join("ac02.assets").exists());
     assert!(!into.join("ac03.assets").exists() && !into.join("ac04.assets").exists());
-    assert!(mapped.exists(), "still mapped: left in memory for later");
-    for gone in [&newest, &older, &oldest] {
-        assert!(!gone.exists(), "{} is no longer in memory", gone.display());
+    for left in [&mapped, &newest, &older, &oldest] {
+        assert!(
+            left.exists(),
+            "{} stays in memory while one is mapped",
+            left.display()
+        );
     }
 }
 
@@ -408,17 +404,40 @@ async fn an_ask_that_panics_is_unanswered_and_stops_the_pass() {
 }
 
 #[test]
-fn a_build_before_s_file_written_a_moment_ago_is_carried_over_and_left_where_it_is() {
+fn a_build_before_s_old_file_a_vmm_names_after_the_ask_stays_while_another_of_its_files_is_in_use()
+{
     let before = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    let fresh = seen(before.path(), "bb11", MIB, Duration::from_secs(5));
-    carry_over(before.path(), cache.path(), &BTreeSet::new(), BUDGET);
-    assert!(
-        cache.path().join(SEEN).join("bb11.assets").exists(),
-        "carried over"
+    // An old vmm maps its machine's file; another, left by a vmm that ended,
+    // has an old time, and the old vmm names it after the pass asked (it
+    // made the same assets again).
+    let mapped = seen(before.path(), "bc01", MIB, HOUR);
+    let named_later = seen(before.path(), "bc02", MIB, 30 * HOUR);
+    carry_over(
+        before.path(),
+        cache.path(),
+        &BTreeSet::from([mapped.clone()]),
+        0,
     );
     assert!(
-        fresh.exists(),
-        "an older vmm may name it before it maps it: it stays where it is"
+        named_later.exists(),
+        "nothing goes from memory while an old vmm lives"
+    );
+    assert!(mapped.exists());
+}
+
+#[test]
+fn the_files_a_process_here_holds_open_are_found_under_their_directory() {
+    let disk = tempfile::tempdir().unwrap();
+    let real = disk.path().join("moved");
+    std::fs::create_dir_all(&real).unwrap();
+    let linked = disk.path().join("assets");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let path = seen(&linked, "bd01", MIB, HOUR);
+    let _open = File::open(&path).unwrap();
+    let found = open_under(&linked.join(SEEN));
+    assert!(
+        found.contains(&std::fs::canonicalize(&path).unwrap()),
+        "{found:?}"
     );
 }

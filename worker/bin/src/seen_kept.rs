@@ -200,22 +200,61 @@ fn forget_pointers(cache: &Path, removed: &[PathBuf]) {
     }
 }
 
-/// Brings the assets a build before kept in `before` into `cache`: those a
-/// process here maps, as an older vmm that runs on does, and then the most
-/// lately used while they fit in `budget`, each copied whole under its own
-/// name (one there already is left as it is). Every file in `before` that no
-/// process maps and none used lately is removed after; the mapped and the
-/// lately used are left for a later call, and
-/// the directory goes once nothing is left of it. Says how many were copied.
-pub fn carry_over(before: &Path, cache: &Path, mapped: &BTreeSet<PathBuf>, budget: u64) -> usize {
+/// The files under `directory` some process here holds open, as
+/// /proc/*/fd says, resolved as the kernel prints them: a vmm that opened a
+/// file it will map, or names one it has not mapped yet.
+pub fn open_under(directory: &Path) -> BTreeSet<PathBuf> {
+    let directory = resolved(directory);
+    let mut open = BTreeSet::new();
+    let Ok(processes) = std::fs::read_dir("/proc") else {
+        return open;
+    };
+    for process in processes.filter_map(Result::ok) {
+        if !process
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        let Ok(descriptors) = std::fs::read_dir(process.path().join("fd")) else {
+            continue;
+        };
+        for descriptor in descriptors.filter_map(Result::ok) {
+            let Ok(target) = std::fs::read_link(descriptor.path()) else {
+                continue;
+            };
+            let target = PathBuf::from(
+                target
+                    .to_string_lossy()
+                    .trim_end_matches(" (deleted)")
+                    .to_owned(),
+            );
+            if target.starts_with(&directory) {
+                open.insert(target);
+            }
+        }
+    }
+    open
+}
+
+/// Brings the assets a build before kept in `before` into `cache`: those
+/// `in_use` (a process maps or holds open, or a vmm names), and then the
+/// most lately used while they fit in `budget`, each copied whole under its
+/// own name (one there already is left as it is). Nothing is removed from
+/// `before` while any of its files is in use: that is a vmm of a build
+/// before, which may name any file there next, an old one included (a vmm
+/// names the file already there when it makes the same assets again). Once
+/// none is, everything in `before` goes, the directory with it. Says how
+/// many were copied.
+pub fn carry_over(before: &Path, cache: &Path, in_use: &BTreeSet<PathBuf>, budget: u64) -> usize {
     let (before, cache) = (&resolved(before), &resolved(cache));
     if before == cache {
         return 0;
     }
-    let mapped: BTreeSet<PathBuf> = mapped.iter().map(|path| resolved(path)).collect();
-    let mapped = &mapped;
+    let in_use: BTreeSet<PathBuf> = in_use.iter().map(|path| resolved(path)).collect();
     let mut all = seen_in(before);
-    all.sort_by_key(|seen| (!mapped.contains(&seen.path), std::cmp::Reverse(seen.used)));
+    all.sort_by_key(|seen| (!in_use.contains(&seen.path), std::cmp::Reverse(seen.used)));
     let into = cache.join(SEEN);
     let (mut copied, mut taken) = (0, 0u64);
     for seen in all {
@@ -223,7 +262,7 @@ pub fn carry_over(before: &Path, cache: &Path, mapped: &BTreeSet<PathBuf>, budge
             continue;
         };
         let target = into.join(name);
-        let wanted = mapped.contains(&seen.path) || taken.saturating_add(seen.bytes) <= budget;
+        let wanted = in_use.contains(&seen.path) || taken.saturating_add(seen.bytes) <= budget;
         if wanted && !target.exists() {
             let making = into.join(format!(".{}.carried", name.to_string_lossy()));
             let done = std::fs::create_dir_all(&into)
@@ -241,16 +280,8 @@ pub fn carry_over(before: &Path, cache: &Path, mapped: &BTreeSet<PathBuf>, budge
         if wanted {
             taken = taken.saturating_add(seen.bytes);
         }
-        // One used lately stays, as the sweep leaves it: an older vmm may
-        // have written it a moment ago, and name it before it maps it.
-        let lately = SystemTime::now()
-            .checked_sub(LATELY)
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        if !mapped.contains(&seen.path) && seen.used < lately {
-            let _ = std::fs::remove_file(&seen.path);
-        }
     }
-    if seen_in(before).is_empty() {
+    if in_use.is_empty() {
         let _ = std::fs::remove_dir_all(before);
     }
     copied
@@ -395,6 +426,7 @@ pub fn pass(
     let named = &named.files;
     let before = Path::new(BEFORE);
     let mut mapped_before = mapped_under(&before.join(SEEN));
+    mapped_before.extend(open_under(&before.join(SEEN)));
     mapped_before.extend(
         named
             .iter()
