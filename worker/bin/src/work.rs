@@ -2498,7 +2498,7 @@ const RUN_ENDED: &str =
 
 /// Why a capture agreed before this worker had seen a machine's new run is
 /// never taken: it may be of the run that ended.
-const AGREED_BEFORE_SEEN: &str = "not taken: it was agreed before the worker had seen the machine's new run; the point never becomes ready";
+const AGREED_BEFORE_SEEN: &str = "not taken: it was agreed before this worker had seen all the cluster agreed before the machine's new run began; the point never becomes ready";
 
 /// What a machine whose captures are held says while one waits.
 const CAPTURES_HELD: &str = "its captures wait until this worker has seen everything the cluster agreed before the machine's new run began";
@@ -2535,6 +2535,18 @@ struct Markers {
     next: u64,
     on_its_way: Option<u64>,
     seen: Option<u64>,
+    /// The points of each machine a marker covers that were open in this
+    /// worker's view as the marker's return was seen: its cut.
+    at_marker: BTreeMap<MachineId, Vec<PointId>>,
+}
+
+/// Runs what it holds when dropped, however its scope ends.
+struct OnDrop<F: FnMut()>(F);
+
+impl<F: FnMut()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
 }
 
 fn held_captures_path(held: &std::path::Path) -> PathBuf {
@@ -2915,13 +2927,19 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         };
         if !cut.is_empty() {
             let view = self.parts.cluster.state();
+            let mut at_marker: BTreeMap<MachineId, Vec<PointId>> = {
+                let mut markers = lock(&self.markers);
+                cut.iter()
+                    .filter_map(|id| Some((id.clone(), markers.at_marker.remove(id)?)))
+                    .collect()
+            };
             let mut late = BTreeSet::new();
             let mut untaken = Vec::new();
             {
                 let mut held = lock(&self.held_captures);
                 for id in &cut {
                     let at_start = held.held.remove(id).unwrap_or_default();
-                    for point in open_points(&view, id) {
+                    for point in at_marker.remove(id).unwrap_or_default() {
                         if !at_start.contains(&point) {
                             late.insert(point.clone());
                         }
@@ -2970,12 +2988,38 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
         }
         let shared = Arc::clone(self);
         tokio::spawn(async move {
+            // However the wait ends, a panic included, the marker is no
+            // longer on its way: its machines are covered by the next.
+            let _ended = OnDrop(|| {
+                let mut markers = lock(&shared.markers);
+                if markers.on_its_way == Some(marker) {
+                    markers.on_its_way = None;
+                    markers.covers.retain(|_, covered| *covered != marker);
+                }
+                drop(markers);
+                let _ = shared.wake.send(());
+            });
             let seen = shared.parts.cluster.seen_agreed().await;
+            // The cut is the view as the marker's return is seen: a capture
+            // agreed after the marker is of the new run, and is taken.
+            let view = shared.parts.cluster.state();
             {
                 let mut markers = lock(&shared.markers);
                 markers.on_its_way = None;
                 match seen {
-                    true => markers.seen = markers.seen.max(Some(marker)),
+                    true => {
+                        markers.seen = markers.seen.max(Some(marker));
+                        let covered: Vec<MachineId> = markers
+                            .covers
+                            .iter()
+                            .filter(|(_, covered)| **covered == marker)
+                            .map(|(id, _)| id.clone())
+                            .collect();
+                        for id in covered {
+                            let open = open_points(&view, &id);
+                            markers.at_marker.insert(id, open);
+                        }
+                    }
                     false => markers.covers.retain(|_, covered| *covered != marker),
                 }
             }
@@ -13727,7 +13771,7 @@ fn move_waits(to: &NodeName, point: &PointId, never: Option<Never>) -> String {
             "its move to {to} waits for as long as point {point} is open: the point is never taken, as the run it was asked of ended before it; removing the point lets the machine move"
         ),
         Some(Never::AgreedBeforeSeen) => format!(
-            "its move to {to} waits for as long as point {point} is open: the point is never taken, as it was agreed before the worker had seen the machine's new run; removing the point lets the machine move"
+            "its move to {to} waits for as long as point {point} is open: the point is never taken, as it was agreed before this worker had seen all the cluster agreed before the machine's new run began; removing the point lets the machine move"
         ),
     }
 }
@@ -13989,7 +14033,7 @@ fn say_captures(id: &MachineId, failures: &[(PointId, Unthrough)]) {
         .iter()
         .map(|(point, why)| match *why == ended {
             true => format!("its capture as point {point} is never taken: the machine's run ended before it, and the point never becomes ready"),
-            false => format!("its capture as point {point} is never taken: it was agreed before the worker had seen the machine's new run"),
+            false => format!("its capture as point {point} is never taken: it was agreed before this worker had seen all the cluster agreed before the machine's new run began"),
         })
         .collect();
     let failures = failures.as_slice();

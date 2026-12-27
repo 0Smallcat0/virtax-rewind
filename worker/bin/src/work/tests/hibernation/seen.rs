@@ -124,7 +124,7 @@ async fn a_capture_agreed_while_the_worker_was_away_and_seen_only_after_the_star
     drop(held);
     until("the worker says why the point is never taken", || {
         captures_said(machine).is_some_and(|said| {
-            said.contains("it was agreed before the worker had seen the machine's new run")
+            said.contains("it was agreed before this worker had seen all the cluster agreed before the machine's new run began")
         })
     })
     .await;

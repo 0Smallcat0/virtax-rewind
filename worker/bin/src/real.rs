@@ -2140,8 +2140,10 @@ impl Cluster for Real {
             )),
             ..Default::default()
         };
-        let (_, outcome) = self.report_and_wait_answered(nothing).await;
-        outcome.is_some()
+        // Seen only when decided well: one the cluster took while this
+        // worker's view is held up is not in its view.
+        let (decided, outcome) = self.report_and_wait_answered(nothing).await;
+        outcome.is_some() && decided.is_ok()
     }
 
     fn pinned_here(&self) -> std::collections::BTreeSet<AnyLayer> {
