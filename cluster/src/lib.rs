@@ -213,7 +213,7 @@ impl Cluster {
     }
 
     pub fn new(node: Node, common: Common) -> Result<Self, Unstarted> {
-        let proof = NodeProof::new(common.node_key.as_ref())?;
+        let proof = NodeProof::new(Some(&common.node_key))?;
         let heard = Arc::<heard::Heard>::default();
         let proposer = Proposer::new(
             node.name().clone(),
@@ -272,7 +272,7 @@ impl Cluster {
         keep: &Path,
         applies: proto::Applies,
     ) -> Result<Self, Unstarted> {
-        let proof = NodeProof::new(common.node_key.as_ref())?;
+        let proof = NodeProof::new(Some(&common.node_key))?;
         let network = raft::Network::new(proof.clone());
         let (raft, shared) =
             raft::start_applying(node.name(), keep, network.clone(), applies).await?;

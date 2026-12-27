@@ -658,7 +658,7 @@ fn check_config(flags: &CheckConfigFlags) -> ExitCode {
 
 async fn typed(flags: TypeFlags) -> anyhow::Result<()> {
     let key = match &flags.config {
-        Some(config) => Configuration::load_worker(config)?.common.node_key,
+        Some(config) => Some(Configuration::load_worker(config)?.common.node_key),
         None => None,
     };
     let lines = console::typed(
@@ -1042,7 +1042,7 @@ async fn serve<C: cluster::Cluster>(
         Some(Networked { network, said }) => (Some(network), said),
         None => (None, None),
     };
-    let proof = virtax_cluster::proof::NodeProof::new(nodes.common().node_key.as_ref())?;
+    let proof = virtax_cluster::proof::NodeProof::new(Some(&nodes.common().node_key))?;
     let sockets = work::Sockets::default();
     let landing = work::Landing::default();
     let runs = work::runs::Runs::default();
