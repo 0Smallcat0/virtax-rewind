@@ -110,8 +110,31 @@ pub fn spawn_telemetry_pump(
     });
 }
 
+/// The vmms this worker is ending itself, by their sockets: a signal that
+/// ends one of them is the worker's own.
+static ENDED_HERE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// The signals that ended vmms this worker did not end, by their sockets,
+/// until the worker asks.
+static SIGNALLED: Mutex<std::collections::BTreeMap<PathBuf, i32>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+fn held<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub trait Processes: Send + Sync + 'static {
     fn spawn(&self, socket: &Path) -> anyhow::Result<()>;
+
+    /// The signal, if any, that ended the vmm of `socket` without this
+    /// worker sending it, as the host's OOM killer or a person's kill does:
+    /// told once.
+    fn signalled(&self, socket: &Path) -> Option<i32> {
+        let _ = socket;
+        None
+    }
 
     /// Ends the vmm listening on `socket`, which is killed when it has not
     /// exited `within` that time.
@@ -170,21 +193,39 @@ impl Processes for Program {
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
-        // SAFETY: setsid is async-signal-safe and touches nothing of the parent's memory.
+        // SAFETY: setsid and crate::oom::set_own are async-signal-safe and touch nothing of the
+        // parent's memory.
         unsafe {
             command.as_std_mut().pre_exec(|| {
                 nix::unistd::setsid()?;
+                crate::oom::set_own(crate::oom::VMM);
                 Ok(())
             });
         }
         let mut child = command
             .spawn()
             .with_context(|| format!("{} does not start", self.program.display()))?;
+        let socket = socket.to_owned();
         tokio::spawn(async move {
             let ended = child.wait().await;
-            tracing::info!(?ended, "a vmm ended");
+            let ours = held(&ENDED_HERE).remove(&socket);
+            let signal = ended
+                .as_ref()
+                .ok()
+                .and_then(std::os::unix::process::ExitStatusExt::signal);
+            match signal {
+                Some(signal) if !ours => {
+                    tracing::warn!(?ended, socket = %socket.display(), signal, "a vmm was ended by a signal this worker did not send");
+                    held(&SIGNALLED).insert(socket, signal);
+                }
+                _ => tracing::info!(?ended, "a vmm ended"),
+            }
         });
         Ok(())
+    }
+
+    fn signalled(&self, socket: &Path) -> Option<i32> {
+        held(&SIGNALLED).remove(socket)
     }
 
     async fn end(&self, socket: &Path, within: Duration) -> anyhow::Result<()> {
@@ -241,6 +282,7 @@ async fn end(socket: &Path, within: Duration) -> anyhow::Result<()> {
             return Ok(());
         }
     };
+    held(&ENDED_HERE).insert(socket.to_owned());
     nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGTERM)?;
     let started = Instant::now();
     while nix::sys::signal::kill(pid, None).is_ok() && started.elapsed() < within {

@@ -3543,6 +3543,45 @@ async fn below_the_eleventh_rules_a_spare_plugged_and_taken_out_at_once_is_let_g
     the_sdk_stage(Some(cluster::Applies { from: 5, to: 10 }), 8).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_to_a_worker_with_too_little_memory_for_the_machine_is_called_off_saying_so_and_it_runs_on()
+ {
+    let bench = Bench::up(4, None).await;
+    bench.machine("mch-fit-move", "worker-0").await;
+    *bench.sides[1].memories.available.lock().unwrap() = Some(32 << 20);
+    if let Err(why) = bench
+        .move_to("mch-fit-move", "worker-1", Hold::Generous)
+        .await
+    {
+        panic!("the move is refused: {why}");
+    }
+    let off = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(off) = bench
+                .placed("mch-fit-move")
+                .and_then(|placed| placed.called_off)
+            {
+                return off;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the move is called off");
+    assert_eq!(off.doing(), cluster::Doing::Move);
+    assert!(
+        off.why.starts_with(
+            "worker-1 does not expect the machine: the host has too little memory for it: it may take 0.06 GiB, 0.06 GiB of its own and "
+        ) && off.why.ends_with(", and the host has 0.03 GiB available"),
+        "the machine says why, and the figures: {}",
+        off.why
+    );
+    bench
+        .until_on("mch-fit-move", "worker-0", model::Phase::Running)
+        .await;
+    bench.down().await;
+}
+
 /// A move asked of a machine whose process on the worker it moves from is
 /// gone, as after that worker started again: nothing of the run that ended
 /// is there to send, so the move is called off, and the machine runs again
