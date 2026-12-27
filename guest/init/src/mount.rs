@@ -66,6 +66,36 @@ impl Context {
         Ok(self)
     }
 
+    /// The context of the file system that the mount `mounted` is of, to be
+    /// configured again through that very descriptor.
+    pub fn pick(mounted: BorrowedFd<'_>) -> io::Result<Self> {
+        // SAFETY: fspick takes an open descriptor, an empty C string and flags.
+        let context = unsafe {
+            libc::syscall(
+                libc::SYS_fspick,
+                mounted.as_raw_fd(),
+                c"".as_ptr(),
+                libc::FSPICK_EMPTY_PATH | libc::FSPICK_CLOEXEC,
+            )
+        };
+        descriptor(context).map(Self)
+    }
+
+    /// Applies to the file system what was set since [`Self::pick`].
+    pub fn reconfigure(&self) -> io::Result<()> {
+        // SAFETY: FSCONFIG_CMD_RECONFIGURE takes no key or value.
+        done(unsafe {
+            libc::syscall(
+                libc::SYS_fsconfig,
+                self.0.as_raw_fd(),
+                libc::FSCONFIG_CMD_RECONFIGURE,
+                std::ptr::null::<libc::c_char>(),
+                std::ptr::null::<c_void>(),
+                0,
+            )
+        })
+    }
+
     pub fn mount(&self, attributes: u64) -> io::Result<OwnedFd> {
         // SAFETY: FSCONFIG_CMD_CREATE takes no key or value.
         done(unsafe {

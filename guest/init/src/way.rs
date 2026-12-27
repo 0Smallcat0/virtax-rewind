@@ -16,11 +16,31 @@ const MOST_LINKS: usize = 40;
 /// The mode of a directory made on the way.
 const MADE: u32 = 0o755;
 
-/// Whether only root can change what is in the directory: it is root's and
-/// neither its group nor anyone else may write to it.
+/// Whether only root can change what is in the directory: it is root's,
+/// neither its group nor anyone else may write to it, and the kernel itself
+/// says so, not a file system that a user serves (FUSE, fuseblk among it),
+/// whose owner and mode are whatever that user answers.
 fn only_root_changes(directory: &OwnedFd) -> io::Result<bool> {
     let seen = fstat(directory)?;
-    Ok(seen.st_uid == 0 && seen.st_mode & 0o022 == 0)
+    Ok(seen.st_uid == 0 && seen.st_mode & 0o022 == 0 && kept_by_the_kernel(directory)?)
+}
+
+/// Whether the file system `directory` is on is one the kernel keeps, not
+/// one a process serves.
+fn kept_by_the_kernel(directory: &OwnedFd) -> io::Result<bool> {
+    // SAFETY: fstatfs writes into a zeroed statfs that lives across the call.
+    let mut seen: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: fstatfs with an open descriptor and an out struct of the right type.
+    if unsafe { libc::fstatfs(std::os::fd::AsRawFd::as_raw_fd(directory), &raw mut seen) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(of_the_kernel(seen.f_type))
+}
+
+/// Whether a file system of the type `kind` (statfs's f_type) is kept by the
+/// kernel: every type but FUSE's, which a process serves.
+pub(crate) fn of_the_kernel(kind: i64) -> bool {
+    kind != libc::FUSE_SUPER_MAGIC
 }
 
 fn parts(path: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {

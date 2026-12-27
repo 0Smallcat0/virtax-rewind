@@ -202,6 +202,7 @@ fn changed() -> Changed {
         mounted: Vec::new(),
         marked: Vec::new(),
         unmounted: Vec::new(),
+        held: BTreeMap::new(),
     }
 }
 
