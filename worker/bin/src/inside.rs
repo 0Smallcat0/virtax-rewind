@@ -294,7 +294,13 @@ pub async fn stop(socket: &std::path::Path, grace: Duration) -> anyhow::Result<(
 /// `begun`, a change of it (a disk or net that comes or goes).
 pub async fn tell(machine: String, socket: PathBuf, told: init::BeginRequest, begun: bool) {
     let begin = told.encode_to_vec();
-    keep_asking(machine, begun, || once(&socket, &begin)).await;
+    keep_asking(
+        machine,
+        begun,
+        || once(&socket, &begin),
+        || until_resumed(&socket),
+    )
+    .await;
 }
 
 /// Whether init answered, refusing the change for now (FailedPrecondition:
@@ -326,9 +332,33 @@ pub(crate) fn paused(error: &anyhow::Error) -> bool {
         .is_some_and(|wrong| wrong.phase() == virtax_machine::proto::Phase::Paused)
 }
 
-/// How soon a call refused while the machine is paused is made again: soon
-/// after the resume, whatever the pause.
+/// How long a loop waits for a resume when the vmm's changes cannot be
+/// followed (it does not answer them, or they end while it still holds the
+/// machine paused): the only time a paused machine is asked again unbidden.
 pub(crate) const PAUSED_AGAIN: Duration = Duration::from_secs(1);
+
+/// Waits until the vmm at `socket` holds its machine paused no more, asking
+/// nothing meanwhile: the vmm's changes say each phase as it comes, the one
+/// it is in first, so the wait ends at the resume (or the stop, or the
+/// vmm's end), whoever paused it. A vmm that cannot be followed is waited a
+/// [`PAUSED_AGAIN`] for.
+pub(crate) async fn until_resumed(socket: &std::path::Path) {
+    let mut orders = crate::vmm::orders(socket);
+    if let Ok(changes) = orders.changes(vmm::proto::ChangesRequest {}).await {
+        let mut changes = changes.into_inner();
+        while let Some(Ok(answer)) = changes.next().await {
+            let paused = matches!(
+                answer.holding,
+                Some(vmm::proto::changes_answer::Holding::Busy(busy))
+                    if busy.phase() == model::Phase::Paused
+            );
+            if !paused {
+                return;
+            }
+        }
+    }
+    tokio::time::sleep(PAUSED_AGAIN).await;
+}
 
 /// Whether init refused the change for a disk still in use inside the
 /// machine (its DiskBusy).
@@ -344,10 +374,12 @@ fn disk_busy(error: &anyhow::Error) -> bool {
 
 /// Asks init to begin until it has, each try bounded by [`TRY`], whether the
 /// machine has just booted or was carried on from a point.
-async fn keep_asking<F, Asked>(machine: String, begun: bool, ask: F)
+async fn keep_asking<F, Asked, R, Resumed>(machine: String, begun: bool, ask: F, resumed: R)
 where
     F: Fn() -> Asked,
     Asked: std::future::Future<Output = anyhow::Result<init::BeginAnswer>>,
+    R: Fn() -> Resumed,
+    Resumed: std::future::Future<Output = ()>,
 {
     let started = tokio::time::Instant::now();
     // How long init has been asked while its machine ran: what PATIENCE and
@@ -366,13 +398,13 @@ where
         };
         let now = tokio::time::Instant::now();
         if matches!(&tried, Err(error) if paused(error)) {
-            since = now;
             if !said_paused {
                 said_paused = true;
-                tracing::debug!(%machine, "the machine is paused: init is asked again soon after it is resumed");
+                tracing::debug!(%machine, "the machine is paused: init is asked again at its resume");
             }
             pause = FIRST_PAUSE;
-            tokio::time::sleep(PAUSED_AGAIN).await;
+            resumed().await;
+            since = tokio::time::Instant::now();
             continue;
         }
         ran += now.saturating_duration_since(since);
@@ -655,7 +687,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         tokio::time::timeout(
             Duration::from_secs(3600),
-            keep_asking("mch_carried".into(), false, ask),
+            keep_asking("mch_carried".into(), false, ask, never_paused),
         )
         .await
         .expect("init is asked again after a try that hangs, and begins");
@@ -684,7 +716,7 @@ mod tests {
                 }
             }
         };
-        let asking = tokio::spawn(keep_asking("mch_silent".into(), false, ask));
+        let asking = tokio::spawn(keep_asking("mch_silent".into(), false, ask, never_paused));
         tokio::time::sleep(PATIENCE + TRY * 2).await;
         let said =
             waiting::reason(&id, waiting::Source::Begin).expect("the machine says why it waits");
@@ -734,7 +766,7 @@ mod tests {
                 }
             }
         };
-        let asking = tokio::spawn(keep_asking("mch_refused".into(), true, ask));
+        let asking = tokio::spawn(keep_asking("mch_refused".into(), true, ask, never_paused));
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(
             waiting::reason(&id, waiting::Source::Begin).as_deref(),
@@ -755,11 +787,123 @@ mod tests {
         assert_eq!(waiting::reason(&id, waiting::Source::Begin), None);
     }
 
+    /// A vmm that serves its changes alone: the phase `phases` says, the one
+    /// it is in first, then each as it comes.
+    #[derive(Clone)]
+    struct Changes(tokio::sync::watch::Receiver<model::Phase>);
+
+    impl tonic::server::NamedService for Changes {
+        const NAME: &'static str = "virtax.vmm.Vmm";
+    }
+
+    struct Follow(tokio::sync::watch::Receiver<model::Phase>);
+
+    type Followed = std::pin::Pin<
+        Box<
+            dyn tokio_stream::Stream<Item = Result<vmm::proto::ChangesAnswer, tonic::Status>>
+                + Send,
+        >,
+    >;
+
+    impl tonic::server::ServerStreamingService<vmm::proto::ChangesRequest> for Follow {
+        type Response = vmm::proto::ChangesAnswer;
+        type ResponseStream = Followed;
+        type Future = std::future::Ready<Result<tonic::Response<Followed>, tonic::Status>>;
+
+        fn call(&mut self, _: tonic::Request<vmm::proto::ChangesRequest>) -> Self::Future {
+            let stream = tokio_stream::wrappers::WatchStream::new(self.0.clone()).map(|phase| {
+                Ok(vmm::proto::ChangesAnswer {
+                    holding: Some(vmm::proto::changes_answer::Holding::Busy(Box::new(
+                        vmm::proto::Busy {
+                            phase: phase.into(),
+                            ..Default::default()
+                        },
+                    ))),
+                })
+            });
+            std::future::ready(Ok(tonic::Response::new(Box::pin(stream) as Followed)))
+        }
+    }
+
+    impl tower::Service<tonic::codegen::http::Request<tonic::body::Body>> for Changes {
+        type Response = tonic::codegen::http::Response<tonic::body::Body>;
+        type Error = std::convert::Infallible;
+        type Future = std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Self::Response, Self::Error>> + Send>,
+        >;
+
+        fn poll_ready(
+            &mut self,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(
+            &mut self,
+            request: tonic::codegen::http::Request<tonic::body::Body>,
+        ) -> Self::Future {
+            let phases = self.0.clone();
+            Box::pin(async move {
+                let mut grpc = tonic::server::Grpc::new(tonic_prost::ProstCodec::<
+                    vmm::proto::ChangesAnswer,
+                    vmm::proto::ChangesRequest,
+                >::default());
+                Ok(grpc.server_streaming(Follow(phases), request).await)
+            })
+        }
+    }
+
+    /// Issue 2446: a loop waiting out a pause asks the vmm nothing: it follows
+    /// the vmm's changes, and its wait ends at the resume, sooner than the
+    /// second a vmm that cannot be followed is waited.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wait_for_the_resume_follows_the_vmm_and_ends_at_it() {
+        let place = tempfile::tempdir().expect("a directory");
+        let socket = place.path().join("vmm.sock");
+        let phases = tokio::sync::watch::Sender::new(model::Phase::Paused);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let router = tonic::transport::Server::builder().add_service(Changes(phases.subscribe()));
+        let serving = socket.clone();
+        let served = stop.clone();
+        tokio::spawn(async move { virtax_program::serve_unix(router, &serving, served).await });
+        while !socket.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waiting = tokio::spawn({
+            let socket = socket.clone();
+            async move { until_resumed(&socket).await }
+        });
+        tokio::time::sleep(PAUSED_AGAIN * 2).await;
+        assert!(
+            !waiting.is_finished(),
+            "nothing ends the wait while the vmm holds it paused"
+        );
+        phases.send_replace(model::Phase::Running);
+        tokio::time::timeout(Duration::from_millis(200), waiting)
+            .await
+            .expect("the wait ends at the resume, not a second after")
+            .unwrap();
+        stop.cancel();
+        let gone = std::time::Instant::now();
+        until_resumed(&place.path().join("none.sock")).await;
+        assert!(
+            gone.elapsed() >= PAUSED_AGAIN,
+            "a vmm that cannot be followed is waited a second for"
+        );
+    }
+
+    /// A begin of a machine the vmm never holds paused: its wait for a resume
+    /// is never asked for.
+    async fn never_paused() {
+        std::future::pending::<()>().await;
+    }
+
     /// Issue 2446: a machine paused while init is asked to begin is not said
-    /// to wait on init for the pause, its time is not counted, and init is
-    /// asked again within a second of the resume however long the pause.
+    /// to wait on init for the pause, its time is not counted, it is asked
+    /// nothing while paused, and init is asked at the resume.
     #[tokio::test(start_paused = true)]
-    async fn a_begin_waits_out_a_pause_and_is_asked_again_soon_after_the_resume() {
+    async fn a_begin_waits_out_a_pause_asking_nothing_and_is_asked_at_the_resume() {
         for begun in [false, true] {
             let machine = format!("mch_paused_{begun}");
             let id = MachineId::from(machine.as_str());
@@ -789,19 +933,38 @@ mod tests {
                     }
                 }
             };
-            let asking = tokio::spawn(keep_asking(machine.clone(), begun, ask));
+            let resume = Arc::new(tokio::sync::Notify::new());
+            let waits = Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let (resuming, waited) = (Arc::clone(&resume), Arc::clone(&waits));
+            let until = move || {
+                let (resuming, waited) = (Arc::clone(&resuming), Arc::clone(&waited));
+                async move {
+                    waited.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    resuming.notified().await;
+                }
+            };
+            let asking = tokio::spawn(keep_asking(machine.clone(), begun, ask, until));
             tokio::time::sleep(PATIENCE * 2 + LONGEST * 2).await;
             assert_eq!(
                 waiting::reason(&id, waiting::Source::Begin),
                 None,
                 "a paused machine is not said to wait on init (begun {begun})"
             );
+            assert_eq!(
+                (
+                    asked.load(std::sync::atomic::Ordering::SeqCst),
+                    waits.load(std::sync::atomic::Ordering::SeqCst)
+                ),
+                (1, 1),
+                "asked once, refused as paused, then nothing asked for the whole pause"
+            );
             resumed.store(true, std::sync::atomic::Ordering::SeqCst);
-            tokio::time::timeout(PAUSED_AGAIN + Duration::from_millis(100), asking)
+            resume.notify_one();
+            tokio::time::timeout(Duration::from_millis(1), asking)
                 .await
-                .expect("asked again within a second of the resume")
+                .expect("asked at the resume, not a second after it")
                 .unwrap();
-            assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 1);
+            assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
         }
     }
 
@@ -922,7 +1085,7 @@ mod tests {
             }
         };
         let started = tokio::time::Instant::now();
-        keep_asking("mch_changed".into(), true, ask).await;
+        keep_asking("mch_changed".into(), true, ask, never_paused).await;
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 13);
         assert!(
             started.elapsed() < Duration::from_secs(12),
@@ -944,7 +1107,7 @@ mod tests {
                 .push(tokio::time::Instant::now());
             async { Err(anyhow!("the connection to init is broken")) }
         };
-        let asking = tokio::spawn(keep_asking("mch_dead".into(), true, ask));
+        let asking = tokio::spawn(keep_asking("mch_dead".into(), true, ask, never_paused));
         tokio::time::sleep(Duration::from_secs(600)).await;
         asking.abort();
         let asks = asks.lock().expect("the asks");
