@@ -188,6 +188,10 @@ pub struct Engine {
     pub(super) keeping: Mutex<BTreeSet<PointId>>,
     /// What the seen files were packed as lately, for the next keep on them.
     pub(super) seen_packed: super::state::SeenPacked,
+    /// The assets seen here, by name, found to hold what their names say
+    /// (or made here from the pool) in this engine's life; and one door a
+    /// name, so that one assets file is made from the pool at a time.
+    pub(super) seen_here: super::state::SeenHere,
     /// The keeps of points' states ordered and not ended yet, each counted:
     /// told kept with those under way, as a keep waiting its turn may still
     /// write the state.
@@ -281,6 +285,7 @@ impl Engine {
             memory_work: Mutex::new(HashMap::new()),
             keeping: Mutex::new(BTreeSet::new()),
             seen_packed: super::state::SeenPacked::default(),
+            seen_here: super::state::SeenHere::default(),
             keeps_ordered: Mutex::default(),
             importing: Mutex::new(BTreeSet::new()),
             saves: Mutex::new(HashMap::new()),
@@ -2375,14 +2380,15 @@ impl Engine {
                 body: None,
             };
         }
+        let held = layout.held(&found.map);
         let body = match MapHeader::decode(&head) {
-            Ok(header)
-                if header.tag == tag(name.as_str())
-                    && header.stream_bytes() - BLOCK_U64 <= body_at_most =>
-            {
-                let mut body = vec![0; (header.stream_bytes() - BLOCK_U64) as usize];
-                Some(layout.read(&found.map, BLOCK_U64, &mut body).map(|()| body))
-            }
+            Ok(header) if header.tag == tag(name.as_str()) => header
+                .body_within(held)
+                .filter(|len| u64::try_from(*len).is_ok_and(|len| len <= body_at_most))
+                .map(|len| {
+                    let mut body = vec![0; len];
+                    layout.read(&found.map, BLOCK_U64, &mut body).map(|()| body)
+                }),
             Ok(_) | Err(_) => None,
         };
         MapRead {
@@ -2406,13 +2412,26 @@ impl Engine {
                 return Ok(None);
             }
         };
+        if header.body_bytes().is_none() {
+            return Err(EngineError::Corrupt(
+                AnyLayer::Disk(name.clone()),
+                format!(
+                    "its map claims {} extents, more than any map holds",
+                    header.extents
+                ),
+            ));
+        }
         let readable = match map.body {
             Some(read) => read,
             None => {
                 let layout = Stream {
                     segment: self.shared.segment,
                 };
-                let mut body = vec![0; (header.stream_bytes() - BLOCK_U64) as usize];
+                let Some(len) = header.body_within(layout.held(&found.map)) else {
+                    tracing::info!(layer = %name, extents = header.extents, "a frozen layer's map claims more than its places in the pool hold: it is not whole there");
+                    return Ok(None);
+                };
+                let mut body = vec![0; len];
                 layout.read(&found.map, BLOCK_U64, &mut body).map(|()| body)
             }
         };
@@ -4008,6 +4027,13 @@ impl Engine {
     /// taken on them, and the most it keeps on this host.
     pub fn packed_assets(&self) -> (u64, u64) {
         (self.seen_packed.held(), self.seen_packed.most())
+    }
+
+    /// How many times a copy of assets seen here was read whole for its
+    /// hash: for a test.
+    #[cfg(feature = "testing")]
+    pub fn assets_hashed(&self) -> u64 {
+        self.seen_here.hashed()
     }
 
     pub fn left_to_push(&self) -> Vec<LayerName> {

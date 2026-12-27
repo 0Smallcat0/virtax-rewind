@@ -218,6 +218,18 @@ static struct page *virtax_store_get_held(struct xarray *store, u64 index, u64 *
 	return page;
 }
 
+/*
+ * The page at `index` with a reference of the caller's, or NULL: for a reader
+ * that holds no lock a writer of the store takes, whose page may be replaced
+ * and freed meanwhile (the away thread on a layer being handed in).
+ */
+struct page *virtax_store_get_ref(struct xarray *store, u64 index)
+{
+	u64 put_away;
+
+	return virtax_store_get_held(store, index, &put_away);
+}
+
 u64 virtax_store_slot(struct xarray *store, u64 index)
 {
 	return virtax_slot_of(xa_load(store, index));
@@ -268,16 +280,17 @@ struct page *virtax_store_offer(struct xarray *store, u64 index, struct page *pa
  * Lays the fresh pages of a write into the store in one pass under its
  * lock: `pages[i]` at `first + i` where `fresh[i]`, each already holding the
  * write's bytes. A page laid is the store's, and its `fresh` is cleared;
- * where another write laid a page meanwhile, this write's bytes, `bytes`
- * from `offset` into the first page, are copied into that page and this
- * one stays the caller's, as does every page past a failure. A page put
- * away by an earlier hand-in that was cut off holds bytes no one may read
- * (the layer is not whole): where this write covers it whole, this write's
- * page takes its place, and the slot is given back by this write, as by
- * every changer of an entry. A put-away page this write covers only in
- * part (its other bytes are in the slot), a mark or the zero page (which
- * no layer being handed in holds) fails the write there. `*laid` says how
- * many of the pages were dealt with.
+ * every page past a failure stays the caller's. A page the store holds at
+ * that place is replaced, never written in place: the away thread may be
+ * writing it to the put-away file meanwhile, and its put-away then finds the
+ * entry changed and gives the slot up. Where this write covers that page in
+ * part, its other bytes are first copied into this write's page. A page put
+ * away (by the away thread, or by an earlier hand-in that was cut off)
+ * that this write covers whole is replaced too, and the slot is given back
+ * by this write, as by every changer of an entry. A put-away page this
+ * write covers only in part (its other bytes are in the slot), a mark or the
+ * zero page (which no layer being handed in holds) fails the write there.
+ * `*laid` says how many of the pages were dealt with.
  */
 int virtax_store_lay(struct xarray *store, u64 first, u64 count, struct page **pages, bool *fresh,
 		     u64 offset, u64 bytes, u64 *laid)
@@ -285,6 +298,7 @@ int virtax_store_lay(struct xarray *store, u64 first, u64 count, struct page **p
 	XA_STATE(xas, store, first);
 	u64 at = 0;
 	u64 counted = 0;
+	u64 replaced = 0;
 	int failed = 0;
 
 	do {
@@ -300,7 +314,6 @@ int virtax_store_lay(struct xarray *store, u64 first, u64 count, struct page **p
 				u64 from = at ? 0 : offset;
 				u64 to = min_t(u64, PAGE_SIZE, offset + bytes - at * PAGE_SIZE);
 				u64 slot = virtax_slot_of(entry);
-				void *into;
 				void *own;
 
 				if (slot && from == 0 && to == PAGE_SIZE) {
@@ -318,11 +331,23 @@ int virtax_store_lay(struct xarray *store, u64 first, u64 count, struct page **p
 					failed = -ENOMEM;
 					break;
 				}
-				into = kmap_local_page(entry);
-				own = kmap_local_page(pages[at]);
-				memcpy(into + from, own + from, to - from);
-				kunmap_local(own);
-				kunmap_local(into);
+				if (from != 0 || to != PAGE_SIZE) {
+					void *was = kmap_local_page(entry);
+
+					own = kmap_local_page(pages[at]);
+					memcpy(own, was, from);
+					memcpy(own + to, was + to, PAGE_SIZE - to);
+					kunmap_local(own);
+					kunmap_local(was);
+				}
+				/* Replacing an entry that is there needs no node. */
+				xas_store(&xas, pages[at]);
+				if (xas_error(&xas))
+					break;
+				fresh[at] = false;
+				counted++;
+				replaced++;
+				put_page(entry);
 				continue;
 			}
 			xas_store(&xas, pages[at]);
@@ -341,6 +366,7 @@ int virtax_store_lay(struct xarray *store, u64 first, u64 count, struct page **p
 	if (!failed && at < count)
 		failed = xas_error(&xas) ?: -ENOMEM;
 	virtax_holds(store, counted);
+	virtax_gone(store, replaced);
 	*laid = at;
 	return failed;
 }

@@ -23,6 +23,9 @@ struct SignedIn {
 }
 
 pub async fn sign_in(State(console): State<Console>, headers: HeaderMap) -> Response {
+    if let Err(failure) = console.sessions.room() {
+        return failure.into_response();
+    }
     let begun = match console
         .api
         .call(Asked::own(Own::Begin, json!({})), None)
@@ -54,7 +57,7 @@ pub async fn signed_in(
         Ok(request) => request,
         Err(failure) => return failure.into_response(),
     };
-    let Some((browser, attempt)) = console.sessions.attempt(&headers) else {
+    let Some((browser, attempt)) = console.sessions.take(&headers) else {
         return Failure::no_such_attempt().into_response();
     };
     let finishing = Asked::own(

@@ -37,6 +37,9 @@ pub struct Started {
 
 pub struct Joined {
     pub pid: i32,
+    /// The process between init and the command, which waits for it and
+    /// writes how it ended to `report`: init's own child.
+    pub reporter: i32,
     pub report: OwnedFd,
 }
 
@@ -366,6 +369,7 @@ unsafe fn mounts_of_its_own() {
 pub struct Starting {
     pub pid: i32,
     pub pidfd: Option<OwnedFd>,
+    reporter: i32,
     report: OwnedFd,
     failures: OwnedFd,
 }
@@ -387,6 +391,7 @@ impl Starting {
         match got {
             0 => Ok(Joined {
                 pid: self.pid,
+                reporter: self.reporter,
                 report: self.report,
             }),
             4 => Err(io::Error::from_raw_os_error(i32::from_le_bytes(bytes))),
@@ -451,7 +456,7 @@ pub fn join(plan: &Plan, world: Option<BorrowedFd<'_>>) -> io::Result<Starting> 
                 libc::_exit(0)
             }
         }
-        1.. => {
+        reporter @ 1.. => {
             drop((failing, reporting));
             let pid = read_number(&report)?
                 .filter(|pid| *pid > 0)
@@ -466,6 +471,7 @@ pub fn join(plan: &Plan, world: Option<BorrowedFd<'_>>) -> io::Result<Starting> 
             Ok(Starting {
                 pid,
                 pidfd,
+                reporter,
                 report,
                 failures,
             })
