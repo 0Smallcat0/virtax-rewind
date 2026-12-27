@@ -687,7 +687,8 @@ impl Side {
         // The program's own stop: its peers are served until it ends.
         let stop = bench_stop.child_token();
         let (peers, asked) = crate::peers::peers();
-        let proof = virtax_cluster::proof::NodeProof::new(common.node_key.as_ref());
+        let proof = virtax_cluster::proof::NodeProof::new(Some(&common.node_key))
+            .expect("a key a call can carry");
         // Its peers and its reach, as its program serves them: the worker a
         // machine moved from asks this one whether it runs it.
         let (sockets, landing, runs) = (

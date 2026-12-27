@@ -495,7 +495,7 @@ impl Real {
         fitted: Fitted,
     ) -> anyhow::Result<Arc<Self>> {
         let name = NodeName::from(node.name().as_str());
-        let proof = virtax_cluster::proof::NodeProof::new(common.node_key.as_ref());
+        let proof = virtax_cluster::proof::NodeProof::new(Some(&common.node_key))?;
         if common.controls.is_empty() {
             anyhow::bail!("the configuration names no control node");
         }
