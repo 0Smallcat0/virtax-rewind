@@ -15,6 +15,10 @@ on:
       rounds:
         type: string
         default: "1"
+      cpus:
+        type: string
+        description: Processors of the Linux guest
+        default: "1"
       host:
         type: choice
         required: true
@@ -32,6 +36,7 @@ jobs:
       MUTANT: ${{ inputs.mutant }}
       FILTER: ${{ inputs.filter }}
       ROUNDS: ${{ inputs.rounds }}
+      CPUS: ${{ inputs.cpus }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

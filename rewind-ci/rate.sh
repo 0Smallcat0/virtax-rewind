@@ -10,7 +10,7 @@ since=$(date '+%Y-%m-%d %H:%M:%S')
 source rewind-ci/guest.sh
 ours
 rig=$(vmm_tests)
-sudo env VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_TRY_ROOT="$guest/root.ext4" \
+sudo env VIRTAX_TRY_CPUS="${CPUS:-1}" VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_TRY_ROOT="$guest/root.ext4" \
     VIRTAX_TRY_WORK="$guest/work.ext4" VIRTAX_TRY_ROUNDS=300 \
     timeout 900 "$rig" --ignored --nocapture --exact vm::rewind::linux_tests::rewinds_against_starts >"$out/rate.log" 2>&1 ||
     { grep -v '^rate_ns ' "$out/rate.log" | tail -40 | cut -c1-600; exit 1; }

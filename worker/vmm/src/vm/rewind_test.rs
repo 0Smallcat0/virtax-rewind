@@ -120,40 +120,49 @@ pub(super) fn compare(expected: &saved::State, mut actual: saved::State, round: 
             && reference_lag(expected).is_some_and(|lag| lag < 100_000_000),
         "reference counter apart from the clock",
     );
-    let first = &expected.processors[0];
-    let cpu = &mut actual.processors[0];
-    check(first.msrs.len() == cpu.msrs.len(), "MSR count");
-    for (old, new) in first.msrs.iter().zip(&mut cpu.msrs) {
-        check(old.index == new.index, "MSR order");
-        if old.index == 0x10 {
-            let ticks = u64::from(first.tsc_khz) * 100;
-            check(old.data.abs_diff(new.data) < ticks, "TSC drift");
-            new.data = old.data;
+    check(
+        actual.processors.len() == expected.processors.len(),
+        "processor count",
+    );
+    let processors = expected.processors.iter().zip(&mut actual.processors);
+    for (id, (first, cpu)) in processors.enumerate() {
+        let mut check = |right: bool, what: &str| match id {
+            0 => check(right, what),
+            _ => check(right, &format!("processor {id}: {what}")),
+        };
+        check(first.msrs.len() == cpu.msrs.len(), "MSR count");
+        for (old, new) in first.msrs.iter().zip(&mut cpu.msrs) {
+            check(old.index == new.index, "MSR order");
+            if old.index == 0x10 {
+                let ticks = u64::from(first.tsc_khz) * 100;
+                check(old.data.abs_diff(new.data) < ticks, "TSC drift");
+                new.data = old.data;
+            }
+            if old.index == REFERENCE_TIME {
+                new.data = old.data;
+            }
+            if old.index == RUN_TIME {
+                // In units of 100 ns. Less than was put back wraps, and fails.
+                check(new.data.wrapping_sub(old.data) < 1_000_000, "run time");
+                new.data = old.data;
+            }
+            let (index, old, new) = (old.index, old.data, new.data);
+            check(old == new, &format!("MSR {index:#x} {old:#x} -> {new:#x}"));
         }
-        if old.index == REFERENCE_TIME {
-            new.data = old.data;
-        }
-        if old.index == RUN_TIME {
-            // In units of 100 ns. Less than was put back wraps, and fails.
-            check(new.data.wrapping_sub(old.data) < 1_000_000, "run time");
-            new.data = old.data;
-        }
-        let (index, old, new) = (old.index, old.data, new.data);
-        check(old == new, &format!("MSR {index:#x} {old:#x} -> {new:#x}"));
-    }
-    check(cpu.regs == first.regs, "registers");
-    check(cpu.events == first.events, "events");
-    for (field, a, b) in [
-        ("sregs", &first.sregs, &cpu.sregs),
-        ("xsave", &first.xsave, &cpu.xsave),
-        ("xcrs", &first.xcrs, &cpu.xcrs),
-        ("debug", &first.debug_regs, &cpu.debug_regs),
-        ("lapic", &first.lapic, &cpu.lapic),
-        ("mp_state", &first.mp_state, &cpu.mp_state),
-    ] {
-        check(a.len() == b.len(), &format!("{field} length"));
-        for (i, (x, y)) in a.iter().zip(b).enumerate().filter(|(_, (x, y))| x != y) {
-            check(false, &format!("{field}[{i:#x}] {x:#x} -> {y:#x}"));
+        check(cpu.regs == first.regs, "registers");
+        check(cpu.events == first.events, "events");
+        for (field, a, b) in [
+            ("sregs", &first.sregs, &cpu.sregs),
+            ("xsave", &first.xsave, &cpu.xsave),
+            ("xcrs", &first.xcrs, &cpu.xcrs),
+            ("debug", &first.debug_regs, &cpu.debug_regs),
+            ("lapic", &first.lapic, &cpu.lapic),
+            ("mp_state", &first.mp_state, &cpu.mp_state),
+        ] {
+            check(a.len() == b.len(), &format!("{field} length"));
+            for (i, (x, y)) in a.iter().zip(b).enumerate().filter(|(_, (x, y))| x != y) {
+                check(false, &format!("{field}[{i:#x}] {x:#x} -> {y:#x}"));
+            }
         }
     }
     check(

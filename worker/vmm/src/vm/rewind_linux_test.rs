@@ -37,6 +37,7 @@ struct Mail {
     readers: [u64; 2],
     writer: u64,
     wiped: u64,
+    pairs: u64,
 }
 
 impl Mail {
@@ -55,6 +56,7 @@ impl Mail {
             readers: [word(10), word(11)],
             writer: word(12),
             wiped: word(14),
+            pairs: word(18),
         }
     }
 
@@ -65,8 +67,13 @@ impl Mail {
             && self.wakes >= then.wakes + 2
             && self.reads >= then.reads + 2
             && self.writer > then.writer
+            && (self.pairs > then.pairs || processors() == 1)
             && self.readers.iter().zip(then.readers).all(|(a, b)| *a > b)
     }
+}
+
+fn processors() -> u8 {
+    u8::try_from(rounds("VIRTAX_TRY_CPUS", 1)).unwrap()
 }
 
 fn sealed(name: &std::ffi::CStr, fill: impl FnOnce(&std::fs::File)) -> std::fs::File {
@@ -119,9 +126,9 @@ impl Host {
         };
         let machine = Machine {
             id: MachineId::from("linux"),
-            cpus: 1,
+            cpus: processors().into(),
             most: Most {
-                cpus: 1,
+                cpus: processors().into(),
                 memory: Bytes(SIZE),
             },
             memory: Bytes(SIZE),
@@ -339,31 +346,32 @@ impl Linux {
                 return;
             }
         };
-        let cpu = &state.processors[0];
-        println!(
-            "autopsy: {:x?}",
-            kvm_bindings::kvm_regs::read_from_bytes(&cpu.regs)
-        );
-        println!(
-            "autopsy: mp_state {:?} events {:x?}",
-            cpu.mp_state, cpu.events
-        );
-        for (at, name) in [(0x100, "ISR"), (0x200, "IRR")] {
-            for word in 0..8 {
-                let at = at + word * 0x10;
-                let bits = u32::from_le_bytes(cpu.lapic[at..at + 4].try_into().unwrap());
-                if bits != 0 {
-                    println!("autopsy: {name} word {word} {bits:#x}");
+        for (id, cpu) in state.processors.iter().enumerate() {
+            println!(
+                "autopsy: processor {id} {:x?}",
+                kvm_bindings::kvm_regs::read_from_bytes(&cpu.regs)
+            );
+            println!(
+                "autopsy: mp_state {:?} events {:x?}",
+                cpu.mp_state, cpu.events
+            );
+            for (at, name) in [(0x100, "ISR"), (0x200, "IRR")] {
+                for word in 0..8 {
+                    let at = at + word * 0x10;
+                    let bits = u32::from_le_bytes(cpu.lapic[at..at + 4].try_into().unwrap());
+                    if bits != 0 {
+                        println!("autopsy: {name} word {word} {bits:#x}");
+                    }
                 }
             }
-        }
-        println!("autopsy: LVTT {:x?}", &cpu.lapic[0x320..0x324]);
-        for msr in cpu
-            .msrs
-            .iter()
-            .filter(|msr| [0x10, 0x6e0].contains(&msr.index) || msr.index >> 8 == 0x4b_564d)
-        {
-            println!("autopsy: MSR {:#x} {:#x}", msr.index, msr.data);
+            println!("autopsy: LVTT {:x?}", &cpu.lapic[0x320..0x324]);
+            for msr in cpu
+                .msrs
+                .iter()
+                .filter(|msr| [0x10, 0x6e0].contains(&msr.index) || msr.index >> 8 == 0x4b_564d)
+            {
+                println!("autopsy: MSR {:#x} {:#x}", msr.index, msr.data);
+            }
         }
         for device in &state.devices {
             println!(
@@ -464,7 +472,10 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let mut linux = Linux::boot("")?;
     let at = linux.up();
     let start = Instant::now();
-    while linux.mail(at).count < 50 || linux.mail(at).writer < 3 {
+    let begun = |mail: Mail| {
+        mail.count >= 50 && mail.writer >= 3 && (mail.pairs >= 3 || processors() == 1)
+    };
+    while !begun(linux.mail(at)) {
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "the guest is slow"

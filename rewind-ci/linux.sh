@@ -1,7 +1,8 @@
 #!/bin/bash
 # A Linux guest that keeps its timer, disk and console busy goes back to one
 # point again and again (guest.c, rewind_linux_test.rs). ROUNDS is how often
-# with every page and field compared; a full proof is 2000.
+# with every page and field compared; a full proof is 2000. CPUS is how many
+# processors the guest has.
 set -euo pipefail
 out="$RUNNER_TEMP/results"
 source rewind-ci/module.sh
@@ -14,7 +15,7 @@ ours
 
 # linux SECONDS WHOLE SLOW PLAIN WIPED
 linux() {
-    sudo env VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_TRY_ROOT="$guest/root.ext4" \
+    sudo env VIRTAX_TRY_CPUS="${CPUS:-1}" VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_TRY_ROOT="$guest/root.ext4" \
         VIRTAX_TRY_WORK="$guest/work.ext4" VIRTAX_TRY_OUT="$guest" VIRTAX_TRY_WIPED="$5" \
         VIRTAX_TRY_ROUNDS="$2" VIRTAX_TRY_SLOW="$3" VIRTAX_TRY_PLAIN="$4" \
         timeout "$1" "$rig" --ignored --nocapture --exact vm::rewind::linux_tests::rewind_linux
@@ -66,6 +67,10 @@ mutate() {
     if [[ "$rc" -eq 101 ]]; then echo "KILLED $name"; else echo "SURVIVED $name"; survived=1; fi
 }
 survived=0
+if [[ "${CPUS:-1}" -gt 1 ]]; then
+    mutate first-only "$dir/rewind.rs" 's/cpus.iter().zip(&state.processors) {/cpus.iter().zip(\&state.processors).take(1) {/' 20 0 'processor 1: '
+    exit "$survived"
+fi
 mutate no-release "$dir/rewind.rs" 's/times.pages = source.memory.release(0, self.size \/ PAGE)?;/times.pages = 0;/' 20 0 'pages differ in round 1:'
 mutate no-devices "$dir/rewind.rs" '/root.rewind(&state.devices)?;/d' 20 0 'transport of .* in round'
 # The disk's threads are joined only after the memory went back.

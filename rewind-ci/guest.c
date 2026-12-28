@@ -5,12 +5,17 @@
  * flight at nearly every moment the machine may be held at; one writes files
  * on the third disk's ext4, syncs them, has them read back from the disk, and
  * wipes that whole disk under the mounted file system when the host orders
- * it. What they saw is on one page of memory, whose address is printed.
+ * it. With more than one processor two threads, each on its own, hand a page
+ * to each other that one of them maps anew every time, which asks the other
+ * processor to forget where it was. What they saw is on one page of memory, whose address is printed.
  * With "bench" on the kernel's command line it is still but for its timer,
  * waits for a number of pages to write, and then reads its disk once. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,9 +24,11 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/fs.h>
+#include <linux/futex.h>
 #include <x86intrin.h>
 
 #define PAGE 4096
@@ -30,7 +37,7 @@
 
 /* What the host reads; rewind_linux_test.rs has the same places. */
 enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER,
-       WRITER = READER + READERS, ORDER, WIPED, WORK, WROTE, DONE };
+       WRITER = READER + READERS, ORDER, WIPED, WORK, WROTE, DONE, PAIRS };
 #define MOST 8192
 
 static volatile uint64_t *mail;
@@ -137,6 +144,71 @@ static void writer(void)
 	}
 }
 
+/* Whose turn it is with the page: odd, the reader's. */
+static uint32_t turn;
+static volatile uint64_t *handed;
+
+static void on_processor(int which)
+{
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(which, &set);
+	if (sched_setaffinity(0, sizeof set, &set))
+		wrong(50, which);
+}
+
+static void next_turn(void)
+{
+	__atomic_add_fetch(&turn, 1, __ATOMIC_SEQ_CST);
+	syscall(SYS_futex, &turn, FUTEX_WAKE_PRIVATE, INT_MAX, 0, 0, 0);
+}
+
+/* Looks for a while before it sleeps, so that the other thread finds this
+ * processor at work in one round and idle in another. */
+static void await_turn(uint32_t mine, uint64_t round)
+{
+	uint32_t seen;
+
+	for (uint64_t i = 0; i < round % 4 * 2000; i++)
+		if (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) % 2 == mine)
+			return;
+	while ((seen = __atomic_load_n(&turn, __ATOMIC_SEQ_CST)) % 2 != mine)
+		syscall(SYS_futex, &turn, FUTEX_WAIT_PRIVATE, seen, 0, 0, 0);
+}
+
+static void *pair_reader(void *last)
+{
+	on_processor((int)(intptr_t)last);
+	for (uint64_t round = 1;; round++) {
+		await_turn(1, round);
+		if (*handed != round)
+			wrong(51, *handed);
+		next_turn();
+	}
+}
+
+static void pair(int processors)
+{
+	struct timespec tick = { 0, 200000 };
+	pthread_t thread;
+
+	on_processor(0);
+	handed = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (handed == MAP_FAILED ||
+	    pthread_create(&thread, 0, pair_reader, (void *)(intptr_t)(processors - 1)))
+		wrong(52, processors);
+	for (uint64_t round = 1;; round++) {
+		if (madvise((void *)handed, PAGE, MADV_DONTNEED) || *handed)
+			wrong(53, round);
+		*handed = round;
+		next_turn();
+		await_turn(0, round);
+		mail[PAIRS]++;
+		nanosleep(&tick, 0);
+	}
+}
+
 static void bench(int disk)
 {
 	char *into = pages(MOST * (size_t)PAGE);
@@ -206,9 +278,13 @@ int main(void)
 			reader(i, disk, size);
 	if (!still && !fork())
 		writer();
+	int processors = sysconf(_SC_NPROCESSORS_ONLN);
+	if (!still && processors > 1 && !fork())
+		pair(processors);
 	uint64_t *into = pages(16384);
 	mail[MAGIC] = KEY;
 	printf("guest: up, its page is at %#llx\n", (unsigned long long)mail[SELF]);
+	printf("guest: %d processors\n", processors);
 	if (still)
 		bench(disk);
 	for (uint64_t round = 1;; round++) {
