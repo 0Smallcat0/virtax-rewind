@@ -44,9 +44,9 @@ prepare
 
 # The page at 2 MiB is where fuzz.c leaves its mail for the host.
 machine=(--memory 128 --linux "memmap=4K\$0x200000 loglevel=4 kasan.fault=panic rcupdate.rcu_cpu_stall_suppress=1")
-linux=(--guest "${guests[$at]}" "${machine[@]}")
-samples "$build/samples" "${linux[@]}"
-inputs=("${linux[@]}" --seeds "$build/samples" --same-length --seed "$seed")
+booted=(--guest "${guests[$at]}" "${machine[@]}")
+samples "$build/samples" "${booted[@]}"
+inputs=("${booted[@]}" --seeds "$build/samples" --same-length --seed "$seed")
 if [[ -n "$check" ]]; then
     compared "${inputs[@]}"
     seconds=60
