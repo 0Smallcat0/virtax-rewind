@@ -1,3 +1,98 @@
+# Rewind in place for Virtax
+
+This experiment adds a local [VMM session](worker/vmm/src/vm/rewind.rs) to
+[Virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25).
+It aims to return a running guest to one point while keeping the same VMM,
+KVM VM, vCPU thread and PCI functions. The host module is unchanged.
+The scope of the contribution is Virtax. Nyx, snapchange, DeltaBox and
+AgentFS have explored related reset mechanisms in other systems.
+
+## Evidence
+
+**The full-VM proof stopped on the first comparison.** The patched VMM
+booted the guest and both memory views matched the point. No full rewind
+completed. Disk rollback, a fuzzer and multi-CPU operation remain untested.
+
+| Proof | Measurement | What it covers |
+| --- | --- | --- |
+| [a · source build](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52260129598) | [4.215970 ms](results/a-52260129598/times.txt), one Start RPC | A second VMM already had the configuration and saved state. Its guest continued from 3.26 to 3.33 s uptime and matched the original file digest. |
+| [b · RAM](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52261687384) | [1,000 release calls](results/b-52261687384/b.csv), median 1.329500 ms, nearest-rank p95 2.044975 ms | 512 scattered pages written per iteration in 8 MiB. The independent control read and VMM mapping both matched all 2,048 pages each time. |
+| [c · VM](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52264232647) | [0 of 10,000 complete](results/c-52264232647/c.log) | MSR 0x40000020 read 72,611 at capture and 71,300 at the first parked comparison. The guest had yet to resume. |
+
+MSR 0x40000020 is the [partition reference counter](https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/tlfs/timers).
+Upstream Linux 7.0 KVM [ignores host writes](https://github.com/torvalds/linux/blob/v7.0/arch/x86/kvm/hyperv.c#L1396-L1400)
+and [samples the clock](https://github.com/torvalds/linux/blob/v7.0/arch/x86/kvm/hyperv.c#L540-L560)
+in 100 ns units. The two values differ by 131.1 microseconds. The test
+compared them exactly. This identifies the failed assertion. It does
+not establish whether time ran backwards for the guest. The remaining
+field checks, leak checks, fresh mode and mutation runs did not complete.
+Investigate the sampling instants against KVM clock and guest TSC before
+deciding which differences are valid.
+
+Runs a and b used separate Ubuntu 26.04 runners and the Cargo test profile.
+Their timings cover different operations. A speedup needs paired full-VM
+measurements at 16, 512 and 8,192 dirty pages on the same runner.
+The [RAM test](worker/vmm/tests/frozen.rs) checks SHA-256 and byte equality,
+including holes. Verification took a median 6.384264 ms, outside release.
+[Skipping release](results/b-52261687384/no-release.log) failed on the first hash.
+The module still walks the entire region. These data establish no bound
+proportional to the number of modified pages.
+
+## Reproduce on a disposable GitHub runner
+
+Under **Actions → Rewind → Run workflow**, select one proof and a host.
+Leave the optional mutation checksum empty. Read its log and download the
+`proof-<letter>` artifact before starting the next. The workflow installs
+the pinned cluster release over SSH to the runner, builds the source with
+the locked dependencies and runs only the selected test as root.
+The disk cleanup and network setup assume an expendable hosted runner.
+
+The [counter guest](rewind-ci/counter.S) runs in long mode. At capture it
+waits with a pending NMI. The handler counts deliveries and the guest
+records the counter it first sees, changes the UART scratch register, PCI
+address and CMOS index, writes sixteen data pages and loops. The
+[test](worker/vmm/src/vm/rewind_test.rs) checks restored state while
+parked, then expects exactly one interrupt and forward progress. It has a
+two-second watchdog and compares descriptor and thread counts at the ends.
+
+## Session contract
+
+`Session::boot` takes a fixed one-vCPU x86-64 kernel guest. The session
+owns the VM and accepts one `capture`. `rewind()` defaults to fresh
+entropy and generation. `rewind_as(Mode::Exact)` repeats randomness and
+is intended only for isolated experiments. The caller must serialize
+external module operations for the lifetime of the session.
+
+| State | Handling |
+| --- | --- |
+| RAM | Require one mapped ABI 2 region. Check owner layer before and after release. A second freeze invalidates the point. The two checks do not provide an atomic kernel transaction. |
+| Put-away and merge | Put-away changes residency. Release handles stored slots. Merge operates below the own layer. Neither is exercised under concurrent load here. |
+| Disk and storage write-back | Require a file with write, grow and shrink seals. Refuse writable disks and storage-server backends, even before the first write. |
+| Virtio, MSI-X, irqfd and ioeventfd | Refuse a transport once its config or BAR was written, even after reset. Restore idle PCI functions. Active queues and backend workers are outside this proof. |
+| Vsock, tap, balloon and hotplug | No exposed connector, network, changes to RAM or CPUs, or active balloon. Reject held and owed PCI slots. |
+| Console | No input API. Reject output since capture. Restore UART state on the same interrupt route. |
+| vCPU and time | Require a complete park and settled KVM exits. Restore pending events and registers on the existing vCPU. Use its current TSC offset to rebase the held clock. An error disables further session operations. |
+
+The equality check permits a bounded sampling difference (100 ms) in
+MSR 0x10, the KVM clock and the 24-bit ACPI timer. KVM's realtime and
+host TSC samples belong to the host and are excluded. Clock flags,
+deadline, pending events, interrupt chips and other saved fields must
+match. The guest checks for a decreasing TSC within each execution.
+The save used for comparison itself rebases the held clocks. A direct
+resume without that save needs its own clock test. CMOS reads still
+use host UTC, and one-shot and periodic LAPIC timers can progress during
+a pause. Exact mode does not guarantee deterministic external time.
+The guest reads its prior counter before overwriting it. Only the host
+checks the previous contents of all sixteen data pages. The NMI is queued
+while parked, with maskable interrupts disabled in the guest.
+
+The original [license terms](LICENSE) apply, including GPL-2.0-only for
+the module and PolyForm Noncommercial with the Virtax exception for the VMM.
+
+Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
+
+## Upstream Virtax README
+
 ![Virtax](.github/assets/virtax-logo-light.png#gh-light-mode-only)
 ![Virtax](.github/assets/virtax-logo-dark.png#gh-dark-mode-only)
 
