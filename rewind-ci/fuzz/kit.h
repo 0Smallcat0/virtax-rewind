@@ -11,6 +11,11 @@ void target_input(const uint8_t *input, size_t length);
 /* Ends the run as a crash, with words for the host. */
 __attribute__((noreturn)) void kit_fail(const char *words);
 
+/* Takes a page of the target's data away, so that an access to it faults, and
+ * gives it back. */
+void kit_hide(void *page);
+void kit_show(void *page);
+
 void *memcpy(void *to, const void *from, size_t length);
 void *memmove(void *to, const void *from, size_t length);
 void *memset(void *to, int byte, size_t length);

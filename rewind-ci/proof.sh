@@ -87,7 +87,11 @@ suite)
     bash rewind-ci/suite.sh
     ;;
 fuzz)
-    bash rewind-ci/fuzz.sh
+    if [[ "${FILTER:-}" == lwip* ]]; then
+        bash rewind-ci/fuzz-lwip.sh
+    else
+        bash rewind-ci/fuzz.sh
+    fi
     ;;
 *) exit 2 ;;
 esac

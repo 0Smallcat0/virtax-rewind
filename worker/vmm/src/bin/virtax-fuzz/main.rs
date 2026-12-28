@@ -5,6 +5,8 @@
 mod campaign;
 #[cfg(target_arch = "x86_64")]
 mod engine;
+#[cfg(target_arch = "x86_64")]
+mod frames;
 
 #[cfg(target_arch = "x86_64")]
 fn main() -> anyhow::Result<()> {

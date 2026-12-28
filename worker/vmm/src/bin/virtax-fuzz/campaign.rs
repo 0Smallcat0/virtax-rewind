@@ -24,6 +24,8 @@ enum Reset {
     Compare,
     /// The same with the rewinds of `lazy`.
     CompareLazy,
+    /// Run each file of `--seeds` once, from the point, and say how it ended.
+    Replay,
 }
 
 #[derive(Parser)]
@@ -57,6 +59,9 @@ struct Flags {
     /// A file with one word on each line, in hexadecimal.
     #[arg(long)]
     words: Option<PathBuf>,
+    /// The inputs are frames of a network, each after a head of two bytes.
+    #[arg(long)]
+    frames: bool,
     /// How long an input may run.
     #[arg(long, default_value_t = 500)]
     patience_ms: u64,
@@ -68,13 +73,17 @@ struct Flags {
     rows: u64,
 }
 
-fn files(directory: &Path) -> anyhow::Result<Vec<Vec<u8>>> {
+fn paths(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let mut paths = std::fs::read_dir(directory)
         .with_context(|| format!("cannot read {}", directory.display()))?
         .map(|entry| Ok(entry?.path()))
         .collect::<anyhow::Result<Vec<_>>>()?;
     paths.sort();
-    paths
+    Ok(paths)
+}
+
+fn files(directory: &Path) -> anyhow::Result<Vec<Vec<u8>>> {
+    paths(directory)?
         .iter()
         .map(|path| std::fs::read(path).with_context(|| format!("cannot read {}", path.display())))
         .collect()
@@ -92,8 +101,12 @@ fn words(file: &Path) -> anyhow::Result<Vec<Vec<u8>>> {
 }
 
 /// Where a crash happened: two inputs that crash the target at one place
-/// count as one crash.
-type Place = (u64, u64);
+/// count as one crash. The caller counts too: a copy is often made for it.
+type Place = (u64, u64, Option<u64>);
+
+fn place(crash: &Crash) -> Place {
+    (crash.vector, crash.rip, crash.trace.first().copied())
+}
 
 struct Found {
     execution: u64,
@@ -156,11 +169,12 @@ pub fn main() -> anyhow::Result<()> {
         "execution,back_ns,run_ns,clear_ns,pause_ns,memory_ns,devices_ns,processors_ns,resume_ns,pages"
     )?;
     let most = rig.most();
+    let frames = flags.frames;
     let mut campaign = Campaign {
         flags,
         rig,
         seen: Seen::default(),
-        corpus: Corpus::new(seeds, words, most),
+        corpus: Corpus::new(seeds, words, most, frames),
         crashes: BTreeMap::new(),
         hangs: 0,
         executions: 0,
@@ -171,6 +185,7 @@ pub fn main() -> anyhow::Result<()> {
         rewinds: 0,
     };
     match campaign.flags.reset {
+        Reset::Replay => campaign.replay()?,
         Reset::Compare => campaign.compare(Way::Rewind)?,
         Reset::CompareLazy => campaign.compare(Way::Lazy)?,
         Reset::Lazy => campaign.run(Way::Lazy)?,
@@ -232,7 +247,7 @@ impl Campaign {
     }
 
     fn crashed(&mut self, way: Way, crash: Crash, input: &[u8]) -> anyhow::Result<()> {
-        let place = (crash.vector, crash.rip);
+        let place = place(&crash);
         if let Some(found) = self.crashes.get_mut(&place) {
             found.times += 1;
             return Ok(());
@@ -242,7 +257,7 @@ impl Campaign {
             Way::Rewind | Way::Lazy | Way::Start => true,
             Way::Keep => {
                 let (ended, _) = self.rig.run(Way::Rewind, input)?;
-                matches!(ended, Ended::Crash(again) if (again.vector, again.rip) == place)
+                matches!(ended, Ended::Crash(again) if self::place(&again) == place)
             }
         };
         let found = Found {
@@ -359,6 +374,23 @@ impl Campaign {
         let mut places = std::fs::File::create(self.flags.out.join("edges.txt"))?;
         for (place, taken) in self.rig.places()?.iter().zip(self.seen.taken()) {
             writeln!(places, "{} {place:#x}", u8::from(taken))?;
+        }
+        Ok(())
+    }
+
+    fn replay(&mut self) -> anyhow::Result<()> {
+        let directory = self.flags.seeds.as_deref();
+        for path in paths(directory.context("--reset replay needs --seeds")?)? {
+            let (ended, _) = self.rig.run(Way::Rewind, &std::fs::read(&path)?)?;
+            let name = path.file_name().unwrap_or_default().display();
+            match ended {
+                Ended::Done => println!("replay file={name} ended=done"),
+                Ended::Hang => println!("replay file={name} ended=hang"),
+                Ended::Crash(crash) => println!(
+                    "replay file={name} ended=crash vector={} rip={:#x} address={:#x} trace={:x?} words={:?}",
+                    crash.vector, crash.rip, crash.address, crash.trace, crash.words
+                ),
+            }
         }
         Ok(())
     }

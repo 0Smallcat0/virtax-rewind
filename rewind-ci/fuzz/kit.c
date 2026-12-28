@@ -140,6 +140,18 @@ static uint64_t written(void)
     return count;
 }
 
+/* The dirty bit stays with a page that is taken away: written() counts it. */
+void kit_hide(void *page)
+{
+    pages[(uint64_t)page / PAGE] &= ~1ul;
+    __asm__ volatile("invlpg (%0)" : : "r"(page) : "memory");
+}
+
+void kit_show(void *page)
+{
+    pages[(uint64_t)page / PAGE] |= 1ul;
+}
+
 static void ring(void)
 {
     __asm__ volatile("outb %b0, %w1" : : "a"(1), "d"(DOORBELL) : "memory");

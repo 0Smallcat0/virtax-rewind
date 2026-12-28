@@ -3,6 +3,8 @@
 //! answered, so two campaigns with the same seed over guests that answer the
 //! same run the same inputs in the same order.
 
+use crate::frames;
+
 /// SplitMix64.
 pub struct Rng(u64);
 
@@ -94,6 +96,8 @@ pub struct Corpus {
     pub inputs: Vec<Vec<u8>>,
     words: Vec<Vec<u8>>,
     most: usize,
+    /// Whether the inputs are frames of a network.
+    frames: bool,
 }
 
 const INTERESTING: [u32; 12] = [
@@ -112,11 +116,12 @@ const INTERESTING: [u32; 12] = [
 ];
 
 impl Corpus {
-    pub fn new(seeds: Vec<Vec<u8>>, words: Vec<Vec<u8>>, most: usize) -> Self {
+    pub fn new(seeds: Vec<Vec<u8>>, words: Vec<Vec<u8>>, most: usize, frames: bool) -> Self {
         Self {
             inputs: seeds,
             words,
             most,
+            frames,
         }
     }
 
@@ -130,8 +135,18 @@ impl Corpus {
             _ => rng.below(count),
         };
         let mut input = self.inputs.get(at).cloned().unwrap_or_default();
-        for _ in 0..1usize << rng.below(4) {
-            self.change(&mut input, rng);
+        let times = 1usize << rng.below(4);
+        if self.frames && rng.below(8) != 0 {
+            let mut parts = frames::split(&input);
+            for _ in 0..times {
+                let other = &self.inputs[rng.below(count)];
+                frames::change(&mut parts, other, rng, |data, rng| self.change(data, rng));
+            }
+            input = frames::join(&parts);
+        } else {
+            for _ in 0..times {
+                self.change(&mut input, rng);
+            }
         }
         input.truncate(self.most);
         input
@@ -230,21 +245,24 @@ mod tests {
 
     #[test]
     fn the_same_seed_makes_the_same_inputs_and_none_is_too_long() {
-        let corpus = || {
+        let corpus = |frames| {
             Corpus::new(
                 vec![vec![0; 8], b"longer than the first".to_vec()],
                 vec![b"word".to_vec()],
                 24,
+                frames,
             )
         };
-        let make = |seed| -> Vec<Vec<u8>> {
-            let (corpus, mut rng) = (corpus(), Rng::new(seed));
+        let make = |seed, frames| -> Vec<Vec<u8>> {
+            let (corpus, mut rng) = (corpus(frames), Rng::new(seed));
             (0..5_000).map(|_| corpus.next(&mut rng)).collect()
         };
-        let made = make(1);
-        assert_eq!(made, make(1));
-        assert_ne!(made, make(2));
-        assert!(made.iter().all(|input| input.len() <= 24));
+        for frames in [false, true] {
+            let made = make(1, frames);
+            assert_eq!(made, make(1, frames));
+            assert_ne!(made, make(2, frames));
+            assert!(made.iter().all(|input| input.len() <= 24));
+        }
     }
 
     #[test]
