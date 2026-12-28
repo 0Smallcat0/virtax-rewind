@@ -142,7 +142,7 @@ datagrams = {
 
 
 def fragments(protocol, data, **where):
-    half = len(data) // 16 * 8
+    half = max(len(data) // 16 * 8, 16)
     first = frame(ipv4(protocol, data[:half], part=0x2000, **where))
     return first + frame(ipv4(protocol, data[half:], part=half // 8, **where), 4)
 
