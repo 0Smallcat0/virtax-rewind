@@ -7,10 +7,11 @@ samples=$1
 work=$(mktemp -d)
 mkdir -p "$samples" "$work/tree/directory/deeper"
 cd "$work"
+# image NAME SOURCE OPTIONS
 image() {
-    local name=$1
-    shift
-    mksquashfs "$@" "$samples/$name" -quiet -no-progress -nopad -all-root -all-time 0 -mkfs-time 0 >/dev/null
+    local name=$1 source=$2
+    shift 2
+    mksquashfs "$source" "$samples/$name" -quiet -no-progress -nopad -all-root -all-time 0 -mkfs-time 0 "$@"
 }
 plain=(-noI -noF -noX)
 echo "a small file" >tree/small
