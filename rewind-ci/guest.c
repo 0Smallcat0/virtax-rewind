@@ -10,7 +10,7 @@
  * processor to forget where it was. One answers whoever connects over vsock,
  * a process for each connection: with a chain that every word it is sent
  * changes, or with numbers without end. One more, ahead of all others, looks every
- * 10 ms whether each of them got on, and says of one that has not for 60 ms
+ * 10 ms whether each of them got on, and says of one that has not for LATE
  * where it sleeps and how long it waited for a processor. What they saw is on
  * one page of memory, whose address is printed.
  * With "bench" on the kernel's command line it is still but for its timer,
@@ -48,6 +48,10 @@ enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS,
        WRITER = READER + READERS, ORDER, WIPED, WORK, WROTE, DONE, PAIRS, HUNG };
 #define MOST 8192
 #define PORT 5000
+/* In ns, twice what the host allows. To say it takes the only processor of a
+ * guest some 50 ms, so it is not said of one the host still waits for; and the
+ * time counts from before the point the guest went back to. */
+#define LATE 200000000ull
 enum { ANSWERS = 1, NUMBERS };
 
 static volatile uint64_t *mail;
@@ -284,7 +288,7 @@ static void watch(struct watched *all, int count)
 				one->since = at;
 				one->said = 0;
 			}
-			if (one->said || at - one->since < 60000000 || mail[ORDER])
+			if (one->said || at - one->since < LATE || mail[ORDER])
 				continue;
 			one->said = 1;
 			printf("guest: %s is late, at %llu\n", one->name, (unsigned long long)seen);
