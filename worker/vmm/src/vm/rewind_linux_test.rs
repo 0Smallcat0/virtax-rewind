@@ -1,0 +1,517 @@
+//! A Linux guest whose devices are in use goes back to its point.
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use virtax_machine::{Block, BlockName, Blocks, By, Bytes, Machine, MachineId, Most, VolumeName};
+use vm_memory::{Bytes as _, GuestAddress, GuestMemoryMmap};
+use zerocopy::FromBytes;
+
+use super::tests::{compare, no_trend, read, resources, shows_hyper_v, word};
+use super::*;
+use crate::fitting::{Fittings, InterruptController};
+use crate::storage::Storage;
+
+const SIZE: u64 = 512 << 20;
+const DISK: u64 = 64 << 20;
+const KEY: u64 = 0x9e37_79b9_7f4a_7c15;
+/// How much memory is compared at once.
+const PIECE: usize = 1 << 20;
+/// How long after it is let go the guest may take to be seen at work.
+const PATIENCE: Duration = Duration::from_millis(100);
+/// The longest a single look at the guest counts for: a longer one is this
+/// thread not running, which says nothing of the guest.
+const LOOK: Duration = Duration::from_millis(2);
+
+/// The words of the guest's page (rewind-ci/guest.c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Mail {
+    count: u64,
+    errors: u64,
+    code: u64,
+    monotonic: u64,
+    boottime: u64,
+    tsc: u64,
+    wakes: u64,
+    reads: u64,
+    readers: [u64; 2],
+}
+
+impl Mail {
+    fn of(page: &[u8]) -> Self {
+        assert_eq!(word(page, 0), KEY, "the guest's page is not there");
+        let word = |at: usize| word(page, at * 8);
+        Self {
+            count: word(2),
+            errors: word(3),
+            code: word(4),
+            monotonic: word(5),
+            boottime: word(6),
+            tsc: word(7),
+            wakes: word(8),
+            reads: word(9),
+            readers: [word(10), word(11)],
+        }
+    }
+
+    /// Whether every process of the guest got on since `then`: the timer's
+    /// and the disk's interrupts both came.
+    fn past(&self, then: &Self) -> bool {
+        self.count >= then.count + 2
+            && self.wakes >= then.wakes + 2
+            && self.reads >= then.reads + 2
+            && self.readers.iter().zip(then.readers).all(|(a, b)| *a > b)
+    }
+}
+
+fn sealed(name: &std::ffi::CStr, fill: impl FnOnce(&std::fs::File)) -> std::fs::File {
+    // SAFETY: the kernel borrows a static C string and returns a new fd.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_ALLOW_SEALING) };
+    assert!(fd >= 0, "cannot make a disk");
+    // SAFETY: fd is fresh and has exactly one owner.
+    let disk = unsafe { std::fs::File::from_raw_fd(fd) };
+    fill(&disk);
+    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK;
+    // SAFETY: the descriptor belongs to disk and F_ADD_SEALS takes an int mask.
+    assert_eq!(
+        unsafe { libc::fcntl(disk.as_raw_fd(), libc::F_ADD_SEALS, seals) },
+        0,
+        "cannot seal a disk"
+    );
+    disk
+}
+
+struct Linux {
+    control: Control,
+    prefix: String,
+    region: RegionName,
+    session: Session,
+    console: Arc<Mutex<Vec<u8>>>,
+    _disks: [std::fs::File; 2],
+}
+
+impl Linux {
+    fn layer(&self, n: u32) -> MemoryLayerName {
+        MemoryLayerName::try_from(format!("{}-{n}", self.prefix)).unwrap()
+    }
+
+    fn boot() -> anyhow::Result<Self> {
+        let control = Control::open()?;
+        let prefix = format!("linux-{}", std::process::id());
+        let first = MemoryLayerName::try_from(format!("{prefix}-0"))?;
+        let region = control.create(Bytes(SIZE), &[], &first)??.name;
+        let name = MemoryName::try_from(prefix.as_str())?;
+        control.map(&region, &name, Bytes(0))??;
+        let root = sealed(c"root", |disk| {
+            let mut from = std::fs::File::open(std::env::var("VIRTAX_TRY_ROOT").unwrap()).unwrap();
+            std::io::copy(&mut from, &mut &*disk).unwrap();
+        });
+        let data = sealed(c"data", |disk| {
+            use std::os::unix::fs::FileExt;
+            let words: Vec<u8> = (0..DISK / 8)
+                .flat_map(|at| ((at * 8) ^ KEY).to_le_bytes())
+                .collect();
+            disk.write_all_at(&words, 0).unwrap();
+        });
+        let block = |name: &str| Block {
+            name: BlockName::from(name),
+            volume: VolumeName::from(name),
+        };
+        let machine = Machine {
+            id: MachineId::from("linux"),
+            cpus: 1,
+            most: Most {
+                cpus: 1,
+                memory: Bytes(SIZE),
+            },
+            memory: Bytes(SIZE),
+            blocks: Blocks {
+                first: block("root"),
+                rest: vec![block("data")],
+            },
+            boot: virtax_machine::Boot {
+                by: By::Kernel,
+                block: BlockName::from("root"),
+            },
+            nets: Vec::new(),
+        };
+        let path = |disk: &std::fs::File| format!("/proc/self/fd/{}", disk.as_raw_fd()).into();
+        let fittings = Fittings {
+            interrupt_controller: InterruptController::GicV3,
+            boot: Boot::Kernel {
+                kernel: std::env::var("VIRTAX_TRY_KERNEL")?.into(),
+                command_line: "console=ttyS0 root=/dev/vda ro init=/init panic=-1".into(),
+                initramfs: None,
+            },
+            taps: Default::default(),
+            memory: None,
+            files: [
+                (BlockName::from("root"), path(&root)),
+                (BlockName::from("data"), path(&data)),
+            ]
+            .into(),
+            state: None,
+            seen: None,
+            assets: None,
+        };
+        let storage = Storage::new(
+            std::path::Path::new("/no-storage.sock"),
+            tokio::runtime::Handle::current(),
+        );
+        let (out, mut reader) = serial::output();
+        let console = Arc::new(Mutex::new(Vec::new()));
+        let heard = console.clone();
+        std::thread::spawn(move || {
+            while let Some(bytes) = reader.blocking_recv() {
+                heard.lock().unwrap().extend(bytes);
+            }
+        });
+        let (endings, _ended) = tokio::sync::mpsc::unbounded_channel();
+        let session = Session::boot(Setup {
+            machine: &machine,
+            fittings: &fittings,
+            memory: &Backing::Module(name),
+            storage: &storage,
+            assets: None,
+            out,
+            endings,
+        })?;
+        Ok(Self {
+            control,
+            prefix,
+            region,
+            session,
+            console,
+            _disks: [root, data],
+        })
+    }
+
+    /// Where the guest says its page is, once it is up.
+    fn up(&self) -> u64 {
+        let start = Instant::now();
+        loop {
+            let said = String::from_utf8_lossy(&self.console.lock().unwrap()).into_owned();
+            let line = said
+                .split_once("its page is at 0x")
+                .and_then(|(_, rest)| rest.split_once(['\r', '\n']));
+            if let Some((address, _)) = line {
+                return u64::from_str_radix(address, 16).unwrap();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the guest is not up:\n{said}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn mail(&self, at: u64) -> Mail {
+        let mut page = [0u8; PAGE as usize];
+        self.session
+            .vm
+            .maker
+            .guest
+            .read_slice(&mut page, GuestAddress(at))
+            .unwrap();
+        Mail::of(&page)
+    }
+
+    /// Watches the guest until all of it got on from `then`: how long that
+    /// took, and what its page then had. A guest that does not is held as it
+    /// is, and everything known of it is said.
+    fn gets_on(&self, at: u64, then: &Mail, round: usize) -> (Duration, Mail) {
+        let start = Instant::now();
+        let mut last = start;
+        let mut watched = Duration::ZERO;
+        loop {
+            let mail = self.mail(at);
+            if mail.errors != 0 {
+                self.autopsy(at);
+                panic!("the guest's check {} failed in round {round}", mail.code);
+            }
+            if mail.past(then) {
+                return (start.elapsed(), mail);
+            }
+            let now = Instant::now();
+            watched += (now - last).min(LOOK);
+            last = now;
+            if watched > PATIENCE {
+                self.autopsy(at);
+                panic!("the guest stalled in round {round}: {then:?} -> {mail:?}");
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// The guest's clocks run on from the point's: never behind it, and no
+    /// further ahead than the guest ran.
+    fn clocks(&self, then: &Mail, now: &Mail, ran: Duration, round: usize) {
+        let khz = self.session.point.as_ref().unwrap().state.processors[0].tsc_khz;
+        let most = ran + PATIENCE;
+        for (clock, then, now) in [
+            ("CLOCK_MONOTONIC", then.monotonic, now.monotonic),
+            ("CLOCK_BOOTTIME", then.boottime, now.boottime),
+            (
+                "TSC",
+                0,
+                now.tsc.wrapping_sub(then.tsc) / u64::from(khz) * 1_000_000,
+            ),
+        ] {
+            assert!(
+                now >= then && u128::from(now - then) < most.as_nanos(),
+                "{clock} went from {then} to {now} in {ran:?} of round {round}"
+            );
+        }
+    }
+
+    fn autopsy(&self, at: u64) {
+        let vm = &self.session.vm;
+        println!("autopsy: mail {:?}", self.mail(at));
+        println!("autopsy: whole {}", vm.pause() == vcpu::Paused::Whole);
+        let state = match vm.save() {
+            Ok(state) => state,
+            Err(error) => {
+                println!("autopsy: no state: {error:#}");
+                return;
+            }
+        };
+        let cpu = &state.processors[0];
+        println!(
+            "autopsy: {:x?}",
+            kvm_bindings::kvm_regs::read_from_bytes(&cpu.regs)
+        );
+        println!(
+            "autopsy: mp_state {:?} events {:x?}",
+            cpu.mp_state, cpu.events
+        );
+        for (at, name) in [(0x100, "ISR"), (0x200, "IRR")] {
+            for word in 0..8 {
+                let at = at + word * 0x10;
+                let bits = u32::from_le_bytes(cpu.lapic[at..at + 4].try_into().unwrap());
+                if bits != 0 {
+                    println!("autopsy: {name} word {word} {bits:#x}");
+                }
+            }
+        }
+        println!("autopsy: LVTT {:x?}", &cpu.lapic[0x320..0x324]);
+        for msr in cpu
+            .msrs
+            .iter()
+            .filter(|msr| [0x10, 0x6e0].contains(&msr.index) || msr.index >> 8 == 0x4b_564d)
+        {
+            println!("autopsy: MSR {:#x} {:#x}", msr.index, msr.data);
+        }
+        for device in &state.devices {
+            println!(
+                "autopsy: {} {:?} {:?}",
+                device.name, device.transport, device.msix
+            );
+            for queue in device.transport.iter().flat_map(|had| &had.queues) {
+                let index = |at: u64| {
+                    vm.maker
+                        .guest
+                        .read_obj::<u16>(GuestAddress(at + 2))
+                        .unwrap_or(0)
+                };
+                if queue.enabled {
+                    println!(
+                        "autopsy: ring avail {} used {}",
+                        index(queue.avail),
+                        index(queue.used)
+                    );
+                }
+            }
+        }
+        println!("autopsy: chips {:x?}", state.chips);
+        let console = self.console.lock().unwrap();
+        let tail = &console[console.len().saturating_sub(4096)..];
+        println!("autopsy: console\n{}", String::from_utf8_lossy(tail));
+    }
+}
+
+/// Every page of the machine's memory that is not the point's, in the
+/// module's view of it and in the vmm's.
+fn differing(
+    control: &Control,
+    region: &RegionName,
+    guest: &GuestMemoryMmap,
+    point: &[u8],
+) -> Vec<String> {
+    let part = point
+        .len()
+        .div_ceil(std::thread::available_parallelism().map_or(1, usize::from))
+        .next_multiple_of(PIECE);
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = point
+            .chunks(part)
+            .enumerate()
+            .map(|(index, right)| {
+                scope.spawn(move || {
+                    let mut wrong = Vec::new();
+                    let mut seen = vec![0u8; PIECE];
+                    for (piece, right) in right.chunks(PIECE).enumerate() {
+                        let at = index * part + piece * PIECE;
+                        read(control, region, at as u64, &mut seen);
+                        tell(&mut wrong, "module", at, right, &seen);
+                        guest
+                            .read_slice(&mut seen, GuestAddress(at as u64))
+                            .unwrap();
+                        tell(&mut wrong, "vmm", at, right, &seen);
+                    }
+                    wrong
+                })
+            })
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().unwrap())
+            .collect()
+    })
+}
+
+fn tell(wrong: &mut Vec<String>, view: &str, at: usize, right: &[u8], seen: &[u8]) {
+    if right == seen {
+        return;
+    }
+    let page = PAGE as usize;
+    for (index, (right, seen)) in right.chunks(page).zip(seen.chunks(page)).enumerate() {
+        let mut bytes = right.iter().zip(seen).enumerate();
+        if let Some((first, (old, new))) = bytes.find(|(_, (old, new))| old != new) {
+            let more = bytes.filter(|(_, (old, new))| old != new).count();
+            wrong.push(format!(
+                "{view} page {:#x} byte {first:#x} {old:#x} -> {new:#x} and {more} more",
+                at + index * page
+            ));
+        }
+    }
+}
+
+fn rounds(name: &str, otherwise: usize) -> usize {
+    std::env::var(name).map_or(otherwise, |count| count.parse().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires x86 KVM, the host module and a Linux guest"]
+async fn rewind_linux() -> anyhow::Result<()> {
+    let whole = rounds("VIRTAX_TRY_ROUNDS", 2_000);
+    let slow = rounds("VIRTAX_TRY_SLOW", 100);
+    let plain = rounds("VIRTAX_TRY_PLAIN", 500);
+    let mut linux = Linux::boot()?;
+    let at = linux.up();
+    let start = Instant::now();
+    while linux.mail(at).count < 50 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the guest is slow"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let own = linux.layer(1);
+    linux.session.capture(own)?;
+    let mut point = vec![0; SIZE as usize];
+    let reference = linux
+        .control
+        .create(Bytes(SIZE), &[linux.layer(0)], &linux.layer(2))??;
+    read(&linux.control, &reference.name, 0, &mut point);
+    linux.control.remove(&reference.name)??;
+    let then = Mail::of(&point[at as usize..][..PAGE as usize]);
+    println!("the point: {then:?}");
+    linux.gets_on(at, &then, 0);
+    {
+        let state = &linux.session.point.as_ref().unwrap().state;
+        assert!(
+            !shows_hyper_v(state),
+            "the guest can read the Hyper-V clocks"
+        );
+        for device in &state.devices {
+            println!("the point: {} {:?}", device.name, device.transport);
+        }
+    }
+    let baseline = resources();
+    let printed = linux.console.lock().unwrap().len();
+    let mut lags = Vec::with_capacity(whole);
+    let mut in_flight = 0;
+    let mut random = KEY;
+    for round in 1..=whole + slow + plain {
+        let phase = match round {
+            _ if round <= whole => "whole",
+            _ if round <= whole + slow => "slow",
+            _ => "plain",
+        };
+        let late = if phase == "slow" { 2_000 } else { 0 };
+        super::super::virtio::block::LATE.store(late, Ordering::Relaxed);
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        // From at once to several of the guest's rounds after it.
+        std::thread::sleep(Duration::from_micros((random >> 40) % 12_000));
+        let mode = match random >> 63 {
+            0 => Mode::Exact,
+            _ => Mode::Fresh,
+        };
+        let (control, region) = (&linux.control, &linux.region);
+        let mut lag = 0;
+        let times = linux.session.checked(mode, |vm, saved| {
+            if phase == "plain" {
+                return Ok(());
+            }
+            let mut wrong = differing(control, region, &vm.maker.guest, &point);
+            let count = wrong.len();
+            wrong.truncate(16);
+            assert!(
+                wrong.is_empty(),
+                "{count} pages differ in round {round}:\n{}",
+                wrong.join("\n")
+            );
+            lag = compare(&saved.state, vm.save()?, round).clock;
+            Ok(())
+        })?;
+        if phase == "slow" && times.pause >= Duration::from_micros(200) {
+            in_flight += 1;
+        }
+        let (after, now) = linux.gets_on(at, &then, round);
+        linux.clocks(&then, &now, after, round);
+        assert!(times.pages > 0, "the guest wrote nothing");
+        if phase == "whole" {
+            lags.push(lag);
+        }
+        println!(
+            "linux_ns {round} {phase} {} {} {} {} {} {} {} {} {lag}",
+            u8::from(mode == Mode::Fresh),
+            times.pages,
+            times.pause.as_nanos(),
+            times.memory.as_nanos(),
+            times.devices.as_nanos(),
+            times.processors.as_nanos(),
+            times.resume.as_nanos(),
+            after.as_nanos(),
+        );
+    }
+    super::super::virtio::block::LATE.store(0, Ordering::Relaxed);
+    if lags.len() >= 2 {
+        no_trend(lags);
+    }
+    println!("in flight at the rewind: {in_flight} of {slow}");
+    assert!(in_flight * 2 >= slow, "too few rewinds met a request");
+    assert_eq!(resources(), baseline, "fd/thread counts");
+    let console = linux.console.lock().unwrap();
+    println!(
+        "console: {printed} bytes at the first rewind, {} at the last",
+        console.len()
+    );
+    let first = String::from_utf8_lossy(&console).into_owned();
+    drop(console);
+    println!("{}", &first[..first.len().min(20_000)]);
+    let Linux {
+        control,
+        prefix,
+        region,
+        session,
+        ..
+    } = linux;
+    drop(session);
+    control.remove(&region)??;
+    control.forget(&MemoryLayerName::try_from(format!("{prefix}-1"))?)??;
+    control.forget(&MemoryLayerName::try_from(format!("{prefix}-0"))?)??;
+    Ok(())
+}

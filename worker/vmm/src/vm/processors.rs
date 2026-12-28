@@ -115,6 +115,29 @@ impl Presence {
             .count()
     }
 
+    /// What the machine reads of its processors on their registers.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn noted(&self) -> Vec<u32> {
+        lock(&self.flags).clone()
+    }
+
+    /// Has the registers read as `noted` again: refused for a machine that
+    /// gave a processor up since, which no longer runs.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn note_again(&self, noted: &[u32]) -> anyhow::Result<()> {
+        let mut flags = lock(&self.flags);
+        anyhow::ensure!(
+            flags.len() == noted.len()
+                && flags
+                    .iter()
+                    .zip(noted)
+                    .all(|(now, then)| (now ^ then) & PRESENT == 0),
+            "the machine's processors are not those of the point"
+        );
+        flags.copy_from_slice(noted);
+        Ok(())
+    }
+
     pub fn add(&self, id: usize) -> std::io::Result<()> {
         {
             let mut flags = lock(&self.flags);

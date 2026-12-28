@@ -22,7 +22,7 @@ pub enum Event {
     Power = 8,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Pending {
     up: u32,
     down: u32,
@@ -32,6 +32,10 @@ struct Pending {
     /// is the unplug's to tell, never `late`'s.
     awaited: u32,
 }
+
+/// What a machine was told by its registers, as it stood at one moment.
+#[cfg(target_arch = "x86_64")]
+pub(super) struct Noted(Pending);
 
 pub struct Hotplug {
     pending: Mutex<Pending>,
@@ -80,9 +84,17 @@ pub enum Ejected {
 }
 
 impl Hotplug {
-    // A rewind session never exposes hotplug, power or resize operations.
-    pub(super) fn clear_generation(&self) {
-        lock(&self.pending).events &= !(Event::Generation as u32);
+    /// What the machine was told on its registers and has not read yet.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn noted(&self) -> Noted {
+        Noted(*lock(&self.pending))
+    }
+
+    /// Notes what `noted` has, and nothing told since. No line is raised:
+    /// the interrupt controllers' state has what was.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn note_again(&self, noted: &Noted) {
+        *lock(&self.pending) = noted.0;
     }
 
     pub fn new(root: Arc<Mutex<Root>>, vm: Arc<VmFd>, line: u32) -> Self {

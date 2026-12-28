@@ -334,8 +334,9 @@ pub struct Transport {
     /// Whether the device was started since its last reset: a driver's
     /// start of it again, before a reset, starts nothing.
     begun: bool,
-    // Sticky even across a guest reset. An idle queue cannot rule out earlier I/O.
-    touched: bool,
+    /// How the queues held are taken up again: `AfterPause`, but for a
+    /// device put back at a point, whose host side starts anew.
+    thaws: Activated,
     /// Whether the device needs a reset because its driver set DRIVER_OK
     /// again without one: its status is restored as it is.
     started_again: bool,
@@ -476,7 +477,7 @@ impl Transport {
             ],
             ending: Ending::default(),
             begun: false,
-            touched: false,
+            thaws: Activated::AfterPause,
             started_again: false,
         })
     }
@@ -493,11 +494,8 @@ impl Transport {
         .then_some(address)
     }
 
-    fn place_notifications(&mut self) {
-        let wanted = self.decoding();
-        if wanted == self.registered {
-            return;
-        }
+    /// Takes the queues' notifications away from where KVM has them.
+    fn withdraw_notifications(&mut self) {
         let vm = self.routes.vm();
         if let Some(old) = self.registered.take() {
             for (index, event) in self.notify.iter().enumerate() {
@@ -505,15 +503,29 @@ impl Transport {
                 let _ = vm.unregister_ioevent(event, &address, NoDatamatch);
             }
         }
+    }
+
+    /// Has KVM take the queues' notifications where the device now decodes
+    /// them: whether it took every one.
+    fn place_notifications(&mut self) -> bool {
+        let wanted = self.decoding();
+        if wanted == self.registered {
+            return true;
+        }
+        self.withdraw_notifications();
+        let vm = self.routes.vm();
+        let mut placed = true;
         if let Some(new) = wanted {
             for (index, event) in self.notify.iter().enumerate() {
                 let address = IoEventAddress::Mmio(new + NOTIFY + index as u64 * 4);
                 if let Err(error) = vm.register_ioevent(event, &address, NoDatamatch) {
                     tracing::warn!(%error, "cannot place a queue's notification");
+                    placed = false;
                 }
             }
             self.registered = Some(new);
         }
+        placed
     }
 
     fn selected(&mut self) -> Option<&mut Setting> {
@@ -836,8 +848,9 @@ impl Transport {
         let Some(positions) = self.held.take() else {
             return;
         };
-        match self.start(Activated::AfterPause, &positions) {
+        match self.start(self.thaws, &positions) {
             Ok(()) => {
+                self.thaws = Activated::AfterPause;
                 self.lost = false;
                 if self.label.kind == saved::Kind::Block {
                     self.announce();
@@ -1019,7 +1032,12 @@ impl Transport {
         }
     }
 
-    pub fn restore(&mut self, device: &saved::Device) -> anyhow::Result<()> {
+    /// Takes every field a saved device has, and starts nothing: where each
+    /// queue stood is answered, and whether KVM took every notification.
+    fn take_back(
+        &mut self,
+        device: &saved::Device,
+    ) -> anyhow::Result<(Vec<Option<Position>>, bool)> {
         let name = self.label.name.clone();
         anyhow::ensure!(
             device.kind() == self.label.kind && device.name == name,
@@ -1098,7 +1116,77 @@ impl Transport {
                     .transpose()?,
             );
         }
-        self.place_notifications();
+        let placed = self.place_notifications();
+        Ok((positions, placed))
+    }
+
+    /// Whether a point may be taken with the device as it is, its queues
+    /// held: one that is broken, or that waits for its host side, is refused,
+    /// for what it waits on is not in a saved state.
+    fn check_point(&self) -> anyhow::Result<()> {
+        let name = &self.label.name;
+        match self.label.kind {
+            saved::Kind::Block => anyhow::ensure!(
+                self.backend.immutable_block(),
+                "the block {name} needs an immutable backing for a rewind"
+            ),
+            saved::Kind::Vsock | saved::Kind::Balloon => {}
+            _ => anyhow::bail!("the device {name} is of a kind no rewind puts back"),
+        }
+        anyhow::ensure!(
+            !self.lost && !self.unjoined && !self.stale,
+            "the device {name} is without its host side"
+        );
+        anyhow::ensure!(
+            !self.unusable && !self.started_again && self.status & NEEDS_RESET == 0,
+            "the device {name} needs a reset by its driver"
+        );
+        anyhow::ensure!(
+            self.held.is_some() == self.running(),
+            "the queues of the device {name} are not held"
+        );
+        Ok(())
+    }
+
+    /// Puts a device that has run back as `device` has it, whatever its
+    /// driver did with it since: reset it, set it up otherwise, moved it or
+    /// broke it. Nothing of it runs when this is called ([`Self::quiesce`]
+    /// joined what served it) nor when it returns: the queues start at the
+    /// thaw, so that nothing writes the machine's memory before the machine
+    /// runs.
+    fn rewind(&mut self, device: &saved::Device) -> anyhow::Result<()> {
+        // A device its driver reset has no queue held, and may have left a
+        // thread to end.
+        let ended = self.backend.reset();
+        std::mem::take(&mut self.ending).and(ended).end();
+        self.held = None;
+        self.lost = false;
+        self.unjoined = false;
+        self.unusable = false;
+        // What was asked and raised after the point is of no one now. A
+        // request the point has on a ring needs no kick: a queue looks at
+        // its ring once as it starts.
+        for kick in &self.notify {
+            let _ = kick.read();
+        }
+        self.msix.forget_raised();
+        let (positions, placed) = self.take_back(device)?;
+        let name = &self.label.name;
+        anyhow::ensure!(placed, "KVM does not take the notifications of {name} back");
+        anyhow::ensure!(
+            self.msix.settled(),
+            "KVM does not take the interrupts of {name} back"
+        );
+        if self.running() {
+            self.held = Some(positions);
+            self.thaws = Activated::FromState;
+        }
+        Ok(())
+    }
+
+    pub fn restore(&mut self, device: &saved::Device) -> anyhow::Result<()> {
+        let (positions, _) = self.take_back(device)?;
+        let name = self.label.name.clone();
         let left_by_its_link = self.label.kind == saved::Kind::Block
             && !self.started_again
             && self.status & (DRIVER_OK | FEATURES_OK) == DRIVER_OK | FEATURES_OK
@@ -1165,21 +1253,20 @@ fn vendor(kind: u8, offset: u64, size: u64, multiplier: Option<u32>) -> Vec<u8> 
 }
 
 impl Function for Transport {
-    fn rewindable(&self) -> bool {
-        !self.touched
-            && !self.begun
-            && self.held.is_none()
-            && !self.lost
-            && !self.unjoined
-            && !self.unusable
-            && !self.stale
-            && self.status == 0
-            && self.registered.is_none()
-            && match self.label.kind {
-                saved::Kind::Block => self.backend.immutable_block(),
-                saved::Kind::Vsock | saved::Kind::Balloon => true,
-                _ => false,
-            }
+    fn check_point(&self) -> anyhow::Result<()> {
+        Self::check_point(self)
+    }
+
+    fn give_way(&mut self, device: &saved::Device) {
+        let kept = self.config.bytes().get(pci::BAR0..pci::BAR0 + 8)
+            == device.config.get(pci::BAR0..pci::BAR0 + 8);
+        if !kept {
+            self.withdraw_notifications();
+        }
+    }
+
+    fn rewind(&mut self, device: &saved::Device) -> anyhow::Result<()> {
+        Self::rewind(self, device)
     }
 
     fn relocate(&mut self, slot: usize) {
@@ -1238,7 +1325,6 @@ impl Function for Transport {
     }
 
     fn config_write(&mut self, offset: usize, data: &[u8]) {
-        self.touched = true;
         self.config.write(offset, data);
         let control = self.msix_at + 2;
         if offset < control + 2 && offset + data.len() > control {
@@ -1246,7 +1332,9 @@ impl Function for Transport {
             self.msix
                 .set_control(flags & (1 << 15) != 0, flags & (1 << 14) != 0);
         }
-        self.place_notifications();
+        // One KVM refuses is said in the log: the machine's kick then comes
+        // by way of the BAR.
+        let _ = self.place_notifications();
     }
 
     fn bar(&self) -> Option<(u64, u64)> {
@@ -1268,7 +1356,6 @@ impl Function for Transport {
     }
 
     fn bar_write(&mut self, offset: u64, data: &[u8]) {
-        self.touched = true;
         let value = read_le(data);
         match offset {
             0x20 | 0x28 | 0x30 if data.len() == 8 => {

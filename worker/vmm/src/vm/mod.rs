@@ -1152,7 +1152,7 @@ impl Built {
 
         let interrupt = EventFd::new(EFD_NONBLOCK)?;
         vm.register_irqfd(&interrupt, arch::SERIAL_INTERRUPT)?;
-        let port = serial::Port::new(interrupt.try_clone()?, out.clone());
+        let port = serial::Port::new(serial::Raise::Event(interrupt.try_clone()?), out.clone());
         let serial = Arc::new(Mutex::new(port));
 
         let windows = Arc::new(Windows(arch::windows(size, room)));
@@ -1365,7 +1365,7 @@ impl Built {
                 .serial
                 .as_ref()
                 .context("the state has no serial port")?,
-            self.interrupt.try_clone()?,
+            serial::Raise::Event(self.interrupt.try_clone()?),
             self.out.clone(),
         )?;
         *lock(&self.serial) = port;

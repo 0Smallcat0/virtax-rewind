@@ -14,6 +14,9 @@ use crate::proto::saved;
 const CHUNK: usize = 128;
 const TSC: u32 = 0x10;
 const TSC_DEADLINE: u32 = 0x6e0;
+/// The two names of one register: where in its memory KVM tells the machine
+/// the hour it was started at. KVM writes that memory as the register is set.
+const WALL_CLOCK: [u32; 2] = [0x11, 0x4b56_4d00];
 const CHIPS: [u32; 3] = [
     KVM_IRQCHIP_PIC_MASTER,
     KVM_IRQCHIP_PIC_SLAVE,
@@ -293,8 +296,34 @@ pub fn restore_processor(
     load_processor(vcpu, saved, false)
 }
 
+/// Has a used processor's wall clock register read as `saved` has it. This
+/// goes before the memory's way back, which drops what KVM writes here.
+pub fn rewind_wall_clock(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Result<()> {
+    let wanted = |index| saved.msrs.iter().find(|msr| msr.index == index);
+    for now in read_msrs(vcpu, &WALL_CLOCK)? {
+        let Some(then) = wanted(now.index).filter(|then| then.data != now.data) else {
+            continue;
+        };
+        let msrs = Msrs::from_entries(&[kvm_msr_entry {
+            index: then.index,
+            data: then.data,
+            ..Default::default()
+        }])
+        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        anyhow::ensure!(
+            vcpu.set_msrs(&msrs)? == 1,
+            "a processor does not take its wall clock register back"
+        );
+    }
+    Ok(())
+}
+
 /// On a used processor the CPUID model and TSC rate are already installed.
+/// Its timer is stopped first: KVM starts the timer anew as it takes the
+/// local APIC, by the deadline it still has, and one from after the point
+/// that has passed would be delivered into that APIC.
 pub fn rewind_processor(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Result<()> {
+    set_deadline(vcpu, 0).context("cannot stop a processor's timer")?;
     load_processor(vcpu, saved, true)
 }
 
@@ -318,7 +347,12 @@ fn load_processor(vcpu: &VcpuFd, saved: &saved::Processor, live: bool) -> anyhow
     let mut msrs: Vec<_> = saved
         .msrs
         .iter()
-        .filter(|msr| !live || (msr.index != TSC && msr.index != TSC_DEADLINE))
+        .filter(|msr| {
+            !live
+                || (msr.index != TSC
+                    && msr.index != TSC_DEADLINE
+                    && !WALL_CLOCK.contains(&msr.index))
+        })
         .map(|msr| kvm_msr_entry {
             index: msr.index,
             data: msr.data,
@@ -476,24 +510,26 @@ pub fn run_on(vm: &VmFd, vcpus: &[&VcpuFd], still: &Still) -> anyhow::Result<()>
     // on through the pause and fires at the resume. Our guest's kernel takes
     // the deadline mode, which the vmm offers every machine (`cpu::place`).
     for (vcpu, held) in vcpus.iter().zip(&still.processors) {
-        let msrs = Msrs::from_entries(&[kvm_msr_entry {
-            index: TSC_DEADLINE,
-            data: held.deadline,
-            ..Default::default()
-        }])
-        .map_err(|error| anyhow::anyhow!("{error:?}"))?;
-        let written = vcpu
-            .set_msrs(&msrs)
-            .context("cannot set a processor's TSC deadline back")?;
-        anyhow::ensure!(
-            written == 1,
-            "a processor does not take its TSC deadline back"
-        );
+        set_deadline(vcpu, held.deadline).context("cannot set a processor's TSC deadline back")?;
     }
     let mut clock = still.clock;
     clock.flags = 0;
     vm.set_clock(&clock)
         .context("cannot set the machine's clock back")?;
+    Ok(())
+}
+
+fn set_deadline(vcpu: &VcpuFd, deadline: u64) -> anyhow::Result<()> {
+    let msrs = Msrs::from_entries(&[kvm_msr_entry {
+        index: TSC_DEADLINE,
+        data: deadline,
+        ..Default::default()
+    }])
+    .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    anyhow::ensure!(
+        vcpu.set_msrs(&msrs)? == 1,
+        "a processor does not take a TSC deadline"
+    );
     Ok(())
 }
 

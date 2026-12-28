@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kvm_ioctls::VmFd;
 use tokio::sync::mpsc;
 use vm_superio::serial::{NoEvents, SerialState};
 use vm_superio::{Serial, Trigger};
@@ -11,13 +12,29 @@ use vmm_sys_util::eventfd::EventFd;
 use super::bus::Device;
 use crate::proto::saved;
 
-pub struct Raise(pub EventFd);
+/// How the port raises its line.
+pub enum Raise {
+    /// By an irqfd. KVM delivers one on a line of the interrupt controllers
+    /// from a work queue, some time after the write.
+    Event(EventFd),
+    /// At once: when the port has answered the machine, nothing it raised is
+    /// still on its way. A machine that goes back to a point needs this, for
+    /// a raise from after the point must not come after it is back.
+    Line(Arc<VmFd>, u32),
+}
 
 impl Trigger for Raise {
     type E = io::Error;
 
     fn trigger(&self) -> io::Result<()> {
-        self.0.write(1)
+        match self {
+            Self::Event(event) => event.write(1),
+            Self::Line(vm, line) => {
+                vm.set_irq_line(*line, true)?;
+                vm.set_irq_line(*line, false)?;
+                Ok(())
+            }
+        }
     }
 }
 
@@ -41,7 +58,6 @@ pub struct Output {
 
 struct Shared {
     written: Mutex<Vec<u8>>,
-    emitted: AtomicU64,
     /// The bytes written that the reader has not taken yet.
     waiting: AtomicUsize,
     dropped: AtomicU64,
@@ -61,7 +77,6 @@ pub fn output() -> (Output, Written) {
     let (wake, woken) = mpsc::channel(1);
     let shared = Arc::new(Shared {
         written: Mutex::new(Vec::new()),
-        emitted: AtomicU64::new(0),
         waiting: AtomicUsize::new(0),
         dropped: AtomicU64::new(0),
         machine: Mutex::new(None),
@@ -82,10 +97,6 @@ pub fn output() -> (Output, Written) {
 }
 
 impl Output {
-    pub(super) fn emitted(&self) -> u64 {
-        self.shared.emitted.load(Ordering::Relaxed)
-    }
-
     /// The machine whose output this is from now on, as what is dropped of
     /// it is said.
     pub fn serves(&self, machine: impl std::fmt::Display) {
@@ -219,9 +230,6 @@ pub struct Out(pub Output);
 impl io::Write for Out {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let shared = &self.0.shared;
-        shared
-            .emitted
-            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
         {
             let mut written = lock(&shared.written);
             let room = WAITING.saturating_sub(shared.waiting.load(Ordering::Relaxed));
@@ -246,11 +254,11 @@ impl io::Write for Out {
 pub struct Port(Serial<Raise, NoEvents, Out>);
 
 impl Port {
-    pub fn new(interrupt: EventFd, out: Output) -> Self {
-        Self(Serial::new(Raise(interrupt), Out(out)))
+    pub fn new(raise: Raise, out: Output) -> Self {
+        Self(Serial::new(raise, Out(out)))
     }
 
-    pub fn restore(saved: &saved::Serial, interrupt: EventFd, out: Output) -> anyhow::Result<Self> {
+    pub fn restore(saved: &saved::Serial, raise: Raise, out: Output) -> anyhow::Result<Self> {
         let byte = |value: u32| u8::try_from(value);
         let state = SerialState {
             baud_divisor_low: byte(saved.baud_divisor_low)?,
@@ -264,7 +272,7 @@ impl Port {
             scratch: byte(saved.scratch)?,
             in_buffer: saved.in_buffer.clone(),
         };
-        let serial = Serial::from_state(&state, Raise(interrupt), NoEvents, Out(out))
+        let serial = Serial::from_state(&state, raise, NoEvents, Out(out))
             .map_err(|error| anyhow::anyhow!("the serial port cannot be restored: {error:?}"))?;
         Ok(Self(serial))
     }

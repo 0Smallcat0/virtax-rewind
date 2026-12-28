@@ -1,5 +1,7 @@
 use std::sync::{Arc, Mutex};
 
+use anyhow::Context;
+
 use super::bus::{Device, Shared, lock, read_le, write_le};
 use super::virtio::{Ending, Label};
 use crate::proto::saved;
@@ -32,8 +34,18 @@ pub trait Function: Send {
         Ending::default()
     }
     fn quiesce(&mut self) -> anyhow::Result<()>;
-    fn rewindable(&self) -> bool {
-        false
+    /// Whether a point a used function goes back to may be taken now, its
+    /// queues held.
+    fn check_point(&self) -> anyhow::Result<()> {
+        anyhow::bail!("{} cannot go back to a point", self.label().shown())
+    }
+    /// Lets go of the addresses KVM has of the function, where `device` has
+    /// it elsewhere: another function may have been there at the point.
+    fn give_way(&mut self, _device: &saved::Device) {}
+    /// Puts a function that has run back as `device` has it. Nothing of it
+    /// runs until [`Function::thaw`].
+    fn rewind(&mut self, _device: &saved::Device) -> anyhow::Result<()> {
+        anyhow::bail!("{} cannot go back to a point", self.label().shown())
     }
     fn thaw(&mut self);
     fn save(&mut self) -> anyhow::Result<saved::Device>;
@@ -541,17 +553,43 @@ impl Root {
         self.functions().try_for_each(|function| function.quiesce())
     }
 
-    pub fn check_rewind(&self) -> anyhow::Result<()> {
+    /// Whether a point may be taken of the functions as they are, held.
+    pub fn check_point(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.held == 0 && self.owed == 0,
             "PCI slot change in progress"
         );
-        for device in self.functions.iter().flatten() {
-            anyhow::ensure!(
-                device.rewindable(),
-                "{} needs an untouched transport and immutable backing for rewind",
-                device.label().name
-            );
+        self.functions
+            .iter()
+            .flatten()
+            .try_for_each(|function| function.check_point())
+    }
+
+    /// Puts the functions back as `devices` has them, each in the slot it
+    /// has, though they have run since: they are quiesced, and start again at
+    /// the thaw. Every function that moved lets go of its addresses before
+    /// any takes its own back.
+    pub fn rewind(&mut self, devices: &[saved::Device]) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.held == 0 && self.owed == 0 && self.functions().count() == devices.len(),
+            "the machine's devices are not those of the point"
+        );
+        let mut pairs = Vec::with_capacity(devices.len());
+        for (slot, function) in self.functions.iter_mut().enumerate() {
+            let Some(function) = function else {
+                continue;
+            };
+            let device = devices
+                .iter()
+                .find(|device| device.slot as usize == slot)
+                .with_context(|| format!("the point has no device in slot {slot}"))?;
+            pairs.push((function, device));
+        }
+        for (function, device) in &mut pairs {
+            function.give_way(device);
+        }
+        for (function, device) in pairs {
+            function.rewind(device)?;
         }
         Ok(())
     }

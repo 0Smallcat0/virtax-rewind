@@ -50,11 +50,13 @@ fuzz() {
     sudo timeout 1500 "$fuzzer" --out "$out/$name" "$@" >"$out/$name.log" 2>&1 || {
         echo "FAILED $name"
         tail -20 "$out/$name.log" | cut -c1-600
-        return 1
+        failed="$failed $name"
+        return 0
     }
     sudo chown -R "$USER" "$out/$name"
     sed "s|^|$name |" "$out/$name.log" | cut -c1-600
 }
+failed=
 wanted() { [[ -z "${FILTER:-}" || " $FILTER " == *" $1 "* ]]; }
 
 "$compiler" --version | head -1
@@ -77,3 +79,4 @@ fi
 
 sudo journalctl -k --since "$since" --no-pager | grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' | tee "$out/kernel.log" || true
 test ! -s "$out/kernel.log"
+test -z "$failed"

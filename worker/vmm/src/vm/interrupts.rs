@@ -556,6 +556,29 @@ impl Msix {
         }
     }
 
+    /// Forgets what was raised and not delivered: before a device that has
+    /// run is put back, nothing of which raises any more.
+    pub fn forget_raised(&self) {
+        let mut state = lock(&self.state);
+        self.take_up_raised(&mut state);
+        state.pending.fill(false);
+    }
+
+    /// Whether KVM delivers every vector that the machine lets be delivered.
+    pub fn settled(&self) -> bool {
+        let state = lock(&self.state);
+        let device = self.device.load(Ordering::Relaxed);
+        state
+            .entries
+            .iter()
+            .zip(&state.wired)
+            .all(|(entry, wired)| {
+                let wanted = deliverable(&state, entry);
+                let route = wanted.then(|| entry.message(device));
+                *wired == wanted && entry.msi == route
+            })
+    }
+
     pub fn restore(&self, saved: &saved::Msix) -> anyhow::Result<()> {
         let mut guard = lock(&self.state);
         let state = &mut *guard;

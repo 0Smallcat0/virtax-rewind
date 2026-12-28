@@ -12,7 +12,7 @@ use crate::storage::Storage;
 const SIZE: u64 = 4 << 20;
 const MAIL: u64 = 2 << 20;
 
-fn read(control: &Control, region: &RegionName, from: u64, bytes: &mut [u8]) {
+pub(super) fn read(control: &Control, region: &RegionName, from: u64, bytes: &mut [u8]) {
     bytes.fill(0);
     let pages = Pages {
         from: Bytes(from),
@@ -21,7 +21,7 @@ fn read(control: &Control, region: &RegionName, from: u64, bytes: &mut [u8]) {
     control.read(region, pages, bytes).unwrap().unwrap();
 }
 
-fn word(bytes: &[u8], at: usize) -> u64 {
+pub(super) fn word(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
 
@@ -55,7 +55,7 @@ fn wait(session: &Session, ready: bool) -> u64 {
     }
 }
 
-fn resources() -> (usize, usize) {
+pub(super) fn resources() -> (usize, usize) {
     let count = |path: &str| std::fs::read_dir(path).unwrap().count();
     (count("/proc/self/fd"), count("/proc/self/task"))
 }
@@ -70,7 +70,7 @@ const RUN_TIME: u32 = 0x4000_0010;
 
 /// Both registers belong to KVM's Hyper-V interface. A guest whose CPUID does
 /// not name that interface gets a fault when it reads them.
-fn shows_hyper_v(state: &saved::State) -> bool {
+pub(super) fn shows_hyper_v(state: &saved::State) -> bool {
     let number =
         |entry: &[u8], at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap());
     // The function is the first field of a kvm_cpuid_entry2, eax the fourth.
@@ -81,11 +81,11 @@ fn shows_hyper_v(state: &saved::State) -> bool {
 }
 
 /// How far the two running clocks of a saved state stood from the point's.
-struct Lag {
+pub(super) struct Lag {
     /// The machine's clock at the end of this save less the one of the point's.
-    clock: i64,
+    pub(super) clock: i64,
     /// From the read of the reference counter to the read of the clock.
-    reference: u64,
+    pub(super) reference: u64,
 }
 
 fn clock_of(state: &saved::State) -> kvm_bindings::kvm_clock_data {
@@ -104,7 +104,7 @@ fn reference_lag(state: &saved::State) -> Option<u64> {
 }
 
 /// Says every field that differs, not only the first.
-fn compare(expected: &saved::State, mut actual: saved::State, round: usize) -> Lag {
+pub(super) fn compare(expected: &saved::State, mut actual: saved::State, round: usize) -> Lag {
     let mut wrong: Vec<String> = Vec::new();
     let mut check = |right: bool, what: &str| {
         if !right {
@@ -156,7 +156,29 @@ fn compare(expected: &saved::State, mut actual: saved::State, round: usize) -> L
             check(false, &format!("{field}[{i:#x}] {x:#x} -> {y:#x}"));
         }
     }
-    check(actual.devices == expected.devices, "virtio");
+    check(
+        actual.devices.len() == expected.devices.len(),
+        "device count",
+    );
+    for (old, new) in expected.devices.iter().zip(&actual.devices) {
+        let name = &old.name;
+        check(
+            old.transport == new.transport,
+            &format!(
+                "transport of {name} {:?} -> {:?}",
+                old.transport, new.transport
+            ),
+        );
+        check(
+            old.msix == new.msix,
+            &format!("MSI-X of {name} {:?} -> {:?}", old.msix, new.msix),
+        );
+        check(
+            old.config == new.config,
+            &format!("configuration space of {name}"),
+        );
+        check(old == new, &format!("device {name}"));
+    }
     let before = expected.legacy.as_ref().unwrap();
     let legacy = actual.legacy.as_mut().unwrap();
     check(legacy.serial == before.serial, "UART");
@@ -182,10 +204,11 @@ fn compare(expected: &saved::State, mut actual: saved::State, round: usize) -> L
 }
 
 /// A clock put back wrongly by a little in every round adds up: the middle
-/// one of the last thousand rounds stands where that of the first did.
-fn no_trend(mut lags: Vec<i64>) {
-    let last = lags.split_off(lags.len() - 1_000);
-    lags.truncate(1_000);
+/// one of the last rounds stands where that of the first did.
+pub(super) fn no_trend(mut lags: Vec<i64>) {
+    let part = (lags.len() / 2).min(1_000);
+    let last = lags.split_off(lags.len() - part);
+    lags.truncate(part);
     let middle = |mut part: Vec<i64>| {
         part.sort_unstable();
         part[part.len() / 2]

@@ -241,7 +241,6 @@ fn sealed_disk() -> anyhow::Result<OwnedFd> {
 struct Started {
     vm: Vm,
     region: RegionName,
-    own: MemoryLayerName,
 }
 
 /// A guest at its point, and the means to run inputs from there.
@@ -463,14 +462,14 @@ impl Rig {
         if let Err(lost) = vm.resume() {
             bail!("the started machine lost {lost:?}");
         }
-        Ok(Started { vm, region, own })
+        Ok(Started { vm, region })
     }
 
     fn clear(&self, started: Started) -> anyhow::Result<()> {
-        let Started { vm, region, own } = started;
+        let Started { vm, region } = started;
         drop(vm);
+        // Its own layer, which nothing shares, goes with the region.
         self.control.remove(&region)??;
-        self.control.forget(&own)??;
         Ok(())
     }
 
@@ -552,7 +551,6 @@ impl Rig {
         } = self;
         drop(session);
         control.remove(&region)??;
-        control.forget(&names.layer("point")?)??;
         control.forget(&names.layer("base")?)??;
         Ok(())
     }
