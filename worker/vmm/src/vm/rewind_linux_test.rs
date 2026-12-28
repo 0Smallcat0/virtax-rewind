@@ -3,6 +3,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use virtax_host_module::PAGE;
 use virtax_machine::{Block, BlockName, Blocks, By, Bytes, Machine, MachineId, Most, VolumeName};
 use vm_memory::{Bytes as _, GuestAddress, GuestMemoryMmap};
 use zerocopy::FromBytes;
@@ -703,26 +704,35 @@ async fn rewinds_against_starts() -> anyhow::Result<()> {
     let mut next = 2;
     for part in 0..count.div_ceil(50) {
         for pages in [16u64, 512, 8_192] {
-            worked(&linux.session.vm.maker.guest, at, 1, Instant::now());
-            for round in 0..50 {
-                let start = Instant::now();
-                let times = linux.session.rewind()?;
-                let total = start.elapsed();
-                let [wrote, read] = worked(&linux.session.vm.maker.guest, at, pages, start);
-                // The first drops what the round before this part wrote.
-                if round > 0 {
-                    println!(
-                        "rate_ns rewind {pages} {part} {} {} {} {} {} {} {} {} 0 {}",
-                        total.as_nanos(),
-                        wrote.as_nanos(),
-                        read.as_nanos(),
-                        times.pause.as_nanos(),
-                        times.memory.as_nanos(),
-                        times.devices.as_nanos(),
-                        times.processors.as_nanos(),
-                        times.resume.as_nanos(),
-                        times.pages,
-                    );
+            // With the pages the guest writes each time kept, which are
+            // learned anew in every part, and with every page given back.
+            for (side, kept) in [
+                ("rewind", kept::Kept::of(SIZE)),
+                ("dropping", kept::Kept::at_most(0)),
+            ] {
+                linux.session.kept = kept;
+                worked(&linux.session.vm.maker.guest, at, 1, Instant::now());
+                for round in 0..50 {
+                    let start = Instant::now();
+                    let times = linux.session.rewind()?;
+                    let total = start.elapsed();
+                    let [wrote, read] = worked(&linux.session.vm.maker.guest, at, pages, start);
+                    // The first drops what the round before this part wrote.
+                    if round > 0 {
+                        println!(
+                            "rate_ns {side} {pages} {part} {} {} {} {} {} {} {} {} 0 {} {}",
+                            total.as_nanos(),
+                            wrote.as_nanos(),
+                            read.as_nanos(),
+                            times.pause.as_nanos(),
+                            times.memory.as_nanos(),
+                            times.devices.as_nanos(),
+                            times.processors.as_nanos(),
+                            times.resume.as_nanos(),
+                            times.pages,
+                            times.copied,
+                        );
+                    }
                 }
             }
             // Held, the session's machine takes no processor from the others.
@@ -766,7 +776,7 @@ async fn rewinds_against_starts() -> anyhow::Result<()> {
                 drop(vm);
                 linux.control.remove(&region)??;
                 println!(
-                    "rate_ns {side} {pages} {part} {} {} {} 0 0 0 0 0 {} 0",
+                    "rate_ns {side} {pages} {part} {} {} {} 0 0 0 0 0 {} 0 0",
                     total.as_nanos(),
                     wrote.as_nanos(),
                     read.as_nanos(),

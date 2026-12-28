@@ -1,6 +1,6 @@
 use std::os::fd::{AsRawFd, FromRawFd};
 
-use virtax_host_module::Pages;
+use virtax_host_module::{PAGE, Pages};
 use virtax_machine::{Block, BlockName, Blocks, By, Bytes, Machine, MachineId, Most, VolumeName};
 use vm_memory::{Bytes as _, GuestAddress};
 use zerocopy::{FromBytes, IntoBytes};

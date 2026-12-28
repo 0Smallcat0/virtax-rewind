@@ -36,7 +36,7 @@ mutate() {
     grep -E "$expected" "$out/$name.log"
     echo "KILLED $name"
 }
-mutate no-release "$dir/rewind.rs" 's/times.pages = source.memory.release(0, self.size \/ PAGE)?;/times.pages = 0;/' 'module memory in round 1$'
+mutate no-release "$dir/kept.rs" '/back.dropped += memory.release(from, size.0/d' 'module memory in round 1$'
 mutate no-pci "$dir/rewind.rs" '/root.set_address(legacy.pci_address);/d' 'PCI in round 1$'
 mutate no-park "$dir/rewind.rs" '/^        self\.park_for_rewind()?;/d' 'CPU not parked'
 mutate no-registers "$dir/arch/x86_64/state.rs" '/vcpu.set_regs(\&read(\&saved.regs/,+1d' 'registers in round 1$'

@@ -1,0 +1,185 @@
+//! The pages a guest writes after every rewind, which stay its own.
+//!
+//! A page given back to the host module costs the guest dearly when it writes
+//! it again: an exit, a fault in the module, a new page and a copy of the
+//! point's. A guest that runs the same work from the same point writes mostly
+//! the same pages, so those stay in the machine's own layer, mapped, and have
+//! the point's bytes copied over them; everything else is given back.
+//! Which pages they are is learned from the module, now and then, and a page
+//! the guest has stopped writing is given back like the others.
+use anyhow::Context;
+use virtax_host_module::{Control, Memory, PAGE, RegionName};
+use vm_memory::{Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
+
+const BYTES: usize = PAGE as usize;
+/// After so many rewinds that found it unchanged a page is given back.
+const IDLE: u8 = 8;
+/// So few pages given back in a rewind are not worth learning about.
+const FEW: u64 = 32;
+/// The most rewinds between two that learn.
+const LONGEST: u32 = 64;
+
+struct Page {
+    index: u64,
+    at: GuestAddress,
+    /// How many rewinds in a row found it unchanged.
+    idle: u8,
+    point: Box<[u8; BYTES]>,
+}
+
+pub struct Kept {
+    /// By their index in the memory.
+    pages: Vec<Page>,
+    most: usize,
+    /// The module's marks were cleared as the guest was last let go, so they
+    /// are now exactly what was written since.
+    learning: bool,
+    /// Rewinds left before the next that learns, and how many after it.
+    wait: u32,
+    then: u32,
+    /// How many pages the last rewind gave back.
+    last: u64,
+}
+
+#[derive(Default)]
+pub struct Back {
+    pub dropped: u64,
+    pub copied: u64,
+}
+
+impl Kept {
+    /// At most an eighth of the memory is kept: of each page kept the point's
+    /// bytes are held here a second time.
+    pub fn of(size: u64) -> Self {
+        Self::at_most(usize::try_from(size / PAGE / 8).unwrap_or(usize::MAX))
+    }
+
+    pub fn at_most(most: usize) -> Self {
+        Self {
+            pages: Vec::new(),
+            most,
+            learning: false,
+            wait: 0,
+            then: 1,
+            last: 0,
+        }
+    }
+
+    /// Takes the memory back to the point: every page of it that is not the
+    /// point's is either copied over or given back. Nothing else may touch
+    /// the memory meanwhile.
+    pub fn back(
+        &mut self,
+        control: &Control,
+        region: &RegionName,
+        memory: &Memory,
+        guest: &GuestMemoryMmap,
+    ) -> anyhow::Result<Back> {
+        let size = memory.size();
+        let written = match std::mem::take(&mut self.learning) {
+            true => control.written(region, size)??,
+            false => Vec::new(),
+        };
+        let mut back = Back::default();
+        let mut now = [0; BYTES];
+        for page in &mut self.pages {
+            guest.read_slice(&mut now, page.at)?;
+            if now == *page.point {
+                page.idle += 1;
+            } else {
+                guest.write_slice(&page.point[..], page.at)?;
+                page.idle = 0;
+                back.copied += 1;
+            }
+        }
+        self.pages.retain(|page| page.idle < IDLE);
+        let mut from = 0;
+        for page in &self.pages {
+            if page.index > from {
+                back.dropped += memory.release(from, page.index - from)?;
+            }
+            from = page.index + 1;
+        }
+        back.dropped += memory.release(from, size.0 / PAGE - from)?;
+
+        // From here on the memory is the point's, so the pages learned of are
+        // read as they were then.
+        let had = self.pages.len();
+        for run in written {
+            for index in run.from.0 / PAGE..(run.from.0 + run.size.0) / PAGE {
+                let known = self.pages[..had].binary_search_by_key(&index, |page| page.index);
+                if known.is_ok() || self.pages.len() >= self.most {
+                    continue;
+                }
+                let at = place(guest, index * PAGE).context("a page of no memory was written")?;
+                let mut point = Box::new([0; BYTES]);
+                guest.read_slice(&mut point[..], at)?;
+                self.pages.push(Page {
+                    index,
+                    at,
+                    idle: 0,
+                    point,
+                });
+            }
+        }
+        self.pages.sort_unstable_by_key(|page| page.index);
+        if self.learns(back.dropped) {
+            control.written(region, size)??;
+            self.learning = true;
+        }
+        Ok(back)
+    }
+
+    /// Whether the next rewind learns. It costs that round some faults (the
+    /// module protects the pages it tells of), so it is done at once when the
+    /// guest's work changes, and ever more seldom while nothing comes of it.
+    fn learns(&mut self, dropped: u64) -> bool {
+        let last = std::mem::replace(&mut self.last, dropped);
+        if self.pages.len() >= self.most {
+            return false;
+        }
+        if dropped <= FEW || dropped > last * 4 + FEW {
+            self.wait = 0;
+            self.then = 1;
+        }
+        if dropped <= FEW {
+            return false;
+        }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return false;
+        }
+        self.wait = self.then;
+        self.then = (self.then * 2).min(LONGEST);
+        true
+    }
+}
+
+/// Where the guest has the byte at `offset` of its memory.
+fn place(guest: &GuestMemoryMmap, offset: u64) -> Option<GuestAddress> {
+    guest.iter().find_map(|region| {
+        let into = offset.checked_sub(region.file_offset()?.start())?;
+        (into < region.len()).then(|| GuestAddress(region.start_addr().0 + into))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_of_work_is_learned_at_once_and_noise_ever_more_seldom() {
+        let mut kept = Kept::at_most(100);
+        assert!(kept.learns(200));
+        let learned: Vec<_> = (1..200).filter(|_| kept.learns(100)).collect();
+        assert_eq!(learned, [2, 5, 10, 19, 36, 69, 134, 199]);
+        assert!(kept.learns(1_000));
+        assert!(!kept.learns(FEW));
+        assert!(kept.learns(FEW + 1));
+    }
+
+    #[test]
+    fn nothing_is_learned_when_nothing_may_be_kept() {
+        assert!(!Kept::at_most(0).learns(1_000));
+    }
+}

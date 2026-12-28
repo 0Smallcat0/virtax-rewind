@@ -15,7 +15,7 @@ sudo env VIRTAX_TRY_CPUS="${CPUS:-1}" VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_
     timeout 900 "$rig" --ignored --nocapture --exact vm::rewind::linux_tests::rewinds_against_starts >"$out/rate.log" 2>&1 ||
     { grep -v '^rate_ns ' "$out/rate.log" | tail -40 | cut -c1-600; exit 1; }
 {
-    echo side,pages,part,back,wrote,read,pause,memory,devices,processors,resume,end,dropped
+    echo side,pages,part,back,wrote,read,pause,memory,devices,processors,resume,end,written,copied
     grep '^rate_ns ' "$out/rate.log" | cut -d' ' -f2- | tr ' ' ','
 } >"$out/rate.csv"
 python3 - "$out/rate.csv" <<'PY'
@@ -34,7 +34,7 @@ for (pages, side), part in sorted(rows.items()):
     for name in ("back", "wrote", "read", "end", "pause", "memory", "devices", "processors", "resume"):
         if any(of(name)):
             print("table", pages, side, name, "median p95 max ms", ms(of(name)))
-    if side == "rewind":
-        print("table", pages, side, "pages dropped, median", statistics.median(of("dropped")))
+    if any(of("written")):
+        print("table", pages, side, "pages back, median", statistics.median(of("written")), "of them copied", statistics.median(of("copied")))
 PY
 quiet_kernel "$since"

@@ -76,10 +76,11 @@ if [[ "${CPUS:-1}" -gt 1 ]]; then
     mutate first-only "$dir/rewind.rs" 's/cpus.iter().zip(&state.processors) {/cpus.iter().zip(\&state.processors).take(1) {/' 20 0 'processor 1: '
     exit "$survived"
 fi
-mutate no-release "$dir/rewind.rs" 's/times.pages = source.memory.release(0, self.size \/ PAGE)?;/times.pages = 0;/' 20 0 'pages differ in round 1:'
+mutate no-release "$dir/kept.rs" '/back.dropped += memory.release(from, size.0/d' 20 0 'pages differ in round 1:'
+mutate no-copy "$dir/kept.rs" '/guest.write_slice(&page.point/d' 20 0 'pages differ in round'
 mutate no-devices "$dir/rewind.rs" '/root.rewind(&state.devices)?;/d' 20 0 'transport of .* in round'
 # The disk's threads are joined only after the memory went back.
-mutate late-join "$dir/rewind.rs" 's/^        self\.park_for_rewind()?;/        self.pause();/; s/^\( *times.pages = source.memory.release.*\)$/\1 self.park_for_rewind()?;/' 0 40 'pages differ in round'
+mutate late-join "$dir/rewind.rs" 's/^        self\.park_for_rewind()?;/        self.pause();/; s/^\( *times.pages = back.dropped.*\)$/\1 self.park_for_rewind()?;/' 0 40 'pages differ in round'
 mutate no-wall-clock "$dir/arch/x86_64/state.rs" 's/&& !WALL_CLOCK.contains(&msr.index)//' 20 0 'pages differ in round 1:'
 # Only a processor held in an interrupt handler shows this one.
 mutate one-lapic "$dir/arch/x86_64/state.rs" '/^pub fn rewind_processor/,/^}/{/vcpu.set_lapic/,+1d}' 300 0 'lapic\[0xa0\]'
