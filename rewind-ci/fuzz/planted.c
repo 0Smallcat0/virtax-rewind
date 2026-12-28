@@ -13,7 +13,11 @@
  *
  * The leak: a slot is never given back. One file cannot run out of them, for
  * it has at most 8 records and there are 64 slots. Many files in one life can,
- * and then crash the program at a place no single file can crash it at. */
+ * and then crash the program at a place no single file can crash it at.
+ *
+ * Built with -DRING, the program writes over its oldest slot instead. Then
+ * nothing ever ends its life, and once a file has stored something the planted
+ * bug cannot be seen any more. */
 #include "kit.h"
 
 enum { SLOTS = 64, ROOM = 32, RECORDS = 8 };
@@ -28,6 +32,10 @@ static uint8_t *aliases;
 
 static struct slot *unused(void)
 {
+#ifdef RING
+    static uint8_t next;
+    return &slots[next++ % SLOTS];
+#endif
     for (int i = 0; i < SLOTS; i++)
         if (!slots[i].used)
             return &slots[i];

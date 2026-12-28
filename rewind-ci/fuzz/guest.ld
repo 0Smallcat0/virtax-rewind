@@ -34,10 +34,14 @@ SECTIONS
     }
     . = ALIGN(4096);
     kit_rodata_end = .;
+    .kit : { *(.bss.kit) }
+    . = ALIGN(4096);
+    kit_watched = .;
     .data : { *(.data .data.*) }
     .bss : {
         *(.bss .bss.* COMMON)
         . = ALIGN(4096);
+        kit_watched_end = .;
         kit_stack_guard = .;
         . += 0x1000;
         . += 0x10000;

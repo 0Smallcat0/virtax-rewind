@@ -391,23 +391,34 @@ impl Control {
     /// tells up to 4096 of them under the module's lock; a region made or
     /// removed between two calls may be missed or told twice.
     pub fn regions(&self) -> io::Result<Option<Vec<Listed>>> {
+        // Most hosts have few regions, and both sides make room for as many
+        // as are asked for: a call with little room comes first, and one with
+        // more only when that did not hold them all.
+        const FEW: usize = 64;
         const AT_ONCE: usize = 4096;
-        let mut entries: Vec<abi::Listed> = std::iter::repeat_with(|| *abi::Listed::zeroed())
-            .take(AT_ONCE)
-            .collect();
+        let room = |most| -> Vec<abi::Listed> {
+            std::iter::repeat_with(|| *abi::Listed::zeroed())
+                .take(most)
+                .collect()
+        };
+        let mut entries = room(FEW);
         let mut all = Vec::new();
         loop {
             let mut argument = abi::Regions::zeroed();
             argument.entries = entries.as_mut_ptr().addr() as u64;
-            argument.capacity = AT_ONCE as u64;
+            argument.capacity = entries.len() as u64;
             argument.from = all.len() as u64;
             // SAFETY: the argument is the struct this ioctl takes and points at entries, which has room for capacity entries; both live through the call.
             match unsafe { abi::regions(self.0.as_raw_fd(), &mut *argument) } {
                 Err(nix::errno::Errno::ENOTTY) => return Ok(None),
                 answer => answer?,
             };
+            if entries.len() == FEW && argument.total > FEW as u64 {
+                entries = room(AT_ONCE);
+                continue;
+            }
             let count = usize::try_from(argument.count).map_err(|_| io::ErrorKind::InvalidData)?;
-            for entry in entries.iter().take(count.min(AT_ONCE)) {
+            for entry in entries.iter().take(count) {
                 let memory = decoded(&entry.memory);
                 all.push(Listed {
                     region: RegionName(decoded(&entry.region)),

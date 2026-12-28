@@ -13,6 +13,8 @@ use crate::engine::{Corpus, News, Rng, Seen};
 enum Reset {
     /// Rewind the machine in place.
     Rewind,
+    /// Rewind only after an input that wrote to the target's data.
+    Lazy,
     /// Start another machine from the point.
     Start,
     /// Leave the guest as the last input left it.
@@ -20,6 +22,8 @@ enum Reset {
     /// Run each input both by a rewind and in a started machine, and fail if
     /// the two differ in one counter or one byte of memory.
     Compare,
+    /// The same with the rewinds of `lazy`.
+    CompareLazy,
 }
 
 #[derive(Parser)]
@@ -113,6 +117,8 @@ struct Campaign {
     /// The time spent in each part of an execution, over all of them.
     sum: [Duration; 3],
     pages: u64,
+    /// How often the guest was rewound for an input.
+    rewinds: u64,
 }
 
 pub fn main() -> anyhow::Result<()> {
@@ -162,9 +168,12 @@ pub fn main() -> anyhow::Result<()> {
         rows,
         sum: [Duration::ZERO; 3],
         pages: 0,
+        rewinds: 0,
     };
     match campaign.flags.reset {
-        Reset::Compare => campaign.compare()?,
+        Reset::Compare => campaign.compare(Way::Rewind)?,
+        Reset::CompareLazy => campaign.compare(Way::Lazy)?,
+        Reset::Lazy => campaign.run(Way::Lazy)?,
         Reset::Rewind => campaign.run(Way::Rewind)?,
         Reset::Start => campaign.run(Way::Start)?,
         Reset::Keep => campaign.run(Way::Keep)?,
@@ -217,7 +226,7 @@ impl Campaign {
         let took = self.began.elapsed();
         let hidden = match way {
             Way::Keep => self.hidden()?,
-            Way::Rewind | Way::Start => 0,
+            Way::Rewind | Way::Lazy | Way::Start => 0,
         };
         self.report(took, hidden)
     }
@@ -230,7 +239,7 @@ impl Campaign {
         }
         let after = self.began.elapsed();
         let real = match way {
-            Way::Rewind | Way::Start => true,
+            Way::Rewind | Way::Lazy | Way::Start => true,
             Way::Keep => {
                 let (ended, _) = self.rig.run(Way::Rewind, input)?;
                 matches!(ended, Ended::Crash(again) if (again.vector, again.rip) == place)
@@ -287,6 +296,7 @@ impl Campaign {
         let none = Default::default();
         let parts = took.rewind.as_ref().unwrap_or(&none);
         self.pages += parts.pages;
+        self.rewinds += u64::from(took.rewind.is_some());
         if self.executions > self.flags.rows {
             return Ok(());
         }
@@ -313,7 +323,7 @@ impl Campaign {
         let false_ones = self.crashes.values().filter(|found| !found.real);
         let mean = |sum: Duration| sum.as_secs_f64() * 1e6 / self.executions.max(1) as f64;
         println!(
-            "campaign reset={} blind={} seed={} executions={} seconds={:.3} per_second={:.0} found_execution={} found_seconds={} false_places={} false_crashes={} hidden={hidden} hangs={} edges={} of={} corpus={} back_us={:.1} run_us={:.1} clear_us={:.1} pages={:.1}",
+            "campaign reset={} blind={} seed={} executions={} seconds={:.3} per_second={:.0} found_execution={} found_seconds={} false_places={} false_crashes={} hidden={hidden} hangs={} rewinds={} edges={} of={} corpus={} back_us={:.1} run_us={:.1} clear_us={:.1} pages={:.1}",
             self.flags
                 .reset
                 .to_possible_value()
@@ -332,6 +342,7 @@ impl Campaign {
             false_ones.clone().count(),
             false_ones.map(|found| found.times).sum::<u64>(),
             self.hangs,
+            self.rewinds,
             self.seen.edges(),
             self.rig.coverage().len(),
             self.corpus.inputs.len(),
@@ -352,12 +363,12 @@ impl Campaign {
         Ok(())
     }
 
-    fn compare(&mut self) -> anyhow::Result<()> {
+    fn compare(&mut self, way: Way) -> anyhow::Result<()> {
         let mut rng = Rng::new(self.flags.seed);
         let seeds = self.corpus.inputs.len();
         while !self.over() {
             let input = self.input(&mut rng, seeds);
-            let difference = self.rig.differ(&input)?;
+            let difference = self.rig.differ(way, &input)?;
             self.executions += 1;
             if let Some(difference) = difference {
                 self.keep_file("differs", &input)?;
@@ -368,7 +379,7 @@ impl Campaign {
             }
         }
         println!(
-            "compared executions={} edges={} all the same",
+            "compared way={way:?} executions={} edges={} all the same",
             self.executions,
             self.seen.edges()
         );

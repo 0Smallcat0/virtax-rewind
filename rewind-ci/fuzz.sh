@@ -7,6 +7,10 @@ since=$(date '+%Y-%m-%d %H:%M:%S')
 build="$RUNNER_TEMP/fuzz"
 mkdir -p "$build"
 export CARGO_PROFILE_DEV_DEBUG=0
+fast=()
+for package in virtax-vmm virtax-host-module virtax-machine kvm-ioctls kvm-bindings vm-memory vmm-sys-util; do
+    fast+=(--config "profile.dev.package.$package.opt-level=3")
+done
 
 # The module cargo built for the package's tests, from its build script.
 module() {
@@ -61,20 +65,25 @@ wanted() { [[ -z "${FILTER:-}" || " $FILTER " == *" $1 "* ]]; }
 
 "$compiler" --version | head -1
 guest planted "" rewind-ci/fuzz/planted.c
+guest ring -DRING rewind-ci/fuzz/planted.c
 
-cargo test --locked -p virtax-host-module --test memory --no-run --message-format=json-render-diagnostics >"$RUNNER_TEMP/tree.json"
-fuzzer=$(cargo build --locked -p virtax-vmm --bin virtax-fuzz --config 'profile.dev.package.virtax-vmm.opt-level=3' --message-format=json-render-diagnostics |
+cargo test --locked "${fast[@]}" -p virtax-host-module --test memory --no-run --message-format=json-render-diagnostics >"$RUNNER_TEMP/tree.json"
+fuzzer=$(cargo build --locked -p virtax-vmm --bin virtax-fuzz "${fast[@]}" --message-format=json-render-diagnostics |
     jq -ser '[.[] | select(.target.name == "virtax-fuzz" and .executable != null) | .executable] | if length == 1 then .[0] else error("ambiguous executable") end')
 sudo systemctl stop 'virtax*'
 load "$(module <"$RUNNER_TEMP/tree.json")"
 
 if wanted first; then
-    cargo test --locked -p virtax-vmm --bin virtax-fuzz
-    fuzz compare --guest "$build/planted" --reset compare --executions 1000 --seconds 60
+    cargo test --locked "${fast[@]}" -p virtax-vmm --bin virtax-fuzz
+    fuzz compare --guest "$build/planted" --reset compare --executions 1000
+    fuzz compare-lazy --guest "$build/planted" --reset compare-lazy --executions 3000
     fuzz first-rewind --guest "$build/planted" --seconds 90 --until-crash
-    fuzz first-start --guest "$build/planted" --reset start --seconds 20
-    fuzz first-keep --guest "$build/planted" --reset keep --seconds 20
-    fuzz first-blind --guest "$build/planted" --blind --seconds 20
+    fuzz first-lazy --guest "$build/planted" --reset lazy --seconds 60 --until-crash
+    fuzz first-start --guest "$build/planted" --reset start --seconds 10
+    for guest in planted ring; do
+        fuzz "first-keep-$guest" --guest "$build/$guest" --reset keep --seconds 10
+        fuzz "first-lazy-$guest" --guest "$build/$guest" --reset lazy --seconds 10
+    done
 fi
 
 sudo journalctl -k --since "$since" --no-pager | grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' | tee "$out/kernel.log" || true

@@ -36,6 +36,12 @@ const DOORBELL: u64 = 0x5f0;
 const INPUT: u64 = 64;
 const WORDS: usize = 64;
 const DEPTH: usize = 16;
+/// Where the report says how many pages of the target's data were written, in
+/// words of 8 bytes.
+const WROTE: usize = 8 + DEPTH + WORDS / 8;
+/// How long to look for the doorbell without sleeping. Most inputs are done
+/// sooner than a sleeping thread wakes.
+const AWAKE: Duration = Duration::from_micros(200);
 /// The guest boots in milliseconds.
 const READY_WITHIN: Duration = Duration::from_secs(10);
 
@@ -44,6 +50,10 @@ const READY_WITHIN: Duration = Duration::from_secs(10);
 pub enum Way {
     /// The same machine, rewound in place.
     Rewind,
+    /// The same machine, rewound in place only once an input has written to
+    /// the target's data: the guest looks at the dirty bits of its own page
+    /// table after each input, and wipes the stack the input used.
+    Lazy,
     /// Another machine started from the point over the shared memory, as
     /// virtax starts one, in this process. The process, its orders and its
     /// disks are left out, so this is the least that way can cost.
@@ -93,6 +103,8 @@ struct Mail {
     counters_size: u64,
     places: u64,
     places_size: u64,
+    watched: u64,
+    watched_size: u64,
 }
 
 impl Mail {
@@ -101,7 +113,7 @@ impl Mail {
         if guest.load::<u64>(GuestAddress(MAIL), Ordering::Acquire)? != MAGIC {
             return Ok(None);
         }
-        let mut words = [0u64; 7];
+        let mut words = [0u64; 9];
         for (at, word) in (1u64..).zip(&mut words) {
             *word = guest.read_obj(GuestAddress(MAIL + at * 8))?;
         }
@@ -113,12 +125,15 @@ impl Mail {
             counters_size,
             places,
             places_size,
+            watched,
+            watched_size,
         ] = words;
         for (at, size) in [
             (order, INPUT + most),
-            (report, size_of::<[u64; 8 + DEPTH]>() as u64 + WORDS as u64),
+            (report, (WROTE as u64 + 1) * 8),
             (counters, counters_size),
             (places, places_size),
+            (watched, watched_size),
         ] {
             ensure!(
                 at.checked_add(size).is_some_and(|end| end <= SIZE),
@@ -133,6 +148,8 @@ impl Mail {
             counters_size,
             places,
             places_size,
+            watched,
+            watched_size,
         }))
     }
 }
@@ -259,6 +276,10 @@ pub struct Rig {
     started: u64,
     /// Whether the guest can take another input without coming back first.
     waits: bool,
+    /// Whether the target's data is still as it was at the point.
+    clean: bool,
+    /// The length of the last input, which lies in the guest's page.
+    length: usize,
     patience: Duration,
     coverage: Vec<u8>,
 }
@@ -301,6 +322,8 @@ impl Rig {
             turn: 0,
             started: 0,
             waits: true,
+            clean: true,
+            length: 0,
             patience,
             coverage: vec![0; usize::try_from(mail.counters_size)?],
             names,
@@ -313,8 +336,10 @@ impl Rig {
             );
         }
         clear_counters(&rig.session.vm, &rig.mail)?;
+        rig.place(&[])?;
         rig.session.capture(rig.names.layer("point")?)?;
         rig.point = rig.turn;
+        rig.clean = true;
         Ok(rig)
     }
 
@@ -343,6 +368,8 @@ impl Rig {
     pub fn run(&mut self, way: Way, input: &[u8]) -> anyhow::Result<(Ended, Took)> {
         match way {
             Way::Rewind => self.rewind(input),
+            Way::Lazy if self.waits && self.clean => self.keep(input),
+            Way::Lazy => self.rewind(input),
             Way::Start => self.start(input),
             Way::Keep => {
                 let back = match self.waits {
@@ -361,7 +388,9 @@ impl Rig {
         let began = Instant::now();
         self.session.rewind_as(Mode::Exact)?;
         self.turn = self.point;
+        self.length = 0;
         self.waits = true;
+        self.clean = true;
         Ok(began.elapsed())
     }
 
@@ -377,8 +406,9 @@ impl Rig {
         let rang = self.listen_for()?;
         let run = began.elapsed().saturating_sub(back);
         self.turn = turn;
-        let ended = answer(&self.session.vm, &mail, rang, turn, &mut self.coverage)?;
-        self.waits = ended == Ended::Done;
+        self.length = input.len();
+        self.clean = true;
+        let ended = self.hear(rang)?;
         let took = Took {
             back,
             run,
@@ -390,23 +420,45 @@ impl Rig {
 
     fn keep(&mut self, input: &[u8]) -> anyhow::Result<(Ended, Took)> {
         let (mail, turn) = (self.mail, self.turn + 1);
-        let vm = &self.session.vm;
         let began = Instant::now();
-        clear_counters(vm, &mail)?;
-        place(vm, &mail, input)?;
+        clear_counters(&self.session.vm, &mail)?;
+        self.place(input)?;
         let back = began.elapsed();
-        hand_over(vm, &mail, turn)?;
+        hand_over(&self.session.vm, &mail, turn)?;
         let rang = self.listen_for()?;
         let run = began.elapsed().saturating_sub(back);
         self.turn = turn;
-        let ended = answer(&self.session.vm, &mail, rang, turn, &mut self.coverage)?;
-        self.waits = ended == Ended::Done;
+        let ended = self.hear(rang)?;
         let took = Took {
             back,
             run,
             ..Took::default()
         };
         Ok((ended, took))
+    }
+
+    /// Puts `input` where the last one was, with nothing of that left.
+    fn place(&mut self, input: &[u8]) -> anyhow::Result<()> {
+        let vm = &self.session.vm;
+        if let Some(rest) = self.length.checked_sub(input.len()) {
+            let at = self.mail.order + INPUT + input.len() as u64;
+            vm.maker
+                .guest
+                .write_slice(&vec![0; rest], GuestAddress(at))?;
+        }
+        place(vm, &self.mail, input)?;
+        self.length = input.len();
+        Ok(())
+    }
+
+    /// What the guest says of the input it ran, and of the state it is in.
+    fn hear(&mut self, rang: bool) -> anyhow::Result<Ended> {
+        let vm = &self.session.vm;
+        let ended = answer(vm, &self.mail, rang, self.turn, &mut self.coverage)?;
+        self.waits = ended == Ended::Done;
+        let wrote = GuestAddress(self.mail.report + WROTE as u64 * 8);
+        self.clean &= vm.maker.guest.read_obj::<u64>(wrote)? == 0;
+        Ok(ended)
     }
 
     fn start(&mut self, input: &[u8]) -> anyhow::Result<(Ended, Took)> {
@@ -475,7 +527,17 @@ impl Rig {
 
     /// Whether the doorbell rang within the patience.
     fn listen_for(&self) -> anyhow::Result<bool> {
-        let until = Instant::now() + self.patience;
+        let began = Instant::now();
+        while began.elapsed() < AWAKE {
+            match self.bell.read() {
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::hint::spin_loop();
+                }
+                Err(error) => return Err(error).context("cannot read the doorbell"),
+            }
+        }
+        let until = began + self.patience;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let mut event = libc::pollfd {
@@ -501,12 +563,14 @@ impl Rig {
         }
     }
 
-    /// Runs `input` by a rewind and in a machine started from the point, and
-    /// says how the two differ, if they do: in how they ended, in a counter,
-    /// or in any byte of memory but the two pages where virtax tells a
-    /// started machine who it is now.
-    pub fn differ(&mut self, input: &[u8]) -> anyhow::Result<Option<String>> {
-        let (rewound, _) = self.rewind(input)?;
+    /// Runs `input` in `way` and in a machine started from the point, and says
+    /// how the two differ, if they do: in how they ended, in a counter, or in
+    /// any byte of memory but the two pages where virtax tells a started
+    /// machine who it is now. When the guest was not rewound for the input,
+    /// only the target's data is compared: the number of its turn and the
+    /// marks in its page table are not those of the point.
+    pub fn differ(&mut self, way: Way, input: &[u8]) -> anyhow::Result<Option<String>> {
+        let (rewound, took) = self.run(way, input)?;
         let counters = self.coverage.clone();
         let mut here = vec![0; usize::try_from(SIZE)?];
         let guest = &self.session.vm.maker.guest;
@@ -530,10 +594,13 @@ impl Rig {
         }
         let page = usize::try_from(super::PAGE)?;
         let told = [super::arch::COMEBACK, super::arch::GENERATION].map(|at| at / super::PAGE);
+        let watched = self.mail.watched..self.mail.watched + self.mail.watched_size;
         for (number, (a, b)) in here.chunks(page).zip(there.chunks(page)).enumerate() {
-            if let Some(at) = first_difference(a, b)
-                && !told.contains(&(number as u64))
-            {
+            let compared = match took.rewind {
+                Some(_) => !told.contains(&(number as u64)),
+                None => watched.contains(&(number as u64 * super::PAGE)),
+            };
+            if compared && let Some(at) = first_difference(a, b) {
                 return Ok(Some(format!("memory at {:#x}", number * page + at)));
             }
         }

@@ -15,7 +15,7 @@ enum { RUNNING, DONE, CRASH };
 
 /* Written once, before the point. The host looks for it at a fixed address. */
 struct mail {
-    uint64_t magic, order, most, report, counters, counters_size, places, places_size;
+    uint64_t magic, order, most, report, counters, counters_size, places, places_size, watched, watched_size;
 };
 /* Written by the host. The guest waits for a turn other than its last. */
 struct order {
@@ -28,6 +28,7 @@ struct report {
     uint64_t status, vector, error, rip, rsp, address, turn, depth;
     uint64_t trace[16];
     char words[64];
+    uint64_t wrote;
 };
 struct frame {
     uint64_t rbp, vector, error, rip, cs, flags, rsp, ss;
@@ -39,18 +40,22 @@ __attribute__((section(".report"))) struct report report;
 
 extern uint8_t kit_text[], kit_text_end[], kit_rodata_end[];
 extern uint8_t kit_stack_guard[], kit_stack_top[], kit_fault_stack_top[];
+extern uint8_t kit_watched[], kit_watched_end[];
 extern uint8_t kit_counters[], kit_counters_end[], kit_places[], kit_places_end[];
 extern uint8_t kit_entries[];
 void kit_segments(const void *descriptor);
 
 #define TABLES (MEMORY / (2ul << 20))
-static uint64_t top[512] __attribute__((aligned(4096)));
-static uint64_t second[512] __attribute__((aligned(4096)));
-static uint64_t third[512] __attribute__((aligned(4096)));
-static uint64_t pages[TABLES * 512] __attribute__((aligned(4096)));
-static uint64_t gates[64] __attribute__((aligned(16)));
-static uint32_t task[26] __attribute__((aligned(16)));
-static uint64_t segments[5] __attribute__((aligned(16)));
+#define DIRTY (1ul << 6)
+/* The kit's own data is kept apart from the target's, which is watched. */
+#define KIT __attribute__((section(".bss.kit"), aligned(4096)))
+KIT static uint64_t top[512];
+KIT static uint64_t second[512];
+KIT static uint64_t third[512];
+KIT static volatile uint64_t pages[TABLES * 512];
+KIT static uint64_t gates[64];
+KIT static uint32_t task[26];
+KIT static uint64_t segments[5];
 
 struct descriptor {
     uint16_t limit;
@@ -64,8 +69,8 @@ void __sanitizer_cov_pcs_init(const uintptr_t *from, const uintptr_t *to) { (voi
 
 static void map(void)
 {
-    /* Accessed and dirty are set from the start, so that the processor never
-     * writes to these tables: a run leaves them as they were. */
+    /* Accessed and dirty are set from the start, so that the processor does
+     * not write to these tables, but for the dirty bits looked at below. */
     const uint64_t table = 0x63, data = 0x63 | 1ul << 63, constant = 0x61 | 1ul << 63, code = 0x61;
     uint32_t low, high;
 
@@ -77,6 +82,8 @@ static void map(void)
             kind = constant;
         else if (at == (uint64_t)kit_stack_guard)
             continue;
+        else if (at > (uint64_t)kit_stack_guard && at < (uint64_t)kit_stack_top)
+            kind &= ~DIRTY;
         pages[at / PAGE] = at | kind;
     }
     for (uint64_t i = 0; i < TABLES; i++)
@@ -114,6 +121,23 @@ static void faults(void)
     }
     struct descriptor idt = { sizeof gates - 1, (uint64_t)gates };
     __asm__ volatile("lidt %0" : : "m"(idt));
+}
+
+/* How many pages of the target's data were written since this was last asked.
+ * With none, the target is as it was, and the host need not bring it back. */
+static uint64_t written(void)
+{
+    uint64_t count = 0;
+
+    for (uint64_t at = (uint64_t)kit_watched; at < (uint64_t)kit_watched_end; at += PAGE) {
+        if (pages[at / PAGE] & DIRTY) {
+            pages[at / PAGE] &= ~DIRTY;
+            count++;
+        }
+    }
+    if (count)
+        __asm__ volatile("mov %0, %%cr3" : : "r"(top) : "memory");
+    return count;
 }
 
 static void ring(void)
@@ -182,9 +206,23 @@ __attribute__((noreturn, used)) void kit_main(void)
     mail.counters_size = (uint64_t)(kit_counters_end - kit_counters);
     mail.places = (uint64_t)kit_places;
     mail.places_size = (uint64_t)(kit_places_end - kit_places);
+    mail.watched = (uint64_t)kit_watched;
+    mail.watched_size = (uint64_t)(kit_watched_end - kit_watched);
+    written();
     __asm__ volatile("" : : : "memory");
     *(volatile uint64_t *)&mail.magic = 0x317a7a7566787600ul;
     for (;;) {
+        /* What a target left on the stack is no part of its state, but a
+         * faulty one may read it: it is gone before the next input. */
+        uint64_t from = (uint64_t)kit_stack_guard + PAGE, length;
+        while (!(pages[from / PAGE] & DIRTY))
+            from += PAGE;
+        __asm__ volatile("mov %%rsp, %1; sub %0, %1; rep stosb" : "+D"(from), "=&c"(length) : "a"(0) : "memory");
+        if (turn) {
+            __asm__ volatile("" : : : "memory");
+            report.status = DONE;
+            ring();
+        }
         /* The point is taken here. */
         while (order.turn == turn)
             __asm__ volatile("pause");
@@ -192,9 +230,7 @@ __attribute__((noreturn, used)) void kit_main(void)
         report.status = RUNNING;
         target_input(order.input, order.length);
         report.turn = turn;
-        __asm__ volatile("" : : : "memory");
-        report.status = DONE;
-        ring();
+        report.wrote = written();
     }
 }
 
