@@ -17,8 +17,14 @@ const DISK: u64 = 64 << 20;
 const KEY: u64 = 0x9e37_79b9_7f4a_7c15;
 /// How much memory is compared at once.
 const PIECE: usize = 1 << 20;
-/// How long after it is let go the guest may take to be seen at work.
+/// How long after it is let go the guest may take to be seen at work: a
+/// later one fails the test at its end.
 const PATIENCE: Duration = Duration::from_millis(100);
+/// A guest that is not at work after this long hangs.
+const HANG: Duration = Duration::from_secs(5);
+/// How long this thread sleeps between two looks. It does not spin: that
+/// would take a processor from the guest's own on a host with few.
+const NAP: Duration = Duration::from_micros(50);
 /// The longest a single look at the guest counts for: a longer one is this
 /// thread not running, which says nothing of the guest.
 const LOOK: Duration = Duration::from_millis(2);
@@ -276,6 +282,19 @@ impl Linux {
         }
     }
 
+    /// Waits until the guest has written its disk since the point: the file
+    /// it was at, or the one after it, is synced by then.
+    fn wrote(&self, at: u64, then: &Mail) {
+        let start = Instant::now();
+        while self.mail(at).writer < then.writer + 2 {
+            if start.elapsed() > HANG {
+                self.autopsy(at);
+                panic!("the guest does not write its disk");
+            }
+            std::thread::sleep(NAP);
+        }
+    }
+
     fn mail(&self, at: u64) -> Mail {
         let mut page = [0u8; PAGE as usize];
         self.session
@@ -288,12 +307,14 @@ impl Linux {
     }
 
     /// Watches the guest until all of it got on from `then`: how long that
-    /// took, and what its page then had. A guest that does not is held as it
-    /// is, and everything known of it is said.
+    /// took, and what its page then had. One that takes longer than PATIENCE
+    /// is told of, and one that hangs is held as it is and everything known
+    /// of it said.
     fn gets_on(&self, at: u64, then: &Mail, round: usize) -> (Duration, Mail) {
         let start = Instant::now();
         let mut last = start;
         let mut watched = Duration::ZERO;
+        let mut late = false;
         loop {
             let mail = self.mail(at);
             if mail.errors != 0 {
@@ -306,11 +327,15 @@ impl Linux {
             let now = Instant::now();
             watched += (now - last).min(LOOK);
             last = now;
-            if watched > PATIENCE {
-                self.autopsy(at);
-                panic!("the guest stalled in round {round}: {then:?} -> {mail:?}");
+            if watched > PATIENCE && !late {
+                late = true;
+                println!("late in round {round}: {then:?} -> {mail:?}");
             }
-            std::thread::yield_now();
+            if watched > HANG {
+                self.autopsy(at);
+                panic!("the guest hangs in round {round}: {then:?} -> {mail:?}");
+            }
+            std::thread::sleep(NAP);
         }
     }
 
@@ -396,7 +421,7 @@ impl Linux {
         }
         println!("autopsy: chips {:x?}", state.chips);
         let console = self.console.lock().unwrap();
-        let tail = &console[console.len().saturating_sub(4096)..];
+        let tail = &console[console.len().saturating_sub(16_384)..];
         println!("autopsy: console\n{}", String::from_utf8_lossy(tail));
     }
 }
@@ -511,6 +536,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let printed = linux.console.lock().unwrap().len();
     let mut lags = Vec::with_capacity(whole);
     let mut in_flight = 0;
+    let mut late = Vec::new();
     let mut written = 0;
     let mut random = KEY;
     for round in 1..=whole + wiped + slow + plain {
@@ -530,9 +556,17 @@ async fn rewind_linux() -> anyhow::Result<()> {
         if phase == "wiped" {
             linux.wiped(at);
         }
+        // Three compared rounds of four have a write on the disk to drop, and
+        // the fourth is met wherever it is.
+        let must_write = phase == "wiped" || (phase != "plain" && round % 4 != 0);
+        if must_write && phase != "wiped" {
+            linux.wrote(at, &then);
+        }
         if phase != "plain" {
             Linux::work(&linux.session.vm, &mut now_on_disk);
-            written += usize::from(now_on_disk != disk);
+            let differs = now_on_disk != disk;
+            assert!(differs || !must_write, "nothing on the disk to drop");
+            written += usize::from(differs);
             if phase == "wiped" {
                 let superblock = &now_on_disk[1024..2048];
                 assert!(superblock.iter().all(|byte| *byte == 0), "not wiped");
@@ -571,6 +605,9 @@ async fn rewind_linux() -> anyhow::Result<()> {
             in_flight += 1;
         }
         let (after, now) = linux.gets_on(at, &then, round);
+        if after > PATIENCE {
+            late.push((round, after));
+        }
         linux.clocks(&then, &now, after, round);
         assert!(times.pages > 0, "the guest wrote nothing");
         if phase == "whole" {
@@ -593,10 +630,13 @@ async fn rewind_linux() -> anyhow::Result<()> {
         no_trend(lags);
     }
     println!("the disk had been written before {written} rewinds");
-    assert!(
-        written * 10 >= (whole + wiped + slow) * 9,
-        "too few rewinds had a write on the disk to drop"
-    );
+    // The same guest left alone, from moments as they come: what it takes to
+    // get on with no rewind before it.
+    for window in 0..rounds("VIRTAX_TRY_ALONE", 500) {
+        let from = linux.mail(at);
+        let (after, _) = linux.gets_on(at, &from, 0);
+        println!("alone_ns {window} {}", after.as_nanos());
+    }
     if let Ok(directory) = std::env::var("VIRTAX_TRY_OUT") {
         std::fs::write(format!("{directory}/point.img"), &disk)?;
         std::fs::write(format!("{directory}/back.img"), &now_on_disk)?;
@@ -613,10 +653,20 @@ async fn rewind_linux() -> anyhow::Result<()> {
         console.len() > printed + whole,
         "what the guest printed after the point is not kept"
     );
+    let said = String::from_utf8_lossy(&console).into_owned();
+    for line in said.lines().filter(|line| {
+        ["late", "watch slept", "  /proc/", "hrtimer"]
+            .iter()
+            .any(|word| line.contains(word))
+    }) {
+        println!("said {line}");
+    }
     let first = String::from_utf8_lossy(&console).into_owned();
     drop(console);
     println!("{}", &first[..first.len().min(20_000)]);
-    linux.end()
+    linux.end()?;
+    assert!(late.is_empty(), "late after a rewind: {late:?}");
+    Ok(())
 }
 
 /// Has the guest at `at` of `guest` write `pages` pages and read its disk:
