@@ -35,6 +35,8 @@ struct Mail {
     wakes: u64,
     reads: u64,
     readers: [u64; 2],
+    writer: u64,
+    wiped: u64,
 }
 
 impl Mail {
@@ -51,6 +53,8 @@ impl Mail {
             wakes: word(8),
             reads: word(9),
             readers: [word(10), word(11)],
+            writer: word(12),
+            wiped: word(14),
         }
     }
 
@@ -60,6 +64,7 @@ impl Mail {
         self.count >= then.count + 2
             && self.wakes >= then.wakes + 2
             && self.reads >= then.reads + 2
+            && self.writer > then.writer
             && self.readers.iter().zip(then.readers).all(|(a, b)| *a > b)
     }
 }
@@ -87,7 +92,7 @@ struct Linux {
     region: RegionName,
     session: Session,
     console: Arc<Mutex<Vec<u8>>>,
-    _disks: [std::fs::File; 2],
+    _disks: [std::fs::File; 3],
 }
 
 impl Linux {
@@ -113,6 +118,10 @@ impl Linux {
                 .collect();
             disk.write_all_at(&words, 0).unwrap();
         });
+        let work = sealed(c"work", |disk| {
+            let mut from = std::fs::File::open(std::env::var("VIRTAX_TRY_WORK").unwrap()).unwrap();
+            std::io::copy(&mut from, &mut &*disk).unwrap();
+        });
         let block = |name: &str| Block {
             name: BlockName::from(name),
             volume: VolumeName::from(name),
@@ -127,7 +136,7 @@ impl Linux {
             memory: Bytes(SIZE),
             blocks: Blocks {
                 first: block("root"),
-                rest: vec![block("data")],
+                rest: vec![block("data"), block("work")],
             },
             boot: virtax_machine::Boot {
                 by: By::Kernel,
@@ -148,6 +157,7 @@ impl Linux {
             files: [
                 (BlockName::from("root"), path(&root)),
                 (BlockName::from("data"), path(&data)),
+                (BlockName::from("work"), path(&work)),
             ]
             .into(),
             state: None,
@@ -182,7 +192,7 @@ impl Linux {
             region,
             session,
             console,
-            _disks: [root, data],
+            _disks: [root, data, work],
         })
     }
 
@@ -202,6 +212,26 @@ impl Linux {
                 "the guest is not up:\n{said}"
             );
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The whole of the disk the guest writes, as the guest would read it.
+    fn work(vm: &Vm, into: &mut [u8]) {
+        let disk = lock(&vm.root).disk("work").unwrap();
+        disk.read_all(into).unwrap();
+    }
+
+    /// Orders the guest to wipe its disk, and waits until it has.
+    fn wiped(&self, at: u64) {
+        let guest = &self.session.vm.maker.guest;
+        guest.write_obj(1u64, GuestAddress(at + 13 * 8)).unwrap();
+        let start = Instant::now();
+        while self.mail(at).wiped == 0 {
+            if start.elapsed() > Duration::from_secs(5) {
+                self.autopsy(at);
+                panic!("the guest does not wipe its disk");
+            }
+            std::thread::sleep(Duration::from_micros(200));
         }
     }
 
@@ -396,10 +426,11 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let whole = rounds("VIRTAX_TRY_ROUNDS", 2_000);
     let slow = rounds("VIRTAX_TRY_SLOW", 100);
     let plain = rounds("VIRTAX_TRY_PLAIN", 500);
+    let wiped = rounds("VIRTAX_TRY_WIPED", 100);
     let mut linux = Linux::boot()?;
     let at = linux.up();
     let start = Instant::now();
-    while linux.mail(at).count < 50 {
+    while linux.mail(at).count < 50 || linux.mail(at).writer < 3 {
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "the guest is slow"
@@ -407,7 +438,12 @@ async fn rewind_linux() -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(1));
     }
     let own = linux.layer(1);
-    linux.session.capture(own)?;
+    let mut disk = vec![0; DISK as usize];
+    let mut now_on_disk = disk.clone();
+    linux.session.capture_with(own, |vm| {
+        Linux::work(vm, &mut disk);
+        Ok(())
+    })?;
     let mut point = vec![0; SIZE as usize];
     let reference = linux
         .control
@@ -431,11 +467,13 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let printed = linux.console.lock().unwrap().len();
     let mut lags = Vec::with_capacity(whole);
     let mut in_flight = 0;
+    let mut written = 0;
     let mut random = KEY;
-    for round in 1..=whole + slow + plain {
+    for round in 1..=whole + wiped + slow + plain {
         let phase = match round {
             _ if round <= whole => "whole",
-            _ if round <= whole + slow => "slow",
+            _ if round <= whole + wiped => "wiped",
+            _ if round <= whole + wiped + slow => "slow",
             _ => "plain",
         };
         let late = if phase == "slow" { 2_000 } else { 0 };
@@ -445,6 +483,17 @@ async fn rewind_linux() -> anyhow::Result<()> {
             .wrapping_add(1_442_695_040_888_963_407);
         // From at once to several of the guest's rounds after it.
         std::thread::sleep(Duration::from_micros((random >> 40) % 12_000));
+        if phase == "wiped" {
+            linux.wiped(at);
+        }
+        if phase != "plain" {
+            Linux::work(&linux.session.vm, &mut now_on_disk);
+            written += usize::from(now_on_disk != disk);
+            if phase == "wiped" {
+                let superblock = &now_on_disk[1024..2048];
+                assert!(superblock.iter().all(|byte| *byte == 0), "not wiped");
+            }
+        }
         let mode = match random >> 63 {
             0 => Mode::Exact,
             _ => Mode::Fresh,
@@ -466,6 +515,12 @@ async fn rewind_linux() -> anyhow::Result<()> {
                 wrong.join("\n")
             );
             lag = compare(&saved.state, state, round).clock;
+            Linux::work(vm, &mut now_on_disk);
+            let mut sectors = disk.chunks(512).zip(now_on_disk.chunks(512));
+            if let Some(first) = sectors.position(|(then, now)| then != now) {
+                let more = sectors.filter(|(then, now)| then != now).count();
+                panic!("the disk differs in round {round}: sector {first} and {more} more");
+            }
             Ok(())
         })?;
         if phase == "slow" && times.pause >= Duration::from_micros(200) {
@@ -492,6 +547,15 @@ async fn rewind_linux() -> anyhow::Result<()> {
     super::super::virtio::block::LATE.store(0, Ordering::Relaxed);
     if lags.len() >= 2 {
         no_trend(lags);
+    }
+    println!("the disk had been written before {written} rewinds");
+    assert!(
+        written * 10 >= (whole + wiped + slow) * 9,
+        "too few rewinds had a write on the disk to drop"
+    );
+    if let Ok(directory) = std::env::var("VIRTAX_TRY_OUT") {
+        std::fs::write(format!("{directory}/point.img"), &disk)?;
+        std::fs::write(format!("{directory}/back.img"), &now_on_disk)?;
     }
     println!("in flight at the rewind: {in_flight} of {slow}");
     assert!(in_flight * 2 >= slow, "too few rewinds met a request");

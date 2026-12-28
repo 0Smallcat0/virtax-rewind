@@ -2,8 +2,10 @@
  * busy all the time and checks every answer: one process writes a file in
  * memory, reads the second disk past the page cache, sleeps on a timer and
  * counts; two more read that disk without a pause, so that requests are in
- * flight at nearly every moment the machine may be held at. What it saw is
- * on one page of memory, whose address it prints. */
+ * flight at nearly every moment the machine may be held at; one writes files
+ * on the third disk's ext4, syncs them, has them read back from the disk, and
+ * wipes that whole disk under the mounted file system when the host orders
+ * it. What they saw is on one page of memory, whose address is printed. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -25,7 +27,8 @@
 #define READERS 2
 
 /* What the host reads; rewind_linux_test.rs has the same places. */
-enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER };
+enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER,
+       WRITER = READER + READERS, ORDER, WIPED };
 
 static volatile uint64_t *mail;
 
@@ -91,6 +94,46 @@ static void reader(int which, int disk, uint64_t size)
 	}
 }
 
+static void wipe(void)
+{
+	const size_t size = 1 << 20;
+	char *zeros = pages(size);
+	int disk = open("/dev/vdc", O_WRONLY | O_DIRECT | O_SYNC);
+
+	while (disk >= 0 && write(disk, zeros, size) == (ssize_t)size)
+		;
+	printf("guest: wiped its disk\n");
+	mail[WIPED]++;
+	for (;;)
+		pause();
+}
+
+static void writer(void)
+{
+	static uint64_t wrote[16384], back[16384];
+	char path[32], other[32];
+
+	for (uint64_t round = 1;; round++) {
+		if (mail[ORDER])
+			wipe();
+		snprintf(path, sizeof path, "/mnt/file%llu", (unsigned long long)round % 7);
+		snprintf(other, sizeof other, "/mnt/dir%llu", (unsigned long long)round % 5);
+		if (rmdir(other) && errno != ENOENT)
+			wrong(40, round);
+		if (mkdir(other, 0700))
+			wrong(41, round);
+		for (int i = 0; i < 16384; i++)
+			wrote[i] = round * KEY - i;
+		int file = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+		if (file < 0 || write(file, wrote, sizeof wrote) != sizeof wrote || fsync(file) ||
+		    posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED) ||
+		    pread(file, back, sizeof back, 0) != sizeof back || memcmp(wrote, back, sizeof back))
+			wrong(42, round);
+		close(file);
+		mail[WRITER]++;
+	}
+}
+
 static void put(const char *path, const char *text)
 {
 	int file = open(path, O_WRONLY);
@@ -113,6 +156,8 @@ int main(void)
 		return 1;
 	setvbuf(stdout, 0, _IOLBF, 0);
 	put("/proc/sys/vm/compact_unevictable_allowed", "0");
+	if (mount("/dev/vdc", "/mnt", "ext4", 0, 0))
+		perror("guest: /mnt");
 	mail = pages(PAGE);
 	mail[SELF] = physical(mail);
 	disk = open("/dev/vdb", O_RDONLY | O_DIRECT);
@@ -124,6 +169,8 @@ int main(void)
 	for (int i = 0; i < READERS; i++)
 		if (!fork())
 			reader(i, disk, size);
+	if (!fork())
+		writer();
 	uint64_t *into = pages(16384);
 	mail[MAGIC] = KEY;
 	printf("guest: up, its page is at %#llx\n", (unsigned long long)mail[SELF]);

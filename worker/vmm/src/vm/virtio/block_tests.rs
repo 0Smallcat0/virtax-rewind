@@ -54,8 +54,7 @@ fn a_well_made_read_is_answered_with_its_sector_and_its_status() {
     read_request(&memory, 3);
     let used = handle(
         &memory,
-        &file,
-        8,
+        &Disk::new(file.try_clone().unwrap()).unwrap(),
         &[0; ID_BYTES],
         &chain(
             Descriptor::new(HEADER_AT, 16, 0, 0),
@@ -108,8 +107,7 @@ fn a_chain_whose_header_or_status_is_not_as_the_device_needs_is_left_unanswered(
         memory.write_obj(0u8, GuestAddress(DATA_AT)).unwrap();
         let used = handle(
             &memory,
-            &file,
-            8,
+            &Disk::new(file.try_clone().unwrap()).unwrap(),
             &[0; ID_BYTES],
             &chain(
                 header,
@@ -128,6 +126,18 @@ fn a_chain_whose_header_or_status_is_not_as_the_device_needs_is_left_unanswered(
 }
 
 #[test]
+fn a_disk_that_a_thread_still_has_is_not_put_back() {
+    let (_kept, file) = disk();
+    let mut block = Block::new(&BlockName::from("data"), file, 1).unwrap();
+    block.keep_writes().unwrap();
+    block.keep_point().unwrap();
+    let held = block.disk.clone();
+    assert!(block.rewind().is_err());
+    drop(held);
+    block.rewind().unwrap();
+}
+
+#[test]
 fn data_that_goes_against_its_request_fails_it_and_moves_nothing() {
     let memory = memory();
     let (_kept, file) = disk();
@@ -135,8 +145,7 @@ fn data_that_goes_against_its_request_fails_it_and_moves_nothing() {
     memory.write_obj(0u8, GuestAddress(DATA_AT)).unwrap();
     let used = handle(
         &memory,
-        &file,
-        8,
+        &Disk::new(file.try_clone().unwrap()).unwrap(),
         &[0; ID_BYTES],
         &chain(
             Descriptor::new(HEADER_AT, 16, 0, 0),
@@ -150,8 +159,7 @@ fn data_that_goes_against_its_request_fails_it_and_moves_nothing() {
     memory.write_obj(1u32, GuestAddress(HEADER_AT)).unwrap();
     let used = handle(
         &memory,
-        &file,
-        8,
+        &Disk::new(file.try_clone().unwrap()).unwrap(),
         &[0; ID_BYTES],
         &chain(
             Descriptor::new(HEADER_AT, 16, 0, 0),

@@ -1,5 +1,6 @@
 pub mod balloon;
 pub mod block;
+pub mod layers;
 #[cfg(test)]
 mod loop_bench;
 pub mod mem;
@@ -183,6 +184,23 @@ pub enum Unjoined {
 pub trait Backend: Send {
     fn immutable_block(&self) -> bool {
         false
+    }
+    /// Has the backend keep what the machine writes on it from now on, for
+    /// a point to come. Like the two that follow, asked with nothing of the
+    /// backend running; one the machine writes nothing on has nothing to do.
+    fn keep_writes(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Makes what the backend holds now what [`Backend::rewind`] goes back to.
+    fn keep_point(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn rewind(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    #[cfg(test)]
+    fn disk(&self) -> Option<Arc<layers::Disk>> {
+        None
     }
     fn id(&self) -> u16;
     fn class(&self) -> u32;
@@ -1170,6 +1188,7 @@ impl Transport {
             let _ = kick.read();
         }
         self.msix.forget_raised();
+        self.backend.rewind()?;
         let (positions, placed) = self.take_back(device)?;
         let name = &self.label.name;
         anyhow::ensure!(placed, "KVM does not take the notifications of {name} back");
@@ -1255,6 +1274,19 @@ fn vendor(kind: u8, offset: u64, size: u64, multiplier: Option<u32>) -> Vec<u8> 
 impl Function for Transport {
     fn check_point(&self) -> anyhow::Result<()> {
         Self::check_point(self)
+    }
+
+    fn keep_writes(&mut self) -> anyhow::Result<()> {
+        self.backend.keep_writes()
+    }
+
+    fn keep_point(&mut self) -> anyhow::Result<()> {
+        self.backend.keep_point()
+    }
+
+    #[cfg(test)]
+    fn disk(&self) -> Option<Arc<layers::Disk>> {
+        self.backend.disk()
     }
 
     fn give_way(&mut self, device: &saved::Device) {

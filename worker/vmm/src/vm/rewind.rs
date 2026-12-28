@@ -96,7 +96,11 @@ impl Session {
             "rewind needs one fixed CPU, fixed RAM, kernel boot, no assets or network"
         );
         let built = Built::boot(setup)?;
-        lock(&built.root).check_point()?;
+        {
+            let mut root = lock(&built.root);
+            root.check_point()?;
+            root.keep_writes()?;
+        }
         let memory::Giver::Release(memory) = built.giver.as_ref() else {
             anyhow::bail!("rewind requires a releasable layer")
         };
@@ -154,6 +158,7 @@ impl Session {
             return Err(refused.context("no point is taken"));
         }
         parked(&self.vm)?;
+        lock(&self.vm.root).keep_point()?;
         let state = self.vm.save()?;
         let clocks = lock(&self.vm.still).take().context("clock not held")?;
         let source = &self.source;
