@@ -1,0 +1,164 @@
+/* The first process of a Linux guest that is rewound. It keeps its devices
+ * busy all the time and checks every answer: one process writes a file in
+ * memory, reads the second disk past the page cache, sleeps on a timer and
+ * counts; two more read that disk without a pause, so that requests are in
+ * flight at nearly every moment the machine may be held at. What it saw is
+ * on one page of memory, whose address it prints. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <linux/fs.h>
+#include <x86intrin.h>
+
+#define PAGE 4096
+#define KEY 0x9e3779b97f4a7c15ull
+#define READERS 2
+
+/* What the host reads; rewind_linux_test.rs has the same places. */
+enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER };
+
+static volatile uint64_t *mail;
+
+static void wrong(int code, uint64_t detail)
+{
+	if (!__atomic_fetch_add(&mail[ERRORS], 1, __ATOMIC_SEQ_CST))
+		mail[CODE] = code;
+	printf("guest: check %d failed, %#llx, errno %d\n", code, (unsigned long long)detail, errno);
+}
+
+static uint64_t now(clockid_t clock)
+{
+	struct timespec t;
+
+	clock_gettime(clock, &t);
+	return t.tv_sec * 1000000000ull + t.tv_nsec;
+}
+
+static void *pages(size_t size)
+{
+	void *at = mmap(0, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+
+	if (at == MAP_FAILED || mlock(at, size)) {
+		perror("guest: memory");
+		exit(1);
+	}
+	return at;
+}
+
+static uint64_t physical(volatile void *at)
+{
+	uint64_t entry = 0;
+	int map = open("/proc/self/pagemap", O_RDONLY);
+
+	if (map < 0 || pread(map, &entry, 8, (uintptr_t)at / PAGE * 8) != 8)
+		perror("guest: pagemap");
+	close(map);
+	return entry >> 63 ? (entry & ((1ull << 55) - 1)) * PAGE : 0;
+}
+
+static void check_disk(int disk, uint64_t *into, uint64_t at, size_t size, int code)
+{
+	if (pread(disk, into, size, at) != (ssize_t)size) {
+		wrong(code, at);
+		return;
+	}
+	for (size_t i = 0; i < size / 8; i++)
+		if (into[i] != ((at + i * 8) ^ KEY)) {
+			wrong(code + 1, at + i * 8);
+			return;
+		}
+}
+
+static void reader(int which, int disk, uint64_t size)
+{
+	uint64_t *into = pages(65536), at = size / READERS * which;
+
+	for (;;) {
+		memset(into, 0, 65536);
+		check_disk(disk, into, at, 65536, 10);
+		at = (at + 65536) % size;
+		mail[READER + which]++;
+	}
+}
+
+static void put(const char *path, const char *text)
+{
+	int file = open(path, O_WRONLY);
+
+	if (file < 0 || write(file, text, strlen(text)) < 0)
+		perror(path);
+	close(file);
+}
+
+int main(void)
+{
+	uint64_t size = 0, random = 1, last[3] = { 0 };
+	static uint64_t wrote[8192], back[8192];
+	int file, disk;
+
+	mount("proc", "/proc", "proc", 0, 0);
+	mount("dev", "/dev", "devtmpfs", 0, 0);
+	mount("tmp", "/tmp", "tmpfs", 0, 0);
+	freopen("/dev/console", "w", stdout);
+	freopen("/dev/console", "w", stderr);
+	setvbuf(stdout, 0, _IOLBF, 0);
+	put("/proc/sys/vm/compact_unevictable_allowed", "0");
+	mail = pages(PAGE);
+	mail[SELF] = physical(mail);
+	disk = open("/dev/vdb", O_RDONLY | O_DIRECT);
+	file = open("/tmp/file", O_RDWR | O_CREAT, 0600);
+	if (disk < 0 || file < 0 || ioctl(disk, BLKGETSIZE64, &size) || !mail[SELF]) {
+		perror("guest: start");
+		pause();
+	}
+	for (int i = 0; i < READERS; i++)
+		if (!fork())
+			reader(i, disk, size);
+	uint64_t *into = pages(16384);
+	mail[MAGIC] = KEY;
+	printf("guest: up, its page is at %#llx\n", (unsigned long long)mail[SELF]);
+	for (uint64_t round = 1;; round++) {
+		uint64_t times[3];
+		struct timespec tick = { 0, 1000000 };
+
+		for (int i = 0; i < 8192; i++)
+			wrote[i] = round * KEY + i;
+		if (pwrite(file, wrote, sizeof wrote, 0) != sizeof wrote ||
+		    pread(file, back, sizeof back, 0) != sizeof back || memcmp(wrote, back, sizeof back))
+			wrong(1, round);
+		random = random * 6364136223846793005ull + 1442695040888963407ull;
+		memset(into, 0, 16384);
+		check_disk(disk, into, (random >> 33) % (size / 16384) * 16384, 16384, 20);
+		mail[READS]++;
+		uint64_t before = now(CLOCK_MONOTONIC);
+		if (nanosleep(&tick, 0))
+			wrong(2, round);
+		times[0] = now(CLOCK_MONOTONIC);
+		times[1] = now(CLOCK_BOOTTIME);
+		times[2] = __rdtsc();
+		if (times[0] < before + 1000000)
+			wrong(3, times[0] - before);
+		mail[WAKES]++;
+		for (int i = 0; i < 3; i++) {
+			if (times[i] < last[i])
+				wrong(30 + i, last[i] - times[i]);
+			mail[MONOTONIC + i] = last[i] = times[i];
+		}
+		if (round % 64 == 0) {
+			if (physical(mail) != mail[SELF])
+				wrong(4, physical(mail));
+			printf("guest: round %llu\n", (unsigned long long)round);
+		}
+		__atomic_store_n(&mail[COUNT], round, __ATOMIC_SEQ_CST);
+	}
+}

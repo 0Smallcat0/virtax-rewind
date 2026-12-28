@@ -5,22 +5,7 @@ set -euo pipefail
 out="$RUNNER_TEMP/results"
 since=$(date '+%Y-%m-%d %H:%M:%S')
 
-# The test executable of one package's test target.
-executable() {
-    jq -ser --arg name "$1" '[.[] | select(.target.name == $name and .executable != null) | .executable] | if length == 1 then .[0] else error("ambiguous test executable") end'
-}
-# The module cargo built for the package's tests, from its build script.
-module() {
-    jq -ser '[.[] | select(.reason == "build-script-executed" and (.package_id | contains("worker/kernel"))) | .out_dir] | last' | sed 's|$|/module/virtax_host.ko|'
-}
-load() {
-    for _ in $(seq 20); do
-        ! grep -q '^virtax_host ' /proc/modules || sudo rmmod virtax_host || { sleep 1; continue; }
-        break
-    done
-    sudo insmod "$1"
-    echo "loaded $(sha256sum "$1")"
-}
+source rewind-ci/module.sh
 sweep() {
     sudo timeout 600 "$frozen" --ignored --nocapture --exact a_release_is_timed_by_size_and_by_pages_written >"$out/sweep-$1.log" 2>&1 || {
         grep -v '^sweep_ns' "$out/sweep-$1.log" | tail -30
@@ -56,5 +41,4 @@ PY
 sudo timeout 300 "$frozen" --ignored --nocapture --exact release_returns_every_page_to_one_point >"$out/b-tree.log" 2>&1 || { tail -30 "$out/b-tree.log"; exit 1; }
 tail -3 "$out/b-tree.log"
 
-sudo journalctl -k --since "$since" --no-pager | grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' | tee "$out/kernel.log" || true
-test ! -s "$out/kernel.log"
+quiet_kernel "$since"

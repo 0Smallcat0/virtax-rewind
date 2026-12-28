@@ -69,6 +69,17 @@ c)
 d)
     bash rewind-ci/release.sh
     ;;
+linux)
+    bash rewind-ci/linux.sh
+    ;;
+build)
+    # Compiles every test of the vmm and runs those that need no machine.
+    source rewind-ci/module.sh
+    rig=$(vmm_tests)
+    timeout 600 "$rig" vm:: >"$out/build.log" 2>&1 || { grep -A40 '^failures:' "$out/build.log" | cut -c1-400; exit 1; }
+    tail -3 "$out/build.log"
+    gcc -Wall -Werror -static -O2 -o "$RUNNER_TEMP/init" rewind-ci/guest.c
+    ;;
 suite)
     bash rewind-ci/suite.sh
     ;;

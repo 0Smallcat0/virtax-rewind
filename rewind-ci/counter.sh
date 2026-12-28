@@ -4,15 +4,14 @@ out="$RUNNER_TEMP/results"
 as --64 -o "$RUNNER_TEMP/counter.o" rewind-ci/counter.S
 ld -m elf_x86_64 -nostdlib -Ttext=0x101000 -o "$RUNNER_TEMP/counter" "$RUNNER_TEMP/counter.o"
 readelf -l "$RUNNER_TEMP/counter"
-build() {
-    cargo test --locked -p virtax-vmm --lib --no-run --message-format=json-render-diagnostics |
-        jq -ser '[.[] | select(.target.name == "virtax_vmm" and .executable != null) | .executable] | if length == 1 then .[0] else error("ambiguous test executable") end'
-}
+source rewind-ci/module.sh
+since=$(date '+%Y-%m-%d %H:%M:%S')
+ours
 counter() {
     sudo env VIRTAX_TRY_KERNEL="$RUNNER_TEMP/counter" timeout "$1" "$rig" \
         --ignored --nocapture --exact vm::rewind::tests::rewind_counter
 }
-rig=$(build)
+rig=$(vmm_tests)
 counter 1100 >"$out/c.log" 2>&1 || { tail -25 "$out/c.log" | cut -c1-500; exit 1; }
 tail -9 "$out/c.log"
 grep '^rewind_ns ' "$out/c.log" | cut -d' ' -f2- | tr ' ' ',' > "$out/c.csv"
@@ -26,7 +25,7 @@ mutate() {
     if [[ "$name" == no-release && -n "$MUTANT" ]]; then
         test "$(sha256sum "$file" | cut -d' ' -f1)" = "$MUTANT"
     fi
-    rig=$(build)
+    rig=$(vmm_tests)
     counter 60 >"$out/$name.log" 2>&1 || rc=$?
     git restore -- "$file"
     if [[ "$name" == no-park ]]; then
@@ -43,3 +42,4 @@ mutate no-park "$dir/rewind.rs" '/^        self\.park_for_rewind()?;/d' 'CPU not
 mutate no-registers "$dir/arch/x86_64/state.rs" '/vcpu.set_regs(\&read(\&saved.regs/,+1d' 'registers in round 1$'
 mutate no-events "$dir/arch/x86_64/state.rs" '/vcpu.set_vcpu_events(\&events)/,+1d' 'events in round 1$|guest stalled'
 mutate no-clock "$dir/arch/x86_64/state.rs" '/run_on(vm, vcpus, \&target)?;/d' 'TSC drift'
+quiet_kernel "$since"

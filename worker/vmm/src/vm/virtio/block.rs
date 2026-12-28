@@ -267,6 +267,11 @@ impl Serving {
     }
 }
 
+/// For a test: how long in microseconds a request taken off its ring waits
+/// before it is carried out, as on a slow disk.
+#[cfg(test)]
+pub static LATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn notify(interrupt: &Interrupt) {
     interrupt.trigger();
 }
@@ -306,6 +311,10 @@ fn handle(
     ) else {
         return 0;
     };
+    #[cfg(test)]
+    std::thread::sleep(std::time::Duration::from_micros(
+        LATE.load(std::sync::atomic::Ordering::Relaxed),
+    ));
     let mut written = 0u32;
     let outcome = match Request::from(kind) {
         Request::In => transfer(memory, file, sectors, sector, data, Direction::In)

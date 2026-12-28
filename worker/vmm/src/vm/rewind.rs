@@ -6,7 +6,7 @@ use anyhow::{Context, ensure};
 use virtax_host_module::{Control, Memory, MemoryLayerName, MemoryName, PAGE, RegionName};
 
 use super::{
-    Backing, Built, EventFd, How, Setup, Shape, Vm, Wanted, arch, comeback, lock, memory, saved,
+    Backing, Built, How, Setup, Shape, Vm, Wanted, arch, comeback, hotplug, lock, memory, saved,
     serial, vcpu,
 };
 use crate::fitting::Boot;
@@ -34,7 +34,6 @@ struct Source {
     name: MemoryName,
     region: RegionName,
     memory: std::sync::Arc<Memory>,
-    interrupt: EventFd,
     out: serial::Output,
     boot: Boot,
 }
@@ -43,7 +42,10 @@ struct Point {
     state: saved::State,
     clocks: arch::Still,
     own: MemoryLayerName,
-    emitted: u64,
+    /// What the machine was told on its registers and had not read, which a
+    /// saved state leaves out.
+    hotplug: hotplug::Noted,
+    presence: Vec<u32>,
 }
 
 /// Keeping the Vm private also excludes console input, vsock connectors,
@@ -94,7 +96,7 @@ impl Session {
             "rewind needs one fixed CPU, fixed RAM, kernel boot, no assets or network"
         );
         let built = Built::boot(setup)?;
-        lock(&built.root).check_rewind()?;
+        lock(&built.root).check_point()?;
         let memory::Giver::Release(memory) = built.giver.as_ref() else {
             anyhow::bail!("rewind requires a releasable layer")
         };
@@ -111,11 +113,11 @@ impl Session {
             name,
             region: row.region,
             memory: memory.clone(),
-            interrupt: built.interrupt.try_clone()?,
             out: built.out.clone(),
             boot: built.fittings.boot.clone(),
         };
         source.check(&row.own)?;
+        *lock(&built.serial) = serial::Port::new(raise(&built.vm), source.out.clone());
         let vm = built.finish(Wanted::Run, How::Booted)?;
         Ok(Self {
             vm,
@@ -126,6 +128,9 @@ impl Session {
     }
 
     /// The caller chooses a new layer name. Exactly one point per session.
+    /// Refused while a device waits for its driver to reset it or is of a
+    /// kind that cannot go back: the machine then runs on, and may be asked
+    /// again.
     pub fn capture(&mut self, own: MemoryLayerName) -> anyhow::Result<()> {
         self.capture_with(own, |_| Ok(()))
     }
@@ -141,19 +146,28 @@ impl Session {
         );
         self.failed = true;
         self.vm.park_for_rewind()?;
+        let fit = lock(&self.vm.root).check_point();
+        if let Err(refused) = fit {
+            let clocks = lock(&self.vm.still).take().context("clock not held")?;
+            self.vm.continue_from(&clocks)?;
+            self.failed = false;
+            return Err(refused.context("no point is taken"));
+        }
         parked(&self.vm)?;
         let state = self.vm.save()?;
         let clocks = lock(&self.vm.still).take().context("clock not held")?;
         let source = &self.source;
         source.control.freeze(&source.region, &own)??;
         source.check(&own)?;
-        let emitted = source.out.emitted();
+        let hotplug = self.vm.hotplug.noted();
+        let presence = self.vm.presence.noted();
         self.vm.continue_from(&clocks)?;
         self.point = Some(Point {
             state,
             clocks,
             own,
-            emitted,
+            hotplug,
+            presence,
         });
         self.failed = false;
         Ok(())
@@ -181,20 +195,39 @@ impl Session {
     }
 }
 
+fn raise(vm: &std::sync::Arc<kvm_ioctls::VmFd>) -> serial::Raise {
+    serial::Raise::Line(vm.clone(), arch::SERIAL_INTERRUPT)
+}
+
 impl Vm {
+    /// Holds the machine with nothing of it on its way: its processors out of
+    /// KVM, each exit carried out; its clocks read; and every thread that
+    /// serves a device joined, with what it was writing written. So a request
+    /// in flight is either answered before the point (or before the rewind,
+    /// which drops the answer with the memory) or still on its ring.
     fn park_for_rewind(&self) -> anyhow::Result<()> {
         ensure!(self.pause() == vcpu::Paused::Whole, "CPU ended");
         ensure!(self.processors.settled(), "incomplete KVM exit");
         ensure!(lock(&self.still).is_some(), "cannot hold clocks");
-        let mut root = lock(&self.root);
-        root.check_rewind()?;
-        root.quiesce()
+        let ending = {
+            let mut root = lock(&self.root);
+            root.quiesce()?;
+            root.ending()
+        };
+        ending.end();
+        Ok(())
     }
 
     fn continue_from(&self, clocks: &arch::Still) -> anyhow::Result<()> {
         self.with_vcpus(|vm, cpus| arch::run_on(vm, cpus, clocks))?;
         self.maker.joins.let_go();
-        lock(&self.root).thaw();
+        {
+            let mut root = lock(&self.root);
+            root.thaw();
+            let mut stopped = root.lost();
+            stopped.extend(root.reset());
+            ensure!(stopped.is_empty(), "devices do not go on: {stopped:?}");
+        }
         self.paused.send_replace(false);
         self.processors.resume();
         self.running.set(true);
@@ -216,14 +249,11 @@ impl Vm {
             *self.paused.borrow() && lock(&self.still).is_some(),
             "CPU not parked"
         );
-        ensure!(
-            source.out.emitted() == point.emitted,
-            "console output cannot be withdrawn"
-        );
         let state = &point.state;
         let legacy = state.legacy.as_ref().context("missing legacy state")?;
         let chips = state.chips.as_ref().context("missing IRQ chips")?;
         let start = Instant::now();
+        self.with_vcpus(|_, cpus| arch::rewind_wall_clock(cpus[0], &state.processors[0]))?;
         source.check(&point.own)?;
         times.pages = source.memory.release(0, self.size / PAGE)?;
         source.check(&point.own)?;
@@ -232,20 +262,23 @@ impl Vm {
         let start = Instant::now();
         {
             let mut root = lock(&self.root);
-            root.restore_owing(&state.devices, &state.owed)?;
+            root.rewind(&state.devices)?;
             root.set_address(legacy.pci_address);
-            root.check_rewind()?;
         }
-        self.hotplug.clear_generation();
+        self.hotplug.note_again(&point.hotplug);
+        self.presence.note_again(&point.presence)?;
+        // The port comes back before the interrupt controllers do: it raises
+        // its line as it is made again, and what it raised at the point is in
+        // their state already. What it printed since the point stays printed.
+        *lock(&self.serial) = serial::Port::restore(
+            legacy.serial.as_ref().context("missing UART")?,
+            raise(&self.vm),
+            source.out.clone(),
+        )?;
         arch::restore_chips(&self.vm, &self.irqchip, chips)?;
         lock(&self.clock).set_index(u8::try_from(legacy.clock_index)?);
         lock(&self.clock).set_setting(legacy.clock_setting);
         lock(&self.timer).set_count(legacy.timer);
-        *lock(&self.serial) = serial::Port::restore(
-            legacy.serial.as_ref().context("missing UART")?,
-            source.interrupt.try_clone()?,
-            source.out.clone(),
-        )?;
         times.devices = start.elapsed();
         let start = Instant::now();
         let clocks = self.with_vcpus(|vm, cpus| {
@@ -278,3 +311,7 @@ impl Vm {
 #[cfg(test)]
 #[path = "rewind_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "rewind_linux_test.rs"]
+mod linux_tests;
