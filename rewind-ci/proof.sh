@@ -69,5 +69,8 @@ c)
 d)
     bash rewind-ci/release.sh
     ;;
+suite)
+    bash rewind-ci/suite.sh
+    ;;
 *) exit 2 ;;
 esac

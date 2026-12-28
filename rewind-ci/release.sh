@@ -1,6 +1,6 @@
 #!/bin/bash
-# Times a release by the size of the memory on the module of the release and on
-# the one of this tree, then runs the module's own suite on this tree's.
+# Times a release by the size of the memory on the module of v0.1.25 and on the
+# one of this tree, then runs proof b on this tree's.
 set -euo pipefail
 out="$RUNNER_TEMP/results"
 since=$(date '+%Y-%m-%d %H:%M:%S')
@@ -32,11 +32,8 @@ sweep() {
 
 frozen=$(cargo test --locked -p virtax-vmm --test frozen --no-run --message-format=json-render-diagnostics | executable frozen)
 cargo test --locked -p virtax-host-module --test memory --no-run --message-format=json-render-diagnostics >"$RUNNER_TEMP/shipped.json"
-VIRTAX_MODULE_TEST_HOOKS=1 CARGO_TARGET_DIR=target/module-hooks cargo test --locked -p virtax-host-module --test memory --no-run --message-format=json-render-diagnostics >"$RUNNER_TEMP/hooks.json"
 shipped=$(module <"$RUNNER_TEMP/shipped.json")
-hooks=$(module <"$RUNNER_TEMP/hooks.json")
-suite=$(executable memory <"$RUNNER_TEMP/hooks.json")
-test -f "$shipped" -a -f "$hooks"
+test -f "$shipped"
 
 sudo systemctl stop 'virtax*'
 grep '^virtax_host ' /proc/modules
@@ -59,10 +56,5 @@ PY
 sudo timeout 300 "$frozen" --ignored --nocapture --exact release_returns_every_page_to_one_point >"$out/b-tree.log" 2>&1 || { tail -30 "$out/b-tree.log"; exit 1; }
 tail -3 "$out/b-tree.log"
 
-load "$hooks"
-rc=0
-sudo env VIRTAX_TRY_DIR="$RUNNER_TEMP" timeout 900 "$suite" --ignored --nocapture --test-threads 1 >"$out/suite.log" 2>&1 || rc=$?
-grep -E '^test result|^    [a-z_]+::|FAILED' "$out/suite.log" || true
 sudo journalctl -k --since "$since" --no-pager | grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' | tee "$out/kernel.log" || true
 test ! -s "$out/kernel.log"
-exit "$rc"
