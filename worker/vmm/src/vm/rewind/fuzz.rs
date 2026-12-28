@@ -24,6 +24,7 @@ use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 use super::{Mode, Session, Times};
 use crate::fitting::{Boot, Fittings, InterruptController};
 use crate::storage::Storage;
+use crate::vm::kept::Kept;
 use crate::vm::{Backing, Beginning, Setup, Vm, serial, vcpu};
 
 /// The guest's memory; it maps this much and nothing beyond.
@@ -300,7 +301,8 @@ impl Rig {
         let region = control.create(Bytes(SIZE), &[], &names.layer("base")?)??;
         let memory = names.memory("base")?;
         control.map(&region.name, &memory, Bytes(0))??;
-        let session = Session::boot(parts.setup(&Backing::Module(memory)))?;
+        let mut session = Session::boot(parts.setup(&Backing::Module(memory)))?;
+        session.kept = Kept::of(SIZE).varied();
         let bell = EventFd::new(EFD_NONBLOCK)?;
         listen(&session.vm, &bell)?;
         let began = Instant::now();

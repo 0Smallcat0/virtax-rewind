@@ -44,6 +44,8 @@ pub struct Kept {
     then: u32,
     /// What there was to learn at the last rewind (`learns`).
     last: u64,
+    /// The work differs a little every time (`varied`).
+    varied: bool,
 }
 
 #[derive(Default)]
@@ -67,6 +69,18 @@ impl Kept {
             wait: 0,
             then: 1,
             last: 0,
+            varied: false,
+        }
+    }
+
+    /// For a guest that runs something else after every rewind, as a fuzzer's
+    /// does: what one round writes says little of the next, so that a change
+    /// is no reason to learn at once, few pages are worth learning about, and
+    /// a page is kept for longer without being written.
+    pub fn varied(self) -> Self {
+        Self {
+            varied: true,
+            ..self
         }
     }
 
@@ -109,7 +123,8 @@ impl Kept {
                 };
             }
         }
-        self.pages.retain(|page| page.idle < IDLE);
+        let idle = if self.varied { IDLE * 8 } else { IDLE };
+        self.pages.retain(|page| page.idle < idle);
         let mut from = 0;
         for page in &self.pages {
             if page.index > from {
@@ -154,11 +169,12 @@ impl Kept {
         if self.most == 0 {
             return false;
         }
-        if amiss <= FEW || amiss > last * 4 + FEW {
+        let few = if self.varied { 0 } else { FEW };
+        if !self.varied && (amiss <= few || amiss > last * 4 + few) {
             self.wait = 0;
             self.then = 1;
         }
-        if amiss <= FEW {
+        if amiss <= few {
             return false;
         }
         if self.wait > 0 {
@@ -192,6 +208,16 @@ mod tests {
         assert!(kept.learns(1_000));
         assert!(!kept.learns(FEW));
         assert!(kept.learns(FEW + 1));
+    }
+
+    #[test]
+    fn a_guest_of_varied_work_is_learned_from_ever_more_seldom_whatever_it_does() {
+        let mut kept = Kept::at_most(100).varied();
+        let learned: Vec<_> = (0..70)
+            .filter(|round| kept.learns(if round % 3 == 0 { 5 } else { 500 }))
+            .collect();
+        assert_eq!(learned, [0, 2, 5, 10, 19, 36, 69]);
+        assert!(!kept.learns(0));
     }
 
     #[test]

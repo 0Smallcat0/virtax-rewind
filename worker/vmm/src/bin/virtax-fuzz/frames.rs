@@ -70,7 +70,8 @@ pub fn change(
             let count = 1 + rng.below(others.len() - from);
             frames.splice(at..at, others.into_iter().skip(from).take(count));
         }
-        5 => frames[at].rest = (rng.next() as u16) & !LENGTH,
+        // Few bits rather than many: they are often a time to wait.
+        5 => frames[at].rest = (rng.next() & rng.next()) as u16 & !LENGTH,
         _ => {
             let data = &mut frames[at].data;
             let length = data.len();

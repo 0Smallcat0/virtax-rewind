@@ -130,6 +130,7 @@ struct Campaign {
     /// The time spent in each part of an execution, over all of them.
     sum: [Duration; 3],
     pages: u64,
+    copied: u64,
     /// How often the guest was rewound for an input.
     rewinds: u64,
 }
@@ -166,7 +167,7 @@ pub fn main() -> anyhow::Result<()> {
     let mut rows = std::io::BufWriter::new(std::fs::File::create(flags.out.join("times.csv"))?);
     writeln!(
         rows,
-        "execution,back_ns,run_ns,clear_ns,pause_ns,memory_ns,devices_ns,processors_ns,resume_ns,pages"
+        "execution,back_ns,run_ns,clear_ns,pause_ns,memory_ns,devices_ns,processors_ns,resume_ns,pages,copied"
     )?;
     let most = rig.most();
     let frames = flags.frames;
@@ -182,6 +183,7 @@ pub fn main() -> anyhow::Result<()> {
         rows,
         sum: [Duration::ZERO; 3],
         pages: 0,
+        copied: 0,
         rewinds: 0,
     };
     match campaign.flags.reset {
@@ -311,13 +313,14 @@ impl Campaign {
         let none = Default::default();
         let parts = took.rewind.as_ref().unwrap_or(&none);
         self.pages += parts.pages;
+        self.copied += parts.copied;
         self.rewinds += u64::from(took.rewind.is_some());
         if self.executions > self.flags.rows {
             return Ok(());
         }
         writeln!(
             self.rows,
-            "{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{}",
             self.executions,
             took.back.as_nanos(),
             took.run.as_nanos(),
@@ -327,7 +330,8 @@ impl Campaign {
             parts.devices.as_nanos(),
             parts.processors.as_nanos(),
             parts.resume.as_nanos(),
-            parts.pages
+            parts.pages,
+            parts.copied
         )?;
         Ok(())
     }
@@ -338,7 +342,7 @@ impl Campaign {
         let false_ones = self.crashes.values().filter(|found| !found.real);
         let mean = |sum: Duration| sum.as_secs_f64() * 1e6 / self.executions.max(1) as f64;
         println!(
-            "campaign reset={} blind={} seed={} executions={} seconds={:.3} per_second={:.0} found_execution={} found_seconds={} false_places={} false_crashes={} hidden={hidden} hangs={} rewinds={} edges={} of={} corpus={} back_us={:.1} run_us={:.1} clear_us={:.1} pages={:.1}",
+            "campaign reset={} blind={} seed={} executions={} seconds={:.3} per_second={:.0} found_execution={} found_seconds={} false_places={} false_crashes={} hidden={hidden} hangs={} rewinds={} edges={} of={} corpus={} back_us={:.1} run_us={:.1} clear_us={:.1} pages={:.1} copied={:.1}",
             self.flags
                 .reset
                 .to_possible_value()
@@ -365,6 +369,7 @@ impl Campaign {
             mean(self.sum[1]),
             mean(self.sum[2]),
             self.pages as f64 / self.executions.max(1) as f64,
+            self.copied as f64 / self.executions.max(1) as f64,
         );
         let corpus = self.flags.out.join("corpus");
         std::fs::create_dir_all(&corpus)?;

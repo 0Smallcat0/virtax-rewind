@@ -70,7 +70,7 @@ run "$name" "$((seconds + 600))" "${inputs[@]}" --reset "$reset" --seconds "$sec
 # Only these numbers: whether it crashed or hung is not for this log.
 awk -v name="$name" '/^campaign/ {
     for (i = 2; i <= NF; i++) { split($i, a, "="); v[a[1]] = a[2] }
-    n = split("seed executions seconds per_second edges of corpus back_us run_us clear_us pages", keys, " ")
+    n = split("seed executions seconds per_second edges of corpus back_us run_us clear_us pages copied", keys, " ")
     head = "name"; row = name
     for (i = 1; i <= n; i++) { head = head "," keys[i]; row = row "," v[keys[i]] }
     print head; print row
