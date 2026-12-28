@@ -89,6 +89,8 @@ suite)
 fuzz)
     if [[ "${FILTER:-}" == lwip* ]]; then
         bash rewind-ci/fuzz-lwip.sh
+    elif [[ "${FILTER:-}" == linux* ]]; then
+        bash rewind-ci/fuzz-linux.sh
     else
         bash rewind-ci/fuzz.sh
     fi

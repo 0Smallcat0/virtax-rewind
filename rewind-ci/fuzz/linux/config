@@ -1,0 +1,36 @@
+# The options of the fuzzed kernel over tinyconfig. Every line must hold in
+# what the kernel resolves, or the build stops and says which. What the
+# machine needs is what guest/linux asks for, without what it has no use for
+# here: one processor, no PCI, no network, no user space.
+CONFIG_64BIT=y
+CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y
+CONFIG_HYPERVISOR_GUEST=y
+CONFIG_PARAVIRT=y
+CONFIG_KVM_GUEST=y
+CONFIG_ACPI=y
+CONFIG_HIGH_RES_TIMERS=y
+CONFIG_HZ_100=y
+CONFIG_PRINTK=y
+CONFIG_TTY=y
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_KALLSYMS=y
+CONFIG_BUG=y
+CONFIG_DEBUG_BUGVERBOSE=y
+CONFIG_UNWINDER_FRAME_POINTER=y
+# CONFIG_SLUB_TINY is not set
+# CONFIG_RANDOMIZE_BASE is not set
+# CONFIG_RELOCATABLE is not set
+# The first is what the second was called in 6.6.
+# CONFIG_SPECULATION_MITIGATIONS is not set
+# CONFIG_CPU_MITIGATIONS is not set
+CONFIG_KASAN=y
+CONFIG_KASAN_GENERIC=y
+CONFIG_KASAN_INLINE=y
+# CONFIG_KASAN_STACK is not set
+CONFIG_BLOCK=y
+CONFIG_MISC_FILESYSTEMS=y
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_FILE_DIRECT=y
+CONFIG_SQUASHFS_XATTR=y
+CONFIG_SQUASHFS_ZLIB=y

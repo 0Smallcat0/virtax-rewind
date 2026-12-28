@@ -1,5 +1,5 @@
-//! Runs one input after another in a small guest that knows no operating
-//! system (its side is `rewind-ci/fuzz/kit.c`), and brings the guest back
+//! Runs one input after another in a guest that waits for them, and brings it
+//! back
 //! between them in one of three ways: by a rewind in place, by another
 //! machine started from the same point, or not at all.
 //!
@@ -27,9 +27,6 @@ use crate::storage::Storage;
 use crate::vm::kept::Kept;
 use crate::vm::{Backing, Beginning, Setup, Vm, serial, vcpu};
 
-/// The guest's memory; it maps this much and nothing beyond.
-pub const SIZE: u64 = 8 << 20;
-const MAIL: u64 = 2 << 20;
 const MAGIC: u64 = 0x317a_7a75_6678_7600;
 const DOORBELL: u64 = 0x5f0;
 /// Where the input starts in the page of the order: after the turn, the
@@ -43,8 +40,24 @@ const WROTE: usize = 8 + DEPTH + WORDS / 8;
 /// How long to look for the doorbell without sleeping. Most inputs are done
 /// sooner than a sleeping thread wakes.
 const AWAKE: Duration = Duration::from_micros(200);
-/// The guest boots in milliseconds.
-const READY_WITHIN: Duration = Duration::from_secs(10);
+/// A guest without an operating system boots in milliseconds, Linux in seconds.
+const READY_WITHIN: Duration = Duration::from_secs(60);
+
+/// What is booted. The guest's side is `rewind-ci/fuzz/kit.c` for a target
+/// that runs without an operating system, and `rewind-ci/fuzz/linux/fuzz.c`
+/// for one inside the Linux kernel.
+pub struct Guest {
+    pub kernel: HostFile,
+    pub command_line: String,
+    /// The bytes of its memory.
+    pub memory: u64,
+    /// The physical address where it says, once it waits for inputs, where
+    /// they go and where its answers are.
+    pub mail: u64,
+    /// Whether an input leaves the same memory behind every time it is run.
+    /// Not so with an operating system, which keeps the time.
+    pub exact: bool,
+}
 
 /// How the guest comes back to the point before an input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,14 +122,14 @@ struct Mail {
 }
 
 impl Mail {
-    fn read(vm: &Vm) -> anyhow::Result<Option<Self>> {
+    fn read(vm: &Vm, from: &Guest) -> anyhow::Result<Option<Self>> {
         let guest = &vm.maker.guest;
-        if guest.load::<u64>(GuestAddress(MAIL), Ordering::Acquire)? != MAGIC {
+        if guest.load::<u64>(GuestAddress(from.mail), Ordering::Acquire)? != MAGIC {
             return Ok(None);
         }
         let mut words = [0u64; 9];
         for (at, word) in (1u64..).zip(&mut words) {
-            *word = guest.read_obj(GuestAddress(MAIL + at * 8))?;
+            *word = guest.read_obj(GuestAddress(from.mail + at * 8))?;
         }
         let [
             order,
@@ -137,7 +150,7 @@ impl Mail {
             (watched, watched_size),
         ] {
             ensure!(
-                at.checked_add(size).is_some_and(|end| end <= SIZE),
+                at.checked_add(size).is_some_and(|end| end <= from.memory),
                 "the guest names memory it does not have"
             );
         }
@@ -177,7 +190,7 @@ struct Parts {
 }
 
 impl Parts {
-    fn new(kernel: HostFile, runtime: tokio::runtime::Handle) -> anyhow::Result<Self> {
+    fn new(guest: &Guest, runtime: tokio::runtime::Handle) -> anyhow::Result<Self> {
         let disk = sealed_disk()?;
         let boot = BlockName::from("boot");
         let machine = Machine {
@@ -185,9 +198,9 @@ impl Parts {
             cpus: 1,
             most: Most {
                 cpus: 1,
-                memory: Bytes(SIZE),
+                memory: Bytes(guest.memory),
             },
-            memory: Bytes(SIZE),
+            memory: Bytes(guest.memory),
             blocks: Blocks {
                 first: Block {
                     name: boot.clone(),
@@ -204,8 +217,8 @@ impl Parts {
         let fittings = Fittings {
             interrupt_controller: InterruptController::GicV3,
             boot: Boot::Kernel {
-                kernel,
-                command_line: String::new(),
+                kernel: guest.kernel.clone(),
+                command_line: guest.command_line.clone(),
                 initramfs: None,
             },
             taps: Default::default(),
@@ -223,8 +236,7 @@ impl Parts {
         })
     }
 
-    fn setup<'a>(&'a self, memory: &'a Backing) -> Setup<'a> {
-        let (out, _) = serial::output();
+    fn setup<'a>(&'a self, memory: &'a Backing, out: serial::Output) -> Setup<'a> {
         let (endings, _) = tokio::sync::mpsc::unbounded_channel();
         Setup {
             machine: &self.machine,
@@ -236,6 +248,18 @@ impl Parts {
             endings,
         }
     }
+}
+
+/// What the guest wrote to its serial port.
+fn said(runtime: &tokio::runtime::Handle, written: &mut serial::Written) -> String {
+    let mut all = Vec::new();
+    let soon = Duration::from_millis(100);
+    while let Ok(Some(bytes)) =
+        runtime.block_on(async { tokio::time::timeout(soon, written.recv()).await })
+    {
+        all.extend(bytes);
+    }
+    String::from_utf8_lossy(&all).into_owned()
 }
 
 /// Every machine has a boot disk. The guest never looks at this one, and a
@@ -265,6 +289,7 @@ struct Started {
 pub struct Rig {
     // The machine goes before what it stands on.
     session: Session,
+    guest: Guest,
     parts: Parts,
     control: Control,
     names: Names,
@@ -286,35 +311,39 @@ pub struct Rig {
 }
 
 impl Rig {
-    /// Boots `kernel` and takes the point once the guest waits for its first
+    /// Boots `guest` and takes the point once the guest waits for its first
     /// input after those of `before`, which it runs one after the other: a
     /// point behind a handshake or a header is one with inputs before it.
     pub fn new(
-        kernel: HostFile,
+        guest: Guest,
         before: &[Vec<u8>],
         patience: Duration,
         runtime: tokio::runtime::Handle,
     ) -> anyhow::Result<Self> {
-        let parts = Parts::new(kernel, runtime)?;
+        let parts = Parts::new(&guest, runtime.clone())?;
         let names = Names(format!("fuzz-{}", std::process::id()));
         let control = Control::open()?;
-        let region = control.create(Bytes(SIZE), &[], &names.layer("base")?)??;
+        let region = control.create(Bytes(guest.memory), &[], &names.layer("base")?)??;
         let memory = names.memory("base")?;
         control.map(&region.name, &memory, Bytes(0))??;
-        let mut session = Session::boot(parts.setup(&Backing::Module(memory)))?;
-        session.kept = Kept::of(SIZE).varied();
+        let (out, mut written) = serial::output();
+        let mut session = Session::boot(parts.setup(&Backing::Module(memory), out))?;
+        session.kept = Kept::of(guest.memory).varied();
         let bell = EventFd::new(EFD_NONBLOCK)?;
         listen(&session.vm, &bell)?;
         let began = Instant::now();
         let mail = loop {
-            if let Some(mail) = Mail::read(&session.vm)? {
+            if let Some(mail) = Mail::read(&session.vm, &guest)? {
                 break mail;
             }
-            ensure!(began.elapsed() < READY_WITHIN, "the guest is not ready");
+            if began.elapsed() >= READY_WITHIN {
+                bail!("the guest is not ready: {}", said(&runtime, &mut written));
+            }
             std::thread::sleep(Duration::from_millis(1));
         };
         let mut rig = Self {
             session,
+            guest,
             parts,
             control,
             region: region.name,
@@ -504,10 +533,14 @@ impl Rig {
         let which = format!("s{}", self.started);
         let (own, memory) = (self.names.layer(&which)?, self.names.memory(&which)?);
         let base = self.names.layer("base")?;
-        let region = self.control.create(Bytes(SIZE), &[base], &own)??.name;
+        let region = self
+            .control
+            .create(Bytes(self.guest.memory), &[base], &own)??
+            .name;
         self.control.map(&region, &memory, Bytes(0))??;
+        let (out, _) = serial::output();
         let vm = Vm::start_paused(
-            self.parts.setup(&Backing::Module(memory)),
+            self.parts.setup(&Backing::Module(memory), out),
             Beginning::Carry(&point.state),
         )?;
         listen(&vm, &self.bell)?;
@@ -574,7 +607,7 @@ impl Rig {
     pub fn differ(&mut self, way: Way, input: &[u8]) -> anyhow::Result<Option<String>> {
         let (rewound, took) = self.run(way, input)?;
         let counters = self.coverage.clone();
-        let mut here = vec![0; usize::try_from(SIZE)?];
+        let mut here = vec![0; usize::try_from(self.guest.memory)?];
         let guest = &self.session.vm.maker.guest;
         guest.read_slice(&mut here, GuestAddress(0))?;
 
@@ -593,6 +626,9 @@ impl Rig {
         }
         if let Some(at) = first_difference(&counters, &self.coverage) {
             return Ok(Some(format!("counter {at}")));
+        }
+        if !self.guest.exact {
+            return Ok(None);
         }
         let page = usize::try_from(PAGE)?;
         let told = [super::arch::COMEBACK, super::arch::GENERATION].map(|at| at / PAGE);

@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use clap::{Parser, ValueEnum};
-use virtax_vmm::vm::rewind::fuzz::{Crash, Ended, Rig, Took, Way};
+use virtax_vmm::vm::rewind::fuzz::{Crash, Ended, Guest, Rig, Took, Way};
 
-use crate::engine::{Corpus, News, Rng, Seen};
+use crate::engine::{Corpus, News, Rng, Seen, Shape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Reset {
@@ -30,9 +30,20 @@ enum Reset {
 
 #[derive(Parser)]
 struct Flags {
-    /// The guest, an ELF file built with rewind-ci/fuzz/kit.c.
+    /// The guest, an ELF file built with rewind-ci/fuzz/kit.c, or a Linux
+    /// kernel with rewind-ci/fuzz/linux/fuzz.c in it.
     #[arg(long)]
     guest: PathBuf,
+    /// The guest's memory in MiB.
+    #[arg(long, default_value_t = 8)]
+    memory: u64,
+    /// The physical address, in hexadecimal, of the guest's `mail`.
+    #[arg(long, default_value = "200000", value_parser = address)]
+    mail: u64,
+    /// The guest is a Linux kernel, started with this command line. Its clock
+    /// goes on, so a comparison looks at the answers and the counters only.
+    #[arg(long)]
+    linux: Option<String>,
     #[arg(long, value_enum, default_value = "rewind")]
     reset: Reset,
     #[arg(long, default_value_t = 1)]
@@ -62,6 +73,9 @@ struct Flags {
     /// The inputs are frames of a network, each after a head of two bytes.
     #[arg(long)]
     frames: bool,
+    /// An input keeps the length of the one it is made from.
+    #[arg(long)]
+    same_length: bool,
     /// How long an input may run.
     #[arg(long, default_value_t = 500)]
     patience_ms: u64,
@@ -71,6 +85,10 @@ struct Flags {
     /// How many executions to write the times of.
     #[arg(long, default_value_t = 5_000)]
     rows: u64,
+}
+
+fn address(text: &str) -> Result<u64, std::num::ParseIntError> {
+    u64::from_str_radix(text, 16)
 }
 
 fn paths(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -156,10 +174,17 @@ pub fn main() -> anyhow::Result<()> {
         .as_deref()
         .map_or_else(|| Ok(Vec::new()), words)?;
     std::fs::create_dir_all(&flags.out)?;
-    let guest = std::fs::canonicalize(&flags.guest)
+    let kernel = std::fs::canonicalize(&flags.guest)
         .with_context(|| format!("no guest at {}", flags.guest.display()))?;
+    let guest = Guest {
+        kernel: kernel.into(),
+        command_line: flags.linux.clone().unwrap_or_default(),
+        memory: flags.memory << 20,
+        mail: flags.mail,
+        exact: flags.linux.is_none(),
+    };
     let rig = Rig::new(
-        guest.into(),
+        guest,
         &before,
         Duration::from_millis(flags.patience_ms),
         runtime.handle().clone(),
@@ -170,12 +195,16 @@ pub fn main() -> anyhow::Result<()> {
         "execution,back_ns,run_ns,clear_ns,pause_ns,memory_ns,devices_ns,processors_ns,resume_ns,pages,copied"
     )?;
     let most = rig.most();
-    let frames = flags.frames;
+    let shape = match (flags.frames, flags.same_length) {
+        (true, _) => Shape::Frames,
+        (false, true) => Shape::Length,
+        (false, false) => Shape::None,
+    };
     let mut campaign = Campaign {
         flags,
         rig,
         seen: Seen::default(),
-        corpus: Corpus::new(seeds, words, most, frames),
+        corpus: Corpus::new(seeds, words, most, shape),
         crashes: BTreeMap::new(),
         hangs: 0,
         executions: 0,

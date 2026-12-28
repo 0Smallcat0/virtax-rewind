@@ -1,0 +1,54 @@
+# For a target that other people run. This log and the results are public, and
+# a crash may be a bug nobody knows. What is public of a campaign is how much
+# it ran and which bugs it found that a public commit has mended. All else is
+# kept sealed: private.cms is written by every run, whatever it found.
+# Goes after common.sh.
+private="$RUNNER_TEMP/private"
+mkdir -p "$private"
+seal() {
+    sudo chown -R "$USER" "$private"
+    find "$private" -name '*.o' -prune -exec rm -rf {} +
+    tar -cJ -C "$private" . | openssl cms -encrypt -binary -stream -aes256 -outform DER -out "$out/private.cms" rewind-ci/fuzz/lwip/private.pem
+}
+trap seal EXIT
+
+# run NAME SECONDS ARGUMENTS
+run() {
+    local name=$1 most=$2
+    shift 2
+    sudo timeout "$most" "$fuzzer" --out "$private/$name" "$@" >"$private/$name.log" 2>&1 || {
+        echo "FAILED $name; the words are with the private results"
+        return 1
+    }
+    sudo chown -R "$USER" "$private/$name"
+}
+# samples DIRECTORY ARGUMENTS: what the target has to take without harm.
+samples() {
+    local directory=$1
+    shift
+    run samples 300 --reset replay --seeds "$directory" "$@"
+    echo "samples: $(grep -c 'ended=done' "$private/samples.log") of $(find "$directory" -type f | wc -l) run to their end"
+    ! grep -qv 'ended=done' "$private/samples.log" || { echo "FAILED samples"; exit 1; }
+}
+# compared ARGUMENTS: rewinds against starts, in every answer and counter.
+compared() {
+    cargo test --locked "${fast[@]}" -p virtax-vmm --bin virtax-fuzz
+    run compare 600 "$@" --reset compare --executions 2000 --seconds 500
+    run compare-lazy 600 "$@" --reset compare-lazy --executions 2000 --seconds 500
+    sed 's/^/compared: /' "$private"/compare*.log
+}
+# campaign NAME ARGUMENTS: only these numbers are public, and not whether it
+# crashed or hung.
+campaign() {
+    local name=$1
+    shift
+    run "$name" "$((seconds + 600))" "$@" --seconds "$seconds" ${executions:+--executions "$executions"}
+    awk -v name="$name" '/^campaign/ {
+        for (i = 2; i <= NF; i++) { split($i, a, "="); v[a[1]] = a[2] }
+        n = split("seed executions seconds per_second edges of corpus back_us run_us clear_us pages copied", keys, " ")
+        head = "name"; row = name
+        for (i = 1; i <= n; i++) { head = head "," keys[i]; row = row "," v[keys[i]] }
+        print head; print row
+    }' "$private/$name.log" >"$out/$name.csv"
+    cat "$out/$name.csv"
+}

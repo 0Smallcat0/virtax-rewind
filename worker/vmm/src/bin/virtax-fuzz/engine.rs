@@ -91,13 +91,23 @@ impl Seen {
     }
 }
 
+/// What the changes to an input leave as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    None,
+    /// The inputs are frames of a network, which most changes leave apart.
+    Frames,
+    /// The length: the input is an image whose parts name each other by their
+    /// offsets, so that nothing in it may move.
+    Length,
+}
+
 /// The inputs worth going on from.
 pub struct Corpus {
     pub inputs: Vec<Vec<u8>>,
     words: Vec<Vec<u8>>,
     most: usize,
-    /// Whether the inputs are frames of a network.
-    frames: bool,
+    shape: Shape,
 }
 
 const INTERESTING: [u32; 12] = [
@@ -116,12 +126,12 @@ const INTERESTING: [u32; 12] = [
 ];
 
 impl Corpus {
-    pub fn new(seeds: Vec<Vec<u8>>, words: Vec<Vec<u8>>, most: usize, frames: bool) -> Self {
+    pub fn new(seeds: Vec<Vec<u8>>, words: Vec<Vec<u8>>, most: usize, shape: Shape) -> Self {
         Self {
             inputs: seeds,
             words,
             most,
-            frames,
+            shape,
         }
     }
 
@@ -136,7 +146,7 @@ impl Corpus {
         };
         let mut input = self.inputs.get(at).cloned().unwrap_or_default();
         let times = 1usize << rng.below(4);
-        if self.frames && rng.below(8) != 0 {
+        if self.shape == Shape::Frames && rng.below(8) != 0 {
             let mut parts = frames::split(&input);
             for _ in 0..times {
                 let other = &self.inputs[rng.below(count)];
@@ -159,6 +169,9 @@ impl Corpus {
             return;
         }
         let at = rng.below(length);
+        if self.shape == Shape::Length {
+            return self.overlay(input, at, rng);
+        }
         match rng.below(10) {
             0 => input[at] ^= 1 << rng.below(8),
             1 | 2 => input[at] = rng.byte(),
@@ -215,6 +228,43 @@ impl Corpus {
     }
 }
 
+impl Corpus {
+    /// A change at `at` that moves nothing.
+    fn overlay(&self, input: &mut [u8], at: usize, rng: &mut Rng) {
+        match rng.below(8) {
+            0 => input[at] ^= 1 << rng.below(8),
+            1 | 2 => input[at] = rng.byte(),
+            3 => input[at] = input[at].wrapping_add(rng.below(33) as u8).wrapping_sub(16),
+            // Numbers of up to eight bytes lie where they are a multiple of
+            // two bytes in, most often.
+            4 | 5 => {
+                let value = u64::from(INTERESTING[rng.below(INTERESTING.len())]);
+                let value = match rng.below(4) {
+                    0 => value.wrapping_neg(),
+                    _ => value,
+                };
+                let width = 1 << rng.below(4);
+                overwrite(input, at & !1, &value.to_le_bytes()[..width]);
+            }
+            6 => {
+                let end = (at + 1 + rng.below(16)).min(input.len());
+                let copied = input[at..end].to_vec();
+                overwrite(input, rng.below(input.len()), &copied);
+            }
+            _ => {
+                let other = &self.inputs[rng.below(self.inputs.len())];
+                let from = rng.below(other.len());
+                let end = (from + 1 + rng.below(64)).min(other.len());
+                // As often as not from where it would lie in this one.
+                match rng.below(2) {
+                    0 => overwrite(input, from, &other[from..end]),
+                    _ => overwrite(input, at, &other[from..end]),
+                }
+            }
+        }
+    }
+}
+
 /// Lays `bytes` over `input` from `at`, as far as the input goes.
 fn overwrite(input: &mut [u8], at: usize, bytes: &[u8]) {
     for (into, byte) in input.iter_mut().skip(at).zip(bytes) {
@@ -245,23 +295,26 @@ mod tests {
 
     #[test]
     fn the_same_seed_makes_the_same_inputs_and_none_is_too_long() {
-        let corpus = |frames| {
+        let corpus = |shape| {
             Corpus::new(
                 vec![vec![0; 8], b"longer than the first".to_vec()],
                 vec![b"word".to_vec()],
                 24,
-                frames,
+                shape,
             )
         };
-        let make = |seed, frames| -> Vec<Vec<u8>> {
-            let (corpus, mut rng) = (corpus(frames), Rng::new(seed));
+        let make = |seed, shape| -> Vec<Vec<u8>> {
+            let (corpus, mut rng) = (corpus(shape), Rng::new(seed));
             (0..5_000).map(|_| corpus.next(&mut rng)).collect()
         };
-        for frames in [false, true] {
-            let made = make(1, frames);
-            assert_eq!(made, make(1, frames));
-            assert_ne!(made, make(2, frames));
+        for shape in [Shape::None, Shape::Frames, Shape::Length] {
+            let made = make(1, shape);
+            assert_eq!(made, make(1, shape));
+            assert_ne!(made, make(2, shape));
             assert!(made.iter().all(|input| input.len() <= 24));
+            if shape == Shape::Length {
+                assert!(made.iter().all(|input| [8, 21].contains(&input.len())));
+            }
         }
     }
 
