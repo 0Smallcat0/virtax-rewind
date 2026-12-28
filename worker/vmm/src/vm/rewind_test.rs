@@ -64,6 +64,22 @@ fn resources() -> (usize, usize) {
 /// drops what the host writes, so it is a time and not a stored value.
 const REFERENCE_TIME: u32 = 0x4000_0020;
 
+/// KVM adds the processor time of the thread that asks to a number the host
+/// puts back, so it has run on by the time a save reads it.
+const RUN_TIME: u32 = 0x4000_0010;
+
+/// Both registers belong to KVM's Hyper-V interface. A guest whose CPUID does
+/// not name that interface gets a fault when it reads them.
+fn shows_hyper_v(state: &saved::State) -> bool {
+    let number =
+        |entry: &[u8], at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap());
+    // The function is the first field of a kvm_cpuid_entry2, eax the fourth.
+    state.processors[0]
+        .cpuid
+        .iter()
+        .any(|entry| number(entry, 0) == 0x4000_0001 && number(entry, 12) == 0x3123_7648)
+}
+
 /// How far the two running clocks of a saved state stood from the point's.
 struct Lag {
     /// The machine's clock at the end of this save less the one of the point's.
@@ -115,6 +131,11 @@ fn compare(expected: &saved::State, mut actual: saved::State, round: usize) -> L
             new.data = old.data;
         }
         if old.index == REFERENCE_TIME {
+            new.data = old.data;
+        }
+        if old.index == RUN_TIME {
+            // In units of 100 ns. Less than was put back wraps, and fails.
+            check(new.data.wrapping_sub(old.data) < 1_000_000, "run time");
             new.data = old.data;
         }
         let (index, old, new) = (old.index, old.data, new.data);
@@ -278,6 +299,10 @@ async fn rewind_counter() -> anyhow::Result<()> {
     control.remove(&reference.name)??;
     assert_eq!(word(&point, MAIL as usize + 16), 0);
     assert_eq!(word(&point, MAIL as usize), 1);
+    assert!(
+        !shows_hyper_v(&session.point.as_ref().unwrap().state),
+        "the guest can read the Hyper-V clocks, which are not put back"
+    );
     let mut lags = Vec::with_capacity(10_000);
     for round in 1..=10_000 {
         let mut lag = None;
