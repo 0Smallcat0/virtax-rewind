@@ -542,10 +542,15 @@ const MOST_TRIES: u32 = 16;
 const TRYING_AT_MOST: Duration = Duration::from_secs(180);
 
 /// Tries until a failed batch meets the layer being emptied, at least four
-/// times and then for as long as `MOST_TRIES` and `TRYING_AT_MOST` allow:
-/// every try that meets it judges what was given back (`tried` fails on a
-/// wrong outcome), and a test that never meets its race says so and judges
-/// nothing, rather than failing for what it could not make happen.
+/// times and then for as long as `MOST_TRIES` and `TRYING_AT_MOST` allow.
+/// Every try that meets it judges what was given back (`tried` fails on a
+/// wrong outcome). The two ends of trying differ:
+/// - all `MOST_TRIES` tries missing fails: a try misses perhaps one time in
+///   four, so sixteen misses in a row are not chance but a set-up that no
+///   longer makes the race, which this test must not go on passing over;
+/// - the time running out first (a slow host) says how many tries it had and
+///   that it judged nothing, and passes: too few tries say nothing of the
+///   set-up.
 fn given_back_once(last: Last) {
     crate::away::test_hooks();
     let control = crate::common::open().expect("the test machine can do this");
@@ -561,8 +566,12 @@ fn given_back_once(last: Last) {
             return;
         }
     }
+    assert!(
+        attempt < MOST_TRIES,
+        "{last:?}: a failed batch did not meet a layer being emptied in {MOST_TRIES} tries: the set-up no longer makes the race"
+    );
     println!(
-        "virtax-try: {last:?}: a failed batch did not meet a layer being emptied in {attempt} tries ({} s): this run judged nothing of it",
+        "virtax-try: {last:?}: a failed batch did not meet a layer being emptied in the {attempt} tries {} s allowed: this run judged nothing of it",
         began.elapsed().as_secs()
     );
 }
