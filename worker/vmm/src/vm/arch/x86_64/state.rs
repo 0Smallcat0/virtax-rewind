@@ -340,11 +340,9 @@ pub fn rewind_processor(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Resu
     })
     .context("this host does not take a running processor")?;
     // Page tables that were copied over leave the processor holding
-    // translations from after the point. The module makes KVM drop them when it
-    // is asked for the written pages, but that is its affair; here KVM drops
-    // them when a control register changes (`mmu_reset_needed` in
-    // `__set_sregs`). So the registers are given first with another CR3 and
-    // then, below, as saved.
+    // translations from after the point, and KVM drops those only when a
+    // control register changes (`mmu_reset_needed` in `__set_sregs`). So the
+    // registers are given first with another CR3 and then, below, as saved.
     let mut other: kvm_sregs = read(&saved.sregs, "special registers")?;
     other.cr3 ^= 0x1000;
     vcpu.set_sregs(&other)
