@@ -41,6 +41,5 @@ mutate no-pci "$dir/rewind.rs" '/root.set_address(legacy.pci_address);/d' 'PCI i
 mutate no-park "$dir/rewind.rs" '/^        self\.park_for_rewind()?;/d' 'CPU not parked'
 mutate no-registers "$dir/arch/x86_64/state.rs" '/vcpu.set_regs(\&read(\&saved.regs/,+1d' 'registers in round 1$'
 mutate no-events "$dir/arch/x86_64/state.rs" '/vcpu.set_vcpu_events(\&events)/,+1d' 'events in round 1$|guest stalled'
-mutate no-flush "$dir/arch/x86_64/state.rs" '/other.cr3 ^= 0x1000;/d; s/let mut other: kvm_sregs/let other: kvm_sregs/' 'a translation from after the point'
 mutate no-clock "$dir/arch/x86_64/state.rs" '/run_on(vm, vcpus, \&target)?;/d' 'TSC drift'
 quiet_kernel "$since"

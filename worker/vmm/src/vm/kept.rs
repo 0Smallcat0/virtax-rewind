@@ -10,8 +10,10 @@
 //! writes page tables so as it walks them. A page it no longer tells of is
 //! given back like the others.
 //!
-//! Giving a page back also makes KVM flush what the processors translated
-//! with it; copying over one does not. `arch::rewind_processor` sees to that.
+//! Giving a page back makes KVM flush what the processors translated with it,
+//! and so does asking which pages were written, which write-protects them.
+//! Copying over a page table alone does not; `arch::rewind_processor` flushes
+//! by itself, so that nothing here has to be asked first.
 use anyhow::Context;
 use virtax_host_module::{Control, Memory, PAGE, RegionName};
 use vm_memory::{Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};

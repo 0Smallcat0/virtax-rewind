@@ -40,7 +40,7 @@ e2fsck -fy "$guest/back.img" | tee -a "$out/disk.txt" || [[ "${PIPESTATUS[0]}" -
 e2fsck -fn "$guest/back.img" | tee -a "$out/disk.txt"
 python3 - "$out/linux.csv" <<'PY'
 import csv, statistics, sys
-names = "round phase fresh pages pause memory devices processors resume goes_on lag".split()
+names = "round phase fresh pages pause memory devices processors resume goes_on lag since".split()
 rows = [dict(zip(names, row)) for row in csv.reader(open(sys.argv[1]))]
 for phase in ("whole", "wiped", "slow", "plain"):
     part = [row for row in rows if row["phase"] == phase]

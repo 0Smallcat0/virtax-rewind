@@ -14,7 +14,7 @@ point is taken, or excluded by what a session accepts.
 | --- | --- |
 | Memory | Put back: the module drops the pages written since the point, but for those the guest writes every round ([kept.rs](worker/vmm/src/vm/kept.rs)), which stay mapped and get the point's bytes copied over them. The owner of the layer is checked before and after, so a freeze by anyone else ends the session. |
 | Registers, FPU, MSRs, pending events, debug registers | Put back on the same vCPU. |
-| What the processor translated (TLB) | Cleared. A dropped page makes KVM flush, a page table that was copied over does not, and KVM_SET_SREGS flushes only when a control register changes. So the registers are given once with another CR3 and then as saved. |
+| What the processor translated (TLB) | Cleared. Dropping a page makes KVM flush, and so does asking the module which pages were written, since it write-protects them again. Copying the point's bytes over a page table does neither by itself, and KVM_SET_SREGS flushes only when a control register changes, so the registers are also given once with another CR3 and then as saved. The small guest's test cannot tell that second flush from the first: it passes without it. |
 | Local APIC | Put back, twice. KVM works out the priority from what it noted of the last APIC, so the second time is what makes it right for a processor held in a handler. |
 | TSC deadline timer | Cleared before the APIC, then armed as at the point. |
 | Wall clock MSR | Put back before the memory, and only if the guest changed it: writing it makes KVM write the guest's memory at once. |

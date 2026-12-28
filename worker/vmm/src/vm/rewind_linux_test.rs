@@ -21,6 +21,8 @@ const PIECE: usize = 1 << 20;
 /// How long after it is let go the guest may take to be seen at work: a
 /// later one fails the test at its end.
 const PATIENCE: Duration = Duration::from_millis(100);
+/// One that takes this long is looked into, though it is not too late yet.
+const SLOW: Duration = Duration::from_millis(40);
 /// A guest that is not at work after this long hangs.
 const HANG: Duration = Duration::from_secs(5);
 /// How long this thread sleeps between two looks. It does not spin: that
@@ -76,13 +78,35 @@ fn ran() -> Vec<(String, u64, u64)> {
             let path = task.ok()?.path();
             let name = std::fs::read_to_string(path.join("comm")).ok()?;
             let times = std::fs::read_to_string(path.join("schedstat")).ok()?;
-            let mut times = times.split_whitespace().map(|time| time.parse::<u64>().ok());
+            let mut times = times
+                .split_whitespace()
+                .map(|time| time.parse::<u64>().ok());
             let id = path.file_name()?.to_string_lossy().into_owned();
             Some((
                 format!("{} {id}", name.trim()),
                 times.next()??,
                 times.next()??,
             ))
+        })
+        .collect()
+}
+
+/// What KVM counted for this process's machine so far: exits, page faults,
+/// interrupts and the like.
+fn counted() -> Vec<(String, u64)> {
+    let own = format!("{}-", std::process::id());
+    let Ok(machines) = std::fs::read_dir("/sys/kernel/debug/kvm") else {
+        return Vec::new();
+    };
+    machines
+        .flatten()
+        .filter(|machine| machine.file_name().to_string_lossy().starts_with(&own))
+        .filter_map(|machine| std::fs::read_dir(machine.path()).ok())
+        .flat_map(|counters| counters.flatten())
+        .filter_map(|counter| {
+            let count = std::fs::read_to_string(counter.path()).ok()?;
+            let name = counter.file_name().to_string_lossy().into_owned();
+            Some((name, count.trim().parse().ok()?))
         })
         .collect()
 }
@@ -367,15 +391,15 @@ impl Linux {
     }
 
     /// Watches the guest until all of it got on from `then`: how long that
-    /// took, and what its page then had. One that takes longer than PATIENCE
-    /// is told of, and one that hangs is held as it is and everything known
+    /// took, and what its page then had. One that takes longer than SLOW is
+    /// told of, and one that hangs is held as it is and everything known
     /// of it said.
     fn gets_on(&self, at: u64, then: &Mail, round: usize) -> (Duration, Mail) {
         let start = Instant::now();
         let mut last = start;
         let mut watched = Duration::ZERO;
-        let mut late = false;
-        let mut halfway: Vec<(String, u64, u64)> = Vec::new();
+        let mut told = false;
+        let mut halfway: Option<(Vec<(String, u64, u64)>, Vec<(String, u64)>)> = None;
         loop {
             let mail = self.mail(at);
             if mail.errors != 0 {
@@ -388,16 +412,27 @@ impl Linux {
             let now = Instant::now();
             watched += (now - last).min(LOOK);
             last = now;
-            if watched > PATIENCE && !late {
-                late = true;
-                println!("late in round {round}: {then:?} -> {mail:?}");
+            if watched > SLOW / 2 && halfway.is_none() {
+                halfway = Some((ran(), counted()));
+            }
+            if watched > SLOW && !told {
+                told = true;
+                println!("slow in round {round}: {then:?} -> {mail:?}");
+                let (had_run, had_counted) = halfway.as_ref().unwrap();
+                for (counter, count) in counted() {
+                    let before = had_counted.iter().find(|(name, _)| *name == counter);
+                    let more = count.wrapping_sub(before.map_or(0, |(_, count)| *count));
+                    if more != 0 {
+                        println!("slow: {counter} went up by {more} in the last half");
+                    }
+                }
                 for (thread, run, wait) in ran() {
-                    let before = halfway.iter().find(|(name, ..)| *name == thread);
+                    let before = had_run.iter().find(|(name, ..)| *name == thread);
                     let (_, had_run, had_waited) = before.unwrap_or(&(String::new(), 0, 0)).clone();
                     if run != had_run || wait != had_waited {
                         let (run, waited) = ((run - had_run) / 1_000, (wait - had_waited) / 1_000);
                         println!(
-                            "late: {thread} ran {run} us and waited {waited} us of the last half"
+                            "slow: {thread} ran {run} us and waited {waited} us of the last half"
                         );
                     }
                 }
@@ -405,13 +440,10 @@ impl Linux {
                     if *from + *long >= start {
                         let from = from.saturating_duration_since(start);
                         println!(
-                            "late: the host's processor {processor} stood {long:?} from {from:?} on"
+                            "slow: the host's processor {processor} stood {long:?} from {from:?} on"
                         );
                     }
                 }
-            }
-            if watched > PATIENCE / 2 && halfway.is_empty() {
-                halfway = ran();
             }
             if watched > HANG {
                 self.autopsy(at);
@@ -565,6 +597,14 @@ fn tell(wrong: &mut Vec<String>, view: &str, at: usize, right: &[u8], seen: &[u8
     }
 }
 
+/// The next pause of up to 12 ms before a round.
+fn pause(random: &mut u64) -> Duration {
+    *random = random
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    Duration::from_micros((*random >> 40) % 12_000)
+}
+
 fn rounds(name: &str, otherwise: usize) -> usize {
     std::env::var(name).map_or(otherwise, |count| count.parse().unwrap())
 }
@@ -622,6 +662,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let mut late = Vec::new();
     let mut written = 0;
     let mut random = KEY;
+    let begin = Instant::now();
     for round in 1..=whole + wiped + slow + plain {
         let phase = match round {
             _ if round <= whole => "whole",
@@ -631,11 +672,8 @@ async fn rewind_linux() -> anyhow::Result<()> {
         };
         let hold = if phase == "slow" { 2_000 } else { 0 };
         super::super::virtio::block::LATE.store(hold, Ordering::Relaxed);
-        random = random
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
         // From at once to several of the guest's rounds after it.
-        std::thread::sleep(Duration::from_micros((random >> 40) % 12_000));
+        std::thread::sleep(pause(&mut random));
         if phase == "wiped" {
             linux.wiped(at);
         }
@@ -687,6 +725,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
         if phase == "slow" && times.pause >= Duration::from_micros(200) {
             in_flight += 1;
         }
+        let since = begin.elapsed();
         let (after, now) = linux.gets_on(at, &then, round);
         if after > PATIENCE {
             late.push((round, after));
@@ -697,7 +736,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
             lags.push(lag);
         }
         println!(
-            "linux_ns {round} {phase} {} {} {} {} {} {} {} {} {lag}",
+            "linux_ns {round} {phase} {} {} {} {} {} {} {} {} {lag} {}",
             u8::from(mode == Mode::Fresh),
             times.pages,
             times.pause.as_nanos(),
@@ -706,6 +745,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
             times.processors.as_nanos(),
             times.resume.as_nanos(),
             after.as_nanos(),
+            since.as_nanos(),
         );
     }
     super::super::virtio::block::LATE.store(0, Ordering::Relaxed);
@@ -717,12 +757,18 @@ async fn rewind_linux() -> anyhow::Result<()> {
         let stops = linux.stops.lock().unwrap();
         (stops.len(), stops.iter().map(|(.., long)| *long).max())
     });
-    // The same guest left alone, from moments as they come: what it takes to
-    // get on with no rewind before it.
+    // The same guest left alone, met at the same pace and told of in the same
+    // way: what it takes to get on with no rewind before it.
     for window in 0..rounds("VIRTAX_TRY_ALONE", 500) {
+        std::thread::sleep(pause(&mut random));
         let from = linux.mail(at);
+        let since = begin.elapsed();
         let (after, _) = linux.gets_on(at, &from, 0);
-        println!("alone_ns {window} {}", after.as_nanos());
+        println!(
+            "alone_ns {window} {} {}",
+            after.as_nanos(),
+            since.as_nanos()
+        );
     }
     if let Ok(directory) = std::env::var("VIRTAX_TRY_OUT") {
         std::fs::write(format!("{directory}/point.img"), &disk)?;
