@@ -86,6 +86,44 @@ if wanted first; then
     done
 fi
 
+# The planted bug, each way with the same seeds. A rewind and a start give the
+# same answers, so that a seed finds the bug at the same execution with both.
+if wanted seeds; then
+    rounds=$(seq "${ROUNDS:-1}")
+    for guest in planted ring; do
+        for seed in $rounds; do
+            common_flags=(--guest "$build/$guest" --seed "$seed" --rows 1000)
+            fuzz "$guest-rewind-$seed" "${common_flags[@]}" --reset rewind --seconds 90 --until-crash
+            fuzz "$guest-lazy-$seed" "${common_flags[@]}" --reset lazy --seconds 90 --until-crash
+            fuzz "$guest-start-$seed" "${common_flags[@]}" --reset start --seconds 10
+            fuzz "$guest-keep-$seed" "${common_flags[@]}" --reset keep --seconds 10
+            [[ "$guest" != planted ]] ||
+                fuzz "$guest-blind-$seed" "${common_flags[@]}" --reset lazy --blind --seconds 10
+        done
+    done
+    # One seed to its end by starts as well: the one that needs the fewest.
+    seed=$(awk '/^campaign/ { for (i = 2; i <= NF; i++) { split($i, a, "="); v[a[1]] = a[2] }
+        if (v["found_execution"] != "none") print v["found_execution"], v["seed"] }' "$out"/planted-rewind-*.log | sort -n | awk 'NR == 1 { print $2 }')
+    if [[ -n "$seed" ]]; then
+        fuzz "planted-start-end-$seed" --guest "$build/planted" --seed "$seed" --rows 1000 --reset start --seconds 1300 --until-crash
+    fi
+fi
+
+# Every campaign of the run in one table.
+awk '/^campaign/ {
+    name = FILENAME; sub(".*/", "", name); sub("[.]log$", "", name)
+    head = "name"; row = name
+    for (i = 2; i <= NF; i++) { split($i, a, "="); head = head "," a[1]; row = row "," a[2] }
+    if (!n++) print head
+    print row
+}' "$out"/*.log >"$out/campaigns.csv"
+# Rewinds of both kinds and starts must agree on when a seed finds the bug.
+awk -F, 'NR > 1 && $2 != "keep" && $3 == "false" && $8 != "none" {
+    split($1, a, "-"); key = a[1] " seed " $4
+    if (key in at && at[key] != $8) { print key ": found at " at[key] " and " $8; bad = 1 }
+    at[key] = $8
+} END { exit bad }' "$out/campaigns.csv" || failed="$failed agreement"
+
 sudo journalctl -k --since "$since" --no-pager | grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' | tee "$out/kernel.log" || true
 test ! -s "$out/kernel.log"
 test -z "$failed"
