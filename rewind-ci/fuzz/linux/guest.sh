@@ -25,13 +25,15 @@ EOF
     (cd "$tree" && scripts/kconfig/merge_config.sh -m -Q .config "$here/config") >/dev/null
     "${make[@]}" olddefconfig
     # As guest/linux/build does: what was asked for is what it is.
+    missing=
     while IFS= read -r line; do
         name=${line#\# } name=${name%%[= ]*}
         case "$line" in
         CONFIG_*) grep -qxF "$line" "$tree/.config" ;;
         "# CONFIG_"*) ! grep -q "^$name=" "$tree/.config" ;;
-        esac || { echo "asked for $line, got: $(grep -w "$name" "$tree/.config" || echo nothing)"; exit 1; }
+        esac || { echo "asked for $line, got: $(grep -w "$name" "$tree/.config" || echo nothing)"; missing=1; }
     done <"$here/config"
+    test -z "$missing"
 fi
 "${make[@]}" -j"$(nproc)" vmlinux
 cp "$tree/vmlinux" "$output"
