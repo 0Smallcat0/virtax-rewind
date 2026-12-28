@@ -2,38 +2,39 @@
 
 #include "kit.h"
 
-enum { PAGE = 4096, SLOTS = 480, CANARY = 16 };
+enum { PAGE = 4096, SLOTS = 480, RESTING = 16, CANARY = 16 };
 
 /* Every second page belongs to a slot, those between them to nobody. */
 static uint8_t room[SLOTS * 2][PAGE] __attribute__((aligned(4096)));
 static uint16_t lengths[SLOTS];
-static uint32_t last;
+/* The slots to give out, the last one first: an input then writes to few
+ * pages, each of which costs the host a fault and a page to bring back. */
+static uint16_t ready[SLOTS];
+static uint32_t count;
+/* What was just freed is not given out before as many others were freed
+ * after it, so that a use after it faults. */
+static uint16_t resting[RESTING];
+static uint32_t frees;
 
 void heap_start(void)
 {
     for (uint32_t i = 0; i < SLOTS * 2; i++)
         kit_hide(room[i]);
+    for (uint32_t i = 0; i < SLOTS; i++)
+        ready[count++] = (uint16_t)(SLOTS - 1 - i);
 }
 
 void *heap_alloc(size_t length)
 {
-    if (!length || length > PAGE - CANARY)
+    if (!length || length > PAGE - CANARY || !count)
         return NULL;
-    /* The slot freed longest ago as far as possible, so that what is freed
-     * stays unmapped for long. */
-    for (uint32_t i = 1; i <= SLOTS; i++) {
-        uint32_t slot = (last + i) % SLOTS;
-        if (lengths[slot])
-            continue;
-        last = slot;
-        lengths[slot] = (uint16_t)length;
-        uint8_t *page = room[slot * 2], *at = page + PAGE - length;
-        kit_show(page);
-        memset(at - CANARY, 0xc5, CANARY);
-        memset(at, 0xa7, length);
-        return at;
-    }
-    return NULL;
+    uint32_t slot = ready[--count];
+    lengths[slot] = (uint16_t)length;
+    uint8_t *page = room[slot * 2], *at = page + PAGE - length;
+    kit_show(page);
+    memset(at - CANARY, 0xc5, CANARY);
+    memset(at, 0xa7, length);
+    return at;
 }
 
 void *heap_zeroed(size_t count, size_t length)
@@ -55,4 +56,8 @@ void heap_free(void *at)
             kit_fail("written before an allocation");
     lengths[slot] = 0;
     kit_hide(room[slot * 2]);
+    uint16_t *rest = &resting[frees++ % RESTING];
+    if (frees > RESTING)
+        ready[count++] = *rest;
+    *rest = (uint16_t)slot;
 }

@@ -3,7 +3,8 @@
  *
  * An input is frames, each after two bytes, the lower one first: 11 bits for
  * its length, 4 for the time that passes before it, 1 for the network. The
- * time is nothing or 2^(n-1) steps of 250 ms, with the timers run after each.
+ * time is nothing or 2^(n-1) steps of 250 ms, with the timers run after each,
+ * and all the times of an input together are at most 64 seconds.
  *
  * Nearly all of lwIP is state that outlives a frame: connections and their
  * queues, half-made datagrams, neighbours, leases, transfers, timers. */
@@ -30,7 +31,7 @@
 
 #include <string.h>
 
-enum { STEP = 250, STEPS = 4096, FRAME = 1514 };
+enum { STEP = 250, STEPS = 256, FRAME = 1514 };
 
 static u32_t now;
 static struct netif networks[2];
