@@ -30,6 +30,63 @@ const NAP: Duration = Duration::from_micros(50);
 /// thread not running, which says nothing of the guest.
 const LOOK: Duration = Duration::from_millis(2);
 
+/// A stop of a processor of this host that is worth noting.
+const STOP: Duration = Duration::from_millis(5);
+
+/// When a processor of this host stood still, and for how long.
+type Stops = Arc<Mutex<Vec<(usize, Instant, Duration)>>>;
+
+/// Watches this host's own processors, for it is a virtual machine itself: a
+/// thread on each, ahead of every other one, sleeps a millisecond at a time
+/// and notes when it was let run much later. The guest cannot have run on that
+/// processor then either.
+fn watch_host() -> Stops {
+    let stops = Stops::default();
+    for processor in 0..std::thread::available_parallelism().map_or(1, usize::from) {
+        let stops = stops.clone();
+        std::thread::spawn(move || {
+            // SAFETY: both calls read a local of the size they are told, and
+            // are about the calling thread.
+            let set = unsafe {
+                let mut on: libc::cpu_set_t = std::mem::zeroed();
+                libc::CPU_SET(processor, &mut on);
+                let first: libc::sched_param = libc::sched_param { sched_priority: 1 };
+                libc::sched_setaffinity(0, size_of_val(&on), &raw const on) == 0
+                    && libc::sched_setscheduler(0, libc::SCHED_FIFO, &raw const first) == 0
+            };
+            assert!(set, "cannot watch processor {processor} of this host");
+            loop {
+                let before = Instant::now();
+                std::thread::sleep(Duration::from_millis(1));
+                let slept = before.elapsed();
+                if slept > STOP {
+                    stops.lock().unwrap().push((processor, before, slept));
+                }
+            }
+        });
+    }
+    stops
+}
+
+/// How long every thread of this process has run, and waited to be run.
+fn ran() -> Vec<(String, u64, u64)> {
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    tasks
+        .filter_map(|task| {
+            let path = task.ok()?.path();
+            let name = std::fs::read_to_string(path.join("comm")).ok()?;
+            let times = std::fs::read_to_string(path.join("schedstat")).ok()?;
+            let mut times = times.split_whitespace().map(|time| time.parse().ok());
+            let id = path.file_name()?.to_string_lossy().into_owned();
+            Some((
+                format!("{} {id}", name.trim()),
+                times.next()??,
+                times.next()??,
+            ))
+        })
+        .collect()
+}
+
 /// The words of the guest's page (rewind-ci/guest.c).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mail {
@@ -201,6 +258,7 @@ struct Linux {
     session: Session,
     console: Arc<Mutex<Vec<u8>>>,
     host: Host,
+    stops: Stops,
 }
 
 impl Linux {
@@ -232,6 +290,7 @@ impl Linux {
             session,
             console,
             host,
+            stops: Stops::default(),
         })
     }
 
@@ -316,6 +375,7 @@ impl Linux {
         let mut last = start;
         let mut watched = Duration::ZERO;
         let mut late = false;
+        let mut halfway = Vec::new();
         loop {
             let mail = self.mail(at);
             if mail.errors != 0 {
@@ -331,6 +391,27 @@ impl Linux {
             if watched > PATIENCE && !late {
                 late = true;
                 println!("late in round {round}: {then:?} -> {mail:?}");
+                for (thread, run, wait) in ran() {
+                    let before = halfway.iter().find(|(name, ..)| *name == thread);
+                    let (_, had_run, had_waited) = before.unwrap_or(&(String::new(), 0, 0)).clone();
+                    if run != had_run || wait != had_waited {
+                        let (run, waited) = ((run - had_run) / 1_000, (wait - had_waited) / 1_000);
+                        println!(
+                            "late: {thread} ran {run} us and waited {waited} us of the last half"
+                        );
+                    }
+                }
+                for (processor, from, long) in self.stops.lock().unwrap().iter() {
+                    if *from + *long >= start {
+                        let from = from.saturating_duration_since(start);
+                        println!(
+                            "late: the host's processor {processor} stood {long:?} from {from:?} on"
+                        );
+                    }
+                }
+            }
+            if watched > PATIENCE / 2 && halfway.is_empty() {
+                halfway = ran();
             }
             if watched > HANG {
                 self.autopsy(at);
@@ -496,6 +577,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let plain = rounds("VIRTAX_TRY_PLAIN", 500);
     let wiped = rounds("VIRTAX_TRY_WIPED", 100);
     let mut linux = Linux::boot("")?;
+    linux.stops = watch_host();
     let at = linux.up();
     let start = Instant::now();
     let begun =
@@ -631,6 +713,10 @@ async fn rewind_linux() -> anyhow::Result<()> {
         no_trend(lags);
     }
     println!("the disk had been written before {written} rewinds");
+    println!("stops of the host's processors: {:?}", {
+        let stops = linux.stops.lock().unwrap();
+        (stops.len(), stops.iter().map(|(.., long)| *long).max())
+    });
     // The same guest left alone, from moments as they come: what it takes to
     // get on with no rewind before it.
     for window in 0..rounds("VIRTAX_TRY_ALONE", 500) {

@@ -19,6 +19,10 @@ on:
         type: string
         description: Processors of the Linux guest
         default: "1"
+      plain:
+        type: string
+        description: Rewinds of the Linux guest with nothing compared in between
+        default: "500"
       host:
         type: choice
         required: true
@@ -37,6 +41,7 @@ jobs:
       FILTER: ${{ inputs.filter }}
       ROUNDS: ${{ inputs.rounds }}
       CPUS: ${{ inputs.cpus }}
+      PLAIN: ${{ inputs.plain }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

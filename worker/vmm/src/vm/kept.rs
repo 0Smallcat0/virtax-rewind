@@ -5,8 +5,10 @@
 //! point's. A guest that runs the same work from the same point writes mostly
 //! the same pages, so those stay in the machine's own layer, mapped, and have
 //! the point's bytes copied over them; everything else is given back.
-//! Which pages they are is learned from the module, now and then, and a page
-//! the guest has stopped writing is given back like the others.
+//! Which pages they are is learned from the module, now and then. It tells of
+//! every page written, also of one written with what it held: the processor
+//! writes page tables so as it walks them. A page it no longer tells of is
+//! given back like the others.
 //!
 //! Giving a page back also makes KVM flush what the processors translated
 //! with it; copying over one does not. `arch::rewind_processor` sees to that.
@@ -15,9 +17,9 @@ use virtax_host_module::{Control, Memory, PAGE, RegionName};
 use vm_memory::{Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
 
 const BYTES: usize = PAGE as usize;
-/// After so many rewinds that found it unchanged a page is given back.
-const IDLE: u8 = 8;
-/// So few pages given back in a rewind are not worth learning about.
+/// A page is given back when the module did not tell of it so many times.
+const IDLE: u8 = 2;
+/// So few pages given back or kept for nothing are not worth learning about.
 const FEW: u64 = 8;
 /// The most rewinds between two that learn.
 const LONGEST: u32 = 64;
@@ -25,7 +27,7 @@ const LONGEST: u32 = 64;
 struct Page {
     index: u64,
     at: GuestAddress,
-    /// How many rewinds in a row found it unchanged.
+    /// How many times in a row the module did not tell of it.
     idle: u8,
     point: Box<[u8; BYTES]>,
 }
@@ -40,7 +42,7 @@ pub struct Kept {
     /// Rewinds left before the next that learns, and how many after it.
     wait: u32,
     then: u32,
-    /// How many pages the last rewind gave back.
+    /// What there was to learn at the last rewind (`learns`).
     last: u64,
 }
 
@@ -79,20 +81,32 @@ impl Kept {
         guest: &GuestMemoryMmap,
     ) -> anyhow::Result<Back> {
         let size = memory.size();
-        let written = match std::mem::take(&mut self.learning) {
-            true => control.written(region, size)??,
-            false => Vec::new(),
+        let told = match std::mem::take(&mut self.learning) {
+            true => Some(control.written(region, size)??),
+            false => None,
         };
+        let mut written: Vec<u64> = told
+            .iter()
+            .flatten()
+            .flat_map(|run| run.from.0 / PAGE..(run.from.0 + run.size.0) / PAGE)
+            .collect();
+        written.sort_unstable();
         let mut back = Back::default();
+        let mut unchanged = 0;
         let mut now = [0; BYTES];
         for page in &mut self.pages {
             guest.read_slice(&mut now, page.at)?;
             if now == *page.point {
-                page.idle += 1;
+                unchanged += 1;
             } else {
                 guest.write_slice(&page.point[..], page.at)?;
-                page.idle = 0;
                 back.copied += 1;
+            }
+            if told.is_some() {
+                page.idle = match written.binary_search(&page.index) {
+                    Ok(_) => 0,
+                    Err(_) => page.idle + 1,
+                };
             }
         }
         self.pages.retain(|page| page.idle < IDLE);
@@ -108,44 +122,43 @@ impl Kept {
         // From here on the memory is the point's, so the pages learned of are
         // read as they were then.
         let had = self.pages.len();
-        for run in written {
-            for index in run.from.0 / PAGE..(run.from.0 + run.size.0) / PAGE {
-                let known = self.pages[..had].binary_search_by_key(&index, |page| page.index);
-                if known.is_ok() || self.pages.len() >= self.most {
-                    continue;
-                }
-                let at = place(guest, index * PAGE).context("a page of no memory was written")?;
-                let mut point = Box::new([0; BYTES]);
-                guest.read_slice(&mut point[..], at)?;
-                self.pages.push(Page {
-                    index,
-                    at,
-                    idle: 0,
-                    point,
-                });
+        for index in written {
+            let known = self.pages[..had].binary_search_by_key(&index, |page| page.index);
+            if known.is_ok() || self.pages.len() >= self.most {
+                continue;
             }
+            let at = place(guest, index * PAGE).context("a page of no memory was written")?;
+            let mut point = Box::new([0; BYTES]);
+            guest.read_slice(&mut point[..], at)?;
+            self.pages.push(Page {
+                index,
+                at,
+                idle: 0,
+                point,
+            });
         }
         self.pages.sort_unstable_by_key(|page| page.index);
-        if self.learns(back.dropped) {
+        if self.learns(back.dropped + unchanged) {
             control.written(region, size)??;
             self.learning = true;
         }
         Ok(back)
     }
 
-    /// Whether the next rewind learns. It costs that round some faults (the
-    /// module protects the pages it tells of), so it is done at once when the
-    /// guest's work changes, and ever more seldom while nothing comes of it.
-    fn learns(&mut self, dropped: u64) -> bool {
-        let last = std::mem::replace(&mut self.last, dropped);
-        if self.pages.len() >= self.most {
+    /// Whether the next rewind learns, by how many pages this one gave back or
+    /// had kept for nothing. It costs that round some faults (the module
+    /// protects the pages it tells of), so it is done at once when the guest's
+    /// work changes, and ever more seldom while nothing comes of it.
+    fn learns(&mut self, amiss: u64) -> bool {
+        let last = std::mem::replace(&mut self.last, amiss);
+        if self.most == 0 {
             return false;
         }
-        if dropped <= FEW || dropped > last * 4 + FEW {
+        if amiss <= FEW || amiss > last * 4 + FEW {
             self.wait = 0;
             self.then = 1;
         }
-        if dropped <= FEW {
+        if amiss <= FEW {
             return false;
         }
         if self.wait > 0 {
