@@ -63,8 +63,13 @@ extern u8 __start___sancov_cntrs[], __stop___sancov_cntrs[];
 extern unsigned long __start___sancov_pcs[], __stop___sancov_pcs[];
 void __sanitizer_cov_8bit_counters_init(u8 *from, u8 *to);
 void __sanitizer_cov_pcs_init(const unsigned long *from, const unsigned long *to);
+void __asan_before_dynamic_init(const void *module);
+void __asan_after_dynamic_init(void);
 void __sanitizer_cov_8bit_counters_init(u8 *from, u8 *to) { }
 void __sanitizer_cov_pcs_init(const unsigned long *from, const unsigned long *to) { }
+/* What clang puts around the two in a file that has KASAN as well. */
+void __asan_before_dynamic_init(const void *module) { }
+void __asan_after_dynamic_init(void) { }
 
 /* The disk is the input itself, zeros after it. */
 static void fuzz_submit(struct bio *bio)
