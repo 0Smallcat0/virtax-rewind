@@ -27,8 +27,40 @@ a)
     sudo env VIRTAX_LOG=info VIRTAX_TRY_VMM="$PWD/target/debug/virtax-vmm" \
         VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_TRY_ROOT="$guest/root.ext4" \
         VIRTAX_TRY_CPUS=1 VIRTAX_TRY_MEMORY_MIB=512 \
-        timeout 180 "$rig" --ignored --nocapture 2>&1 | tee results/a.log
+        timeout 180 "$rig" --ignored --nocapture --exact a_second_vmm_carries_on_over_the_frozen_layer 2>&1 | tee results/a.log
     grep '^baseline_ns ' results/a.log
+    ;;
+b)
+    rig=$(build_test virtax-vmm frozen)
+    test_name=release_returns_every_page_to_one_point
+    sudo timeout 480 "$rig" --ignored --nocapture --exact "$test_name" >results/b.log 2>&1 || {
+        tail -30 results/b.log
+        exit 1
+    }
+    grep '^point_ns ' results/b.log
+    grep '^memory_ns ' results/b.log | cut -d' ' -f2- | tr ' ' ',' > results/b.csv
+    test "$(wc -l < results/b.csv)" -eq 1000
+    tail -4 results/b.log
+    python3 - <<'PY'
+import csv, statistics
+rows = [list(map(int, row)) for row in csv.reader(open('results/b.csv'))]
+assert [row[0] for row in rows] == list(range(1, 1001))
+for i, name in enumerate(['write_readback', 'release', 'verify'], 1):
+    times = sorted(row[i] for row in rows)
+    print('summary_ns', name, 'n', len(times), 'median', statistics.median(times), 'p95', times[949])
+PY
+    # Require a real failing assertion, never a failed build, timeout or missing test.
+    file=worker/vmm/tests/frozen.rs
+    sed -i 's/let released = live.release(0, PAGES).unwrap();/let released = DIRTY;/' "$file"
+    if [[ -n "$MUTANT" ]]; then
+        test "$(sha256sum "$file" | cut -d' ' -f1)" = "$MUTANT"
+    fi
+    rig=$(build_test virtax-vmm frozen)
+    rc=0
+    sudo timeout 60 "$rig" --ignored --nocapture --exact "$test_name" >results/no-release.log 2>&1 || rc=$?
+    test "$rc" -eq 101
+    grep 'control hash at round 1$' results/no-release.log
+    echo 'KILLED no-release'
     ;;
 *) exit 2 ;;
 esac

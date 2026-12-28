@@ -1,0 +1,9 @@
+2026-12-28T08:55:04.431534Z  INFO virtax_vmm::vm: the machine is made how="booted" total_us=12123 steps_us="vm=1351 memory=61 chip=37 disks=1213 nets=0 devices=76 processors=124 set=9148 started=82 told=0"
+virtax-try: virtax-guest: up with 1 processors and 469376 kB
+2026-12-28T08:55:08.260446Z  INFO virtax_vmm::orders: the machine's state is taken machine=virtax-try bytes=24691 total_us=625 steps_us="pause=95 clocks=36 root=92 vsock=0 balloon=77 quiesce=337 save=42 cpu0=88 processors=90 chips=8 pack_state=9 assets=1 encode=69"
+virtax-try: plain memory is refused: the machine cannot be built on this worker: a machine carries on from a state only in memory that holds what it had then, and plain memory starts empty
+2026-12-28T08:55:08.537406Z  INFO virtax_vmm::vm: the machine is made how="carried on" total_us=2288 steps_us="vm=579 memory=159 chip=38 disks=232 nets=0 devices=84 processors=132 set=973 started=56 told=19"
+baseline_ns pause=1541995 save=1749547 freeze=16125579 copy_disk=77415429 resume=3692626 second_start=4215970
+virtax-try: both machines run, from uptime 3.26: the second at 3.33
+virtax-try: both regions are given up
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.12s

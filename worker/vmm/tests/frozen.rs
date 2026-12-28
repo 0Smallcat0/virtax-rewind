@@ -183,6 +183,97 @@ fn region(
     (region, memory)
 }
 
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn release_returns_every_page_to_one_point() {
+    use sha2::{Digest, Sha256};
+    use virtax_host_module::{PAGE, Pages};
+    use virtax_machine::Bytes;
+    use virtax_vmm::vm::{Backing, memory};
+    use vm_memory::{Bytes as _, GuestAddress};
+
+    const PAGES: u64 = 2048;
+    const DIRTY: u64 = 512;
+    let size = PAGES * PAGE;
+    let control = Control::open().unwrap();
+    let name = format!("rewind-{}", std::process::id());
+    let (original, memory) = region(&control, size, &[], &name);
+    let made = memory::make(&Backing::Module(memory), size, 0).unwrap();
+    made.giver.seal().unwrap();
+    let memory::Giver::Release(live) = made.giver.as_ref() else {
+        panic!("the VMM must hold module memory");
+    };
+    // Leave holes as well as populated pages. Keep the reference outside the mapping.
+    let mut point = vec![0u8; size as usize];
+    for index in 0..PAGES {
+        if index % 8 == 0 {
+            continue;
+        }
+        let at = (index * PAGE) as usize;
+        let page = &mut point[at..at + PAGE as usize];
+        page.fill((index % 251 + 1) as u8);
+        page[..8].copy_from_slice(&index.to_le_bytes());
+        made.guest
+            .write_slice(page, GuestAddress(at as u64))
+            .unwrap();
+    }
+    let digest = Sha256::digest(&point);
+    let mut view = vec![0; point.len()];
+    let mut copy = vec![0; point.len()];
+    let check = |round: u64, view: &mut [u8], copy: &mut [u8]| {
+        // READ names zero runs without copying those bytes.
+        copy.fill(0);
+        let pages = Pages {
+            from: Bytes(0),
+            size: Bytes(size),
+        };
+        control.read(&original.name, pages, copy).unwrap().unwrap();
+        assert_eq!(
+            Sha256::digest(&*copy),
+            digest,
+            "control hash at round {round}"
+        );
+        assert!(*copy == point[..], "control bytes at round {round}");
+        made.guest.read_slice(view, GuestAddress(0)).unwrap();
+        assert!(*view == point[..], "stale VMM mapping at round {round}");
+    };
+    let next = virtax_host_module::MemoryLayerName::try_from(format!("{name}-next")).unwrap();
+    let started = Instant::now();
+    let frozen = control.freeze(&original.name, &next).unwrap().unwrap();
+    let freeze = started.elapsed();
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    println!("point_ns {} sha256 {hex}", freeze.as_nanos());
+    check(0, &mut view, &mut copy);
+    for round in 1..=1000u64 {
+        // A different quarter each round. 37 is coprime to PAGES.
+        let start = Instant::now();
+        for offset in 0..DIRTY {
+            let index = ((round - 1) * DIRTY + offset) * 37 % PAGES;
+            let at = index * PAGE + 100;
+            let byte = !point[at as usize];
+            made.guest.write_obj(byte, GuestAddress(at)).unwrap();
+            assert_eq!(made.guest.read_obj::<u8>(GuestAddress(at)).unwrap(), byte);
+        }
+        let write = start.elapsed();
+        let start = Instant::now();
+        let released = live.release(0, PAGES).unwrap();
+        let release = start.elapsed();
+        let start = Instant::now();
+        check(round, &mut view, &mut copy);
+        assert_eq!(released, DIRTY, "release count at round {round}");
+        println!(
+            "memory_ns {round} {} {} {}",
+            write.as_nanos(),
+            release.as_nanos(),
+            start.elapsed().as_nanos()
+        );
+    }
+    assert!(control.holds(&frozen.chain.own).unwrap().unwrap().is_empty());
+    drop(made);
+    control.remove(&original.name).unwrap().unwrap();
+    control.forget(&original.chain.own).unwrap().unwrap();
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "a test builds its requests in one place"

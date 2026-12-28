@@ -5,7 +5,10 @@ on:
       proof:
         type: choice
         required: true
-        options: [a]
+        options: [a, b]
+      mutant:
+        type: string
+        description: Optional checksum of the independent no-release mutation
       host:
         type: choice
         required: true
@@ -20,6 +23,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
       PROOF: ${{ inputs.proof }}
+      MUTANT: ${{ inputs.mutant }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
