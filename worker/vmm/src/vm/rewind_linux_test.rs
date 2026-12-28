@@ -91,16 +91,37 @@ fn ran() -> Vec<(String, u64, u64)> {
         .collect()
 }
 
-/// What KVM counted for this process's machine so far: exits, page faults,
-/// interrupts and the like.
+/// What KVM did in the next `span`, as its trace events tell it: the first
+/// lines, or why there are none.
+fn traced(span: Duration) -> Vec<String> {
+    let at = std::path::Path::new("/sys/kernel/tracing");
+    let events = at.join("events/kvm/enable");
+    let trace = || {
+        std::fs::write(at.join("trace"), "")?;
+        std::fs::write(&events, "1")?;
+        std::thread::sleep(span);
+        std::fs::write(&events, "0")?;
+        std::fs::read_to_string(at.join("trace"))
+    };
+    match trace() {
+        Ok(lines) => lines
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .take(400)
+            .map(str::to_owned)
+            .collect(),
+        Err(error) => vec![format!("no trace: {error}")],
+    }
+}
+
+/// What KVM counted so far, exits, page faults, interrupts and the like, for
+/// the machines of this host. There is one: this test's.
 fn counted() -> Vec<(String, u64)> {
-    let own = format!("{}-", std::process::id());
     let Ok(machines) = std::fs::read_dir("/sys/kernel/debug/kvm") else {
         return Vec::new();
     };
     machines
         .flatten()
-        .filter(|machine| machine.file_name().to_string_lossy().starts_with(&own))
         .filter_map(|machine| std::fs::read_dir(machine.path()).ok())
         .flat_map(|counters| counters.flatten())
         .filter_map(|counter| {
@@ -414,6 +435,9 @@ impl Linux {
             last = now;
             if watched > SLOW / 2 && halfway.is_none() {
                 halfway = Some((ran(), counted()));
+                for line in traced(LOOK * 2) {
+                    println!("trace of round {round}: {line}");
+                }
             }
             if watched > SLOW && !told {
                 told = true;

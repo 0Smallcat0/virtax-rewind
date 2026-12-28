@@ -26,8 +26,8 @@ rc=0
 VIRTAX_TRY_ALONE=$((plain * 2)) linux 2400 "$rounds" 100 "$plain" 100 >"$out/linux.log" 2>&1 || rc=$?
 grep '^linux_ns ' "$out/linux.log" | cut -d' ' -f2- | tr ' ' ',' >"$out/linux.csv" || true
 echo "rounds seen: $(wc -l <"$out/linux.csv")"
-grep -v '^[a-z]*_ns ' "$out/linux.log" | cut -c1-600 | head -90
-[[ "$rc" -eq 0 ]] || { echo "exit $rc"; grep -v '^[a-z]*_ns ' "$out/linux.log" | cut -c1-600 | tail -60; exit 1; }
+grep -vE '^([a-z]*_ns|trace of) ' "$out/linux.log" | cut -c1-600 | head -90
+[[ "$rc" -eq 0 ]] || { echo "exit $rc"; grep -vE '^([a-z]*_ns|trace of) ' "$out/linux.log" | cut -c1-600 | tail -60; exit 1; }
 test "$(wc -l <"$out/linux.csv")" -eq $((rounds + 200 + plain))
 # The guest's disk after the last compared rewind, against that of the point.
 sudo chown "$USER" "$guest"/*.img
@@ -69,7 +69,7 @@ mutate() {
     rig=$(vmm_tests)
     linux 120 "$whole" "$slow" 0 0 >"$out/$name.log" 2>&1 || rc=$?
     git restore -- "$file"
-    grep -v '^[a-z]*_ns ' "$out/$name.log" | grep -m2 -E "$expected" | cut -c1-300 || rc=0
+    grep -vE '^([a-z]*_ns|trace of) ' "$out/$name.log" | grep -m2 -E "$expected" | cut -c1-300 || rc=0
     if [[ "$rc" -eq 101 ]]; then echo "KILLED $name"; else echo "SURVIVED $name"; survived=1; fi
 }
 survived=0
