@@ -40,7 +40,7 @@ for name in release current; do
     bash rewind-ci/fuzz/linux/guest.sh "$linux" "$name" "${guests[$name]}"
     size "${guests[$name]}"
     cp "$linux/$name/.config" "$out/$name.config"
-    nm -n "${guests[$name]}" >"$out/$name.symbols"
+    nm -n "${guests[$name]}" >"$private/$name.symbols"
 done
 bash rewind-ci/fuzz/linux/samples.sh "$build/samples"
 prepare

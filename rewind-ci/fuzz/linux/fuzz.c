@@ -36,6 +36,7 @@
 #define DEPTH 16
 
 enum { RUNNING, DONE, CRASH };
+#define PANIC 256
 
 /* The three are the same in kit.c, but for the room for an input. */
 struct fuzz_mail {
@@ -238,7 +239,8 @@ static void __noreturn fuzz_crashed(u64 vector, const unsigned long *trace, unsi
 		from = 0;
 	report.vector = vector;
 	report.rip = count ? trace[from] : 0;
-	for (from++; from < count && report.depth < DEPTH; from++)
+	/* As in kit.c: a panic is not at an instruction, its trace says it all. */
+	for (from += vector != PANIC; from < count && report.depth < DEPTH; from++)
 		report.trace[report.depth++] = trace[from];
 	report.status = CRASH;
 	ring();
@@ -270,7 +272,7 @@ static int fuzz_panicked(struct notifier_block *block, unsigned long event, void
 		return NOTIFY_DONE;
 	if (!report.words[0])
 		strscpy(report.words, data, sizeof(report.words));
-	fuzz_crashed(256, entries, stack_trace_save(entries, ARRAY_SIZE(entries), 0));
+	fuzz_crashed(PANIC, entries, stack_trace_save(entries, ARRAY_SIZE(entries), 0));
 }
 
 static struct notifier_block death = { .notifier_call = fuzz_died, .priority = INT_MAX };

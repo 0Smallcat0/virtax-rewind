@@ -25,6 +25,7 @@ for name in release current; do
     guests[$name]="$build/lwip-$name"
     bash rewind-ci/fuzz/lwip/guest.sh "$build/lwip" "${!name}" "${guests[$name]}"
     size "${guests[$name]}"
+    nm -n "${guests[$name]}" >"$private/$name.symbols"
 done
 git -C "$build/lwip" archive "$release" test/fuzz/inputs | tar -x -C "$build"
 python3 rewind-ci/fuzz/lwip/seeds.py "$build/samples" "$build/test/fuzz/inputs"
