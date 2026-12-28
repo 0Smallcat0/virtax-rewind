@@ -26,6 +26,7 @@
 #include "lwip/init.h"
 #include "lwip/nd6.h"
 #include "lwip/timeouts.h"
+#include "netif/ethernet.h"
 
 #include <string.h>
 
