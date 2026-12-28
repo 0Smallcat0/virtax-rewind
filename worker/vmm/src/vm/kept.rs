@@ -7,6 +7,9 @@
 //! the point's bytes copied over them; everything else is given back.
 //! Which pages they are is learned from the module, now and then, and a page
 //! the guest has stopped writing is given back like the others.
+//!
+//! Giving a page back also makes KVM flush what the processors translated
+//! with it; copying over one does not. `arch::rewind_processor` sees to that.
 use anyhow::Context;
 use virtax_host_module::{Control, Memory, PAGE, RegionName};
 use vm_memory::{Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, GuestMemoryRegion};
@@ -15,7 +18,7 @@ const BYTES: usize = PAGE as usize;
 /// After so many rewinds that found it unchanged a page is given back.
 const IDLE: u8 = 8;
 /// So few pages given back in a rewind are not worth learning about.
-const FEW: u64 = 32;
+const FEW: u64 = 8;
 /// The most rewinds between two that learn.
 const LONGEST: u32 = 64;
 

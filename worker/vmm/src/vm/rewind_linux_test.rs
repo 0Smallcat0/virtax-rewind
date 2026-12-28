@@ -547,8 +547,8 @@ async fn rewind_linux() -> anyhow::Result<()> {
             _ if round <= whole + wiped + slow => "slow",
             _ => "plain",
         };
-        let late = if phase == "slow" { 2_000 } else { 0 };
-        super::super::virtio::block::LATE.store(late, Ordering::Relaxed);
+        let hold = if phase == "slow" { 2_000 } else { 0 };
+        super::super::virtio::block::LATE.store(hold, Ordering::Relaxed);
         random = random
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);

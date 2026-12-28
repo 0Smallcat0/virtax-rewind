@@ -45,6 +45,8 @@ fn wait(session: &Session, ready: bool) -> u64 {
             assert_eq!(word(&data, 8), 1, "duplicate NMI");
             assert_eq!(word(&data, 24), 0, "CPU observed a stale counter");
             assert_eq!(word(&data, 40), 0, "TSC ran backwards");
+            assert_eq!(word(&data, 48), 1, "a translation from after the point");
+            assert_eq!(word(&data, 56), 2, "the guest mapped no other page");
             return word(&data, 32);
         }
         assert!(
@@ -364,6 +366,9 @@ async fn rewind_counter() -> anyhow::Result<()> {
         "the guest can read the Hyper-V clocks, which are not put back"
     );
     let mut lags = Vec::with_capacity(10_000);
+    // Rounds in which nothing was given back, so that no fault and no flush of
+    // the module's could hide a translation the processor still held.
+    let mut only_copied = 0;
     for round in 1..=10_000 {
         let mut lag = None;
         let times = session.checked(Mode::Exact, |vm, saved| {
@@ -382,6 +387,7 @@ async fn rewind_counter() -> anyhow::Result<()> {
             "guest TSC drift"
         );
         assert!(times.pages >= 18, "guest omitted writes");
+        only_copied += usize::from(times.copied == times.pages);
         let lag = lag.context("nothing was compared")?;
         lags.push(lag.clock);
         println!(
@@ -397,6 +403,8 @@ async fn rewind_counter() -> anyhow::Result<()> {
         );
     }
     no_trend(lags);
+    println!("only copied {only_copied}");
+    assert!(only_copied > 5_000, "few rounds without a page given back");
     let after = resources();
     assert_eq!(after, baseline, "fd/thread counts");
     println!("resources {baseline:?} -> {after:?}");
