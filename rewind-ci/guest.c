@@ -109,8 +109,8 @@ int main(void)
 	mount("proc", "/proc", "proc", 0, 0);
 	mount("dev", "/dev", "devtmpfs", 0, 0);
 	mount("tmp", "/tmp", "tmpfs", 0, 0);
-	freopen("/dev/console", "w", stdout);
-	freopen("/dev/console", "w", stderr);
+	if (!freopen("/dev/console", "w", stdout) || !freopen("/dev/console", "w", stderr))
+		return 1;
 	setvbuf(stdout, 0, _IOLBF, 0);
 	put("/proc/sys/vm/compact_unevictable_allowed", "0");
 	mail = pages(PAGE);

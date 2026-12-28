@@ -455,6 +455,8 @@ async fn rewind_linux() -> anyhow::Result<()> {
             if phase == "plain" {
                 return Ok(());
             }
+            // The state first: the ACPI timer runs on while the memory is read.
+            let state = vm.save()?;
             let mut wrong = differing(control, region, &vm.maker.guest, &point);
             let count = wrong.len();
             wrong.truncate(16);
@@ -463,7 +465,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
                 "{count} pages differ in round {round}:\n{}",
                 wrong.join("\n")
             );
-            lag = compare(&saved.state, vm.save()?, round).clock;
+            lag = compare(&saved.state, state, round).clock;
             Ok(())
         })?;
         if phase == "slow" && times.pause >= Duration::from_micros(200) {
