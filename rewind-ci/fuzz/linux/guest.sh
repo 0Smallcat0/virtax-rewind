@@ -20,6 +20,9 @@ KASAN_SANITIZE_fuzz.o := n
 CFLAGS_fuzz.o := -DFUZZ_TYPE='"squashfs"'
 EOF
     echo 'ccflags-y += -fsanitize-coverage=inline-8bit-counters,pc-table' >>"$tree/fs/squashfs/Makefile"
+    # An inode is freed when the clock says so, not when the input does.
+    sed -i 's/^static void squashfs_free_inode(/__attribute__((no_sanitize("coverage"))) &/' "$tree/fs/squashfs/super.c"
+    test "$(grep -c 'no_sanitize("coverage")' "$tree/fs/squashfs/super.c")" = 1
     # The counters and the places in one piece each, on pages of their own.
     script=$tree/include/asm-generic/vmlinux.lds.h
     pieces='	. = ALIGN(PAGE_SIZE); __start___sancov_cntrs = .; KEEP(*(__sancov_cntrs)) __stop___sancov_cntrs = .; . = ALIGN(PAGE_SIZE); __start___sancov_pcs = .; KEEP(*(__sancov_pcs)) __stop___sancov_pcs = .; \\'

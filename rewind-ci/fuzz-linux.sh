@@ -25,13 +25,14 @@ guest="$build/linux"
 CC="$compiler" bash rewind-ci/fuzz/linux/guest.sh "$build/linux-$release" "$guest"
 size "$guest"
 cp "$build/linux-$release/.config" "$out/linux.config"
+nm -n "$guest" >"$out/linux.symbols"
 bash rewind-ci/fuzz/linux/samples.sh "$build/samples"
 prepare
 
 # The kernel is linked at its physical address plus this.
 mail=$(printf '%x' $((0x$(nm "$guest" | awk '$3 == "fuzz_mail" { print $1 }') - 0xffffffff80000000)))
 linux=(--guest "$guest" --memory 128 --mail "$mail"
-    --linux "console=ttyS0 loglevel=4 kasan.fault=panic rcupdate.rcu_cpu_stall_suppress=1")
+    --linux "loglevel=4 kasan.fault=panic rcupdate.rcu_cpu_stall_suppress=1")
 samples "$build/samples" "${linux[@]}"
 inputs=("${linux[@]}" --seeds "$build/samples" --same-length --seed "$seed")
 if [[ -n "$check" ]]; then

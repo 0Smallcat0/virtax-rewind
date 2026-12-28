@@ -625,7 +625,8 @@ impl Rig {
             return Ok(Some(format!("{rewound:?} and {started:?}")));
         }
         if let Some(at) = first_difference(&counters, &self.coverage) {
-            return Ok(Some(format!("counter {at}")));
+            let place = self.places()?.get(at).copied().unwrap_or(0);
+            return Ok(Some(format!("counter {at}, of the edge at {place:#x}")));
         }
         if !self.guest.exact {
             return Ok(None);
