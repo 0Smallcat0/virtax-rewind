@@ -324,6 +324,14 @@ pub fn rewind_wall_clock(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Res
 /// that has passed would be delivered into that APIC.
 pub fn rewind_processor(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Result<()> {
     set_deadline(vcpu, 0).context("cannot stop a processor's timer")?;
+    // KVM works the processor priority out of the interrupts in service as it
+    // takes a local APIC, but reads those from what it noted of the last one
+    // (`apic_update_ppr` before `kvm_apic_update_apicv` in
+    // `kvm_apic_set_state`). So a processor held in a handler gets that
+    // handler's priority: the APIC is given twice, the second time over
+    // itself.
+    vcpu.set_lapic(&read(&saved.lapic, "local APIC")?)
+        .context("this host does not take the machine's local APIC")?;
     load_processor(vcpu, saved, true)
 }
 
