@@ -1,8 +1,7 @@
 #!/bin/bash
 # The module's own suite on the module of v0.1.25 and on this tree's, one after
-# the other on one runner. A hosted runner fails some of its tests by itself
-# (two processors, /dev without exec): what counts is a test that fails here
-# and passes there. FILTER runs a part of it, ROUNDS times.
+# the other on one runner. What counts is a test that fails here and
+# passes there. FILTER runs a part of it, ROUNDS times.
 set -euo pipefail
 out="$RUNNER_TEMP/results"
 since=$(date '+%Y-%m-%d %H:%M:%S')
@@ -21,6 +20,8 @@ build tree
 suite=$(jq -ser '[.[] | select(.target.name == "memory" and .executable != null) | .executable] | last' "$RUNNER_TEMP/build.json")
 
 sudo systemctl stop 'virtax*'
+# Some tests map the module's memory executable, which a runner's /dev forbids.
+sudo mount -o remount,exec /dev
 for round in $(seq "${ROUNDS:-1}"); do
     for which in upstream tree; do
         sudo rmmod virtax_host

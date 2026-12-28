@@ -35,6 +35,9 @@ struct Mail {
     wakes: u64,
     reads: u64,
     readers: [u64; 2],
+    writer: u64,
+    wiped: u64,
+    pairs: u64,
 }
 
 impl Mail {
@@ -51,6 +54,9 @@ impl Mail {
             wakes: word(8),
             reads: word(9),
             readers: [word(10), word(11)],
+            writer: word(12),
+            wiped: word(14),
+            pairs: word(18),
         }
     }
 
@@ -60,8 +66,14 @@ impl Mail {
         self.count >= then.count + 2
             && self.wakes >= then.wakes + 2
             && self.reads >= then.reads + 2
+            && self.writer > then.writer
+            && (self.pairs > then.pairs || processors() == 1)
             && self.readers.iter().zip(then.readers).all(|(a, b)| *a > b)
     }
+}
+
+fn processors() -> u8 {
+    u8::try_from(rounds("VIRTAX_TRY_CPUS", 1)).unwrap()
 }
 
 fn sealed(name: &std::ffi::CStr, fill: impl FnOnce(&std::fs::File)) -> std::fs::File {
@@ -81,31 +93,26 @@ fn sealed(name: &std::ffi::CStr, fill: impl FnOnce(&std::fs::File)) -> std::fs::
     disk
 }
 
-struct Linux {
-    control: Control,
-    prefix: String,
-    region: RegionName,
-    session: Session,
-    console: Arc<Mutex<Vec<u8>>>,
-    _disks: [std::fs::File; 2],
+/// The machine and what it is built from, for a session and for the machines
+/// started from its point.
+struct Host {
+    machine: Machine,
+    fittings: Fittings,
+    storage: Storage,
+    _disks: [std::fs::File; 3],
 }
 
-impl Linux {
-    fn layer(&self, n: u32) -> MemoryLayerName {
-        MemoryLayerName::try_from(format!("{}-{n}", self.prefix)).unwrap()
-    }
-
-    fn boot() -> anyhow::Result<Self> {
-        let control = Control::open()?;
-        let prefix = format!("linux-{}", std::process::id());
-        let first = MemoryLayerName::try_from(format!("{prefix}-0"))?;
-        let region = control.create(Bytes(SIZE), &[], &first)??.name;
-        let name = MemoryName::try_from(prefix.as_str())?;
-        control.map(&region, &name, Bytes(0))??;
-        let root = sealed(c"root", |disk| {
-            let mut from = std::fs::File::open(std::env::var("VIRTAX_TRY_ROOT").unwrap()).unwrap();
-            std::io::copy(&mut from, &mut &*disk).unwrap();
-        });
+impl Host {
+    fn new(words: &str) -> anyhow::Result<Self> {
+        let copied = |from: &str| {
+            let from = std::env::var(from).unwrap();
+            move |disk: &std::fs::File| {
+                let mut from = std::fs::File::open(from).unwrap();
+                std::io::copy(&mut from, &mut &*disk).unwrap();
+            }
+        };
+        let root = sealed(c"root", copied("VIRTAX_TRY_ROOT"));
+        let work = sealed(c"work", copied("VIRTAX_TRY_WORK"));
         let data = sealed(c"data", |disk| {
             use std::os::unix::fs::FileExt;
             let words: Vec<u8> = (0..DISK / 8)
@@ -119,15 +126,15 @@ impl Linux {
         };
         let machine = Machine {
             id: MachineId::from("linux"),
-            cpus: 1,
+            cpus: processors().into(),
             most: Most {
-                cpus: 1,
+                cpus: processors().into(),
                 memory: Bytes(SIZE),
             },
             memory: Bytes(SIZE),
             blocks: Blocks {
                 first: block("root"),
-                rest: vec![block("data")],
+                rest: vec![block("data"), block("work")],
             },
             boot: virtax_machine::Boot {
                 by: By::Kernel,
@@ -140,7 +147,7 @@ impl Linux {
             interrupt_controller: InterruptController::GicV3,
             boot: Boot::Kernel {
                 kernel: std::env::var("VIRTAX_TRY_KERNEL")?.into(),
-                command_line: "console=ttyS0 root=/dev/vda ro init=/init panic=-1".into(),
+                command_line: format!("console=ttyS0 root=/dev/vda ro init=/init panic=-1{words}"),
                 initramfs: None,
             },
             taps: Default::default(),
@@ -148,6 +155,7 @@ impl Linux {
             files: [
                 (BlockName::from("root"), path(&root)),
                 (BlockName::from("data"), path(&data)),
+                (BlockName::from("work"), path(&work)),
             ]
             .into(),
             state: None,
@@ -158,6 +166,49 @@ impl Linux {
             std::path::Path::new("/no-storage.sock"),
             tokio::runtime::Handle::current(),
         );
+        Ok(Self {
+            machine,
+            fittings,
+            storage,
+            _disks: [root, data, work],
+        })
+    }
+
+    fn setup<'a>(&'a self, memory: &'a Backing, out: serial::Output) -> Setup<'a> {
+        Setup {
+            machine: &self.machine,
+            fittings: &self.fittings,
+            memory,
+            storage: &self.storage,
+            assets: None,
+            out,
+            endings: tokio::sync::mpsc::unbounded_channel().0,
+        }
+    }
+}
+
+struct Linux {
+    control: Control,
+    prefix: String,
+    region: RegionName,
+    session: Session,
+    console: Arc<Mutex<Vec<u8>>>,
+    host: Host,
+}
+
+impl Linux {
+    fn layer(&self, n: u32) -> MemoryLayerName {
+        MemoryLayerName::try_from(format!("{}-{n}", self.prefix)).unwrap()
+    }
+
+    fn boot(words: &str) -> anyhow::Result<Self> {
+        let control = Control::open()?;
+        let prefix = format!("linux-{}", std::process::id());
+        let first = MemoryLayerName::try_from(format!("{prefix}-0"))?;
+        let region = control.create(Bytes(SIZE), &[], &first)??.name;
+        let name = MemoryName::try_from(prefix.as_str())?;
+        control.map(&region, &name, Bytes(0))??;
+        let host = Host::new(words)?;
         let (out, mut reader) = serial::output();
         let console = Arc::new(Mutex::new(Vec::new()));
         let heard = console.clone();
@@ -166,24 +217,24 @@ impl Linux {
                 heard.lock().unwrap().extend(bytes);
             }
         });
-        let (endings, _ended) = tokio::sync::mpsc::unbounded_channel();
-        let session = Session::boot(Setup {
-            machine: &machine,
-            fittings: &fittings,
-            memory: &Backing::Module(name),
-            storage: &storage,
-            assets: None,
-            out,
-            endings,
-        })?;
+        let session = Session::boot(host.setup(&Backing::Module(name), out))?;
         Ok(Self {
             control,
             prefix,
             region,
             session,
             console,
-            _disks: [root, data],
+            host,
         })
+    }
+
+    fn end(self) -> anyhow::Result<()> {
+        let point = self.layer(0);
+        drop(self.session);
+        // The region's own layer goes with it.
+        self.control.remove(&self.region)??;
+        self.control.forget(&point)??;
+        Ok(())
     }
 
     /// Where the guest says its page is, once it is up.
@@ -202,6 +253,26 @@ impl Linux {
                 "the guest is not up:\n{said}"
             );
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The whole of the disk the guest writes, as the guest would read it.
+    fn work(vm: &Vm, into: &mut [u8]) {
+        let disk = lock(&vm.root).disk("work").unwrap();
+        disk.read_all(into).unwrap();
+    }
+
+    /// Orders the guest to wipe its disk, and waits until it has.
+    fn wiped(&self, at: u64) {
+        let guest = &self.session.vm.maker.guest;
+        guest.write_obj(1u64, GuestAddress(at + 13 * 8)).unwrap();
+        let start = Instant::now();
+        while self.mail(at).wiped == 0 {
+            if start.elapsed() > Duration::from_secs(5) {
+                self.autopsy(at);
+                panic!("the guest does not wipe its disk");
+            }
+            std::thread::sleep(Duration::from_micros(200));
         }
     }
 
@@ -275,31 +346,32 @@ impl Linux {
                 return;
             }
         };
-        let cpu = &state.processors[0];
-        println!(
-            "autopsy: {:x?}",
-            kvm_bindings::kvm_regs::read_from_bytes(&cpu.regs)
-        );
-        println!(
-            "autopsy: mp_state {:?} events {:x?}",
-            cpu.mp_state, cpu.events
-        );
-        for (at, name) in [(0x100, "ISR"), (0x200, "IRR")] {
-            for word in 0..8 {
-                let at = at + word * 0x10;
-                let bits = u32::from_le_bytes(cpu.lapic[at..at + 4].try_into().unwrap());
-                if bits != 0 {
-                    println!("autopsy: {name} word {word} {bits:#x}");
+        for (id, cpu) in state.processors.iter().enumerate() {
+            println!(
+                "autopsy: processor {id} {:x?}",
+                kvm_bindings::kvm_regs::read_from_bytes(&cpu.regs)
+            );
+            println!(
+                "autopsy: mp_state {:?} events {:x?}",
+                cpu.mp_state, cpu.events
+            );
+            for (at, name) in [(0x100, "ISR"), (0x200, "IRR")] {
+                for word in 0..8 {
+                    let at = at + word * 0x10;
+                    let bits = u32::from_le_bytes(cpu.lapic[at..at + 4].try_into().unwrap());
+                    if bits != 0 {
+                        println!("autopsy: {name} word {word} {bits:#x}");
+                    }
                 }
             }
-        }
-        println!("autopsy: LVTT {:x?}", &cpu.lapic[0x320..0x324]);
-        for msr in cpu
-            .msrs
-            .iter()
-            .filter(|msr| [0x10, 0x6e0].contains(&msr.index) || msr.index >> 8 == 0x4b_564d)
-        {
-            println!("autopsy: MSR {:#x} {:#x}", msr.index, msr.data);
+            println!("autopsy: LVTT {:x?}", &cpu.lapic[0x320..0x324]);
+            for msr in cpu
+                .msrs
+                .iter()
+                .filter(|msr| [0x10, 0x6e0].contains(&msr.index) || msr.index >> 8 == 0x4b_564d)
+            {
+                println!("autopsy: MSR {:#x} {:#x}", msr.index, msr.data);
+            }
         }
         for device in &state.devices {
             println!(
@@ -396,10 +468,14 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let whole = rounds("VIRTAX_TRY_ROUNDS", 2_000);
     let slow = rounds("VIRTAX_TRY_SLOW", 100);
     let plain = rounds("VIRTAX_TRY_PLAIN", 500);
-    let mut linux = Linux::boot()?;
+    let wiped = rounds("VIRTAX_TRY_WIPED", 100);
+    let mut linux = Linux::boot("")?;
     let at = linux.up();
     let start = Instant::now();
-    while linux.mail(at).count < 50 {
+    let begun = |mail: Mail| {
+        mail.count >= 50 && mail.writer >= 3 && (mail.pairs >= 3 || processors() == 1)
+    };
+    while !begun(linux.mail(at)) {
         assert!(
             start.elapsed() < Duration::from_secs(20),
             "the guest is slow"
@@ -407,7 +483,12 @@ async fn rewind_linux() -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(1));
     }
     let own = linux.layer(1);
-    linux.session.capture(own)?;
+    let mut disk = vec![0; DISK as usize];
+    let mut now_on_disk = disk.clone();
+    linux.session.capture_with(own, |vm| {
+        Linux::work(vm, &mut disk);
+        Ok(())
+    })?;
     let mut point = vec![0; SIZE as usize];
     let reference = linux
         .control
@@ -431,11 +512,13 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let printed = linux.console.lock().unwrap().len();
     let mut lags = Vec::with_capacity(whole);
     let mut in_flight = 0;
+    let mut written = 0;
     let mut random = KEY;
-    for round in 1..=whole + slow + plain {
+    for round in 1..=whole + wiped + slow + plain {
         let phase = match round {
             _ if round <= whole => "whole",
-            _ if round <= whole + slow => "slow",
+            _ if round <= whole + wiped => "wiped",
+            _ if round <= whole + wiped + slow => "slow",
             _ => "plain",
         };
         let late = if phase == "slow" { 2_000 } else { 0 };
@@ -445,6 +528,17 @@ async fn rewind_linux() -> anyhow::Result<()> {
             .wrapping_add(1_442_695_040_888_963_407);
         // From at once to several of the guest's rounds after it.
         std::thread::sleep(Duration::from_micros((random >> 40) % 12_000));
+        if phase == "wiped" {
+            linux.wiped(at);
+        }
+        if phase != "plain" {
+            Linux::work(&linux.session.vm, &mut now_on_disk);
+            written += usize::from(now_on_disk != disk);
+            if phase == "wiped" {
+                let superblock = &now_on_disk[1024..2048];
+                assert!(superblock.iter().all(|byte| *byte == 0), "not wiped");
+            }
+        }
         let mode = match random >> 63 {
             0 => Mode::Exact,
             _ => Mode::Fresh,
@@ -466,6 +560,12 @@ async fn rewind_linux() -> anyhow::Result<()> {
                 wrong.join("\n")
             );
             lag = compare(&saved.state, state, round).clock;
+            Linux::work(vm, &mut now_on_disk);
+            let mut sectors = disk.chunks(512).zip(now_on_disk.chunks(512));
+            if let Some(first) = sectors.position(|(then, now)| then != now) {
+                let more = sectors.filter(|(then, now)| then != now).count();
+                panic!("the disk differs in round {round}: sector {first} and {more} more");
+            }
             Ok(())
         })?;
         if phase == "slow" && times.pause >= Duration::from_micros(200) {
@@ -493,6 +593,15 @@ async fn rewind_linux() -> anyhow::Result<()> {
     if lags.len() >= 2 {
         no_trend(lags);
     }
+    println!("the disk had been written before {written} rewinds");
+    assert!(
+        written * 10 >= (whole + wiped + slow) * 9,
+        "too few rewinds had a write on the disk to drop"
+    );
+    if let Ok(directory) = std::env::var("VIRTAX_TRY_OUT") {
+        std::fs::write(format!("{directory}/point.img"), &disk)?;
+        std::fs::write(format!("{directory}/back.img"), &now_on_disk)?;
+    }
     println!("in flight at the rewind: {in_flight} of {slow}");
     assert!(in_flight * 2 >= slow, "too few rewinds met a request");
     assert_eq!(resources(), baseline, "fd/thread counts");
@@ -501,19 +610,117 @@ async fn rewind_linux() -> anyhow::Result<()> {
         "console: {printed} bytes at the first rewind, {} at the last",
         console.len()
     );
+    assert!(
+        console.len() > printed + whole,
+        "what the guest printed after the point is not kept"
+    );
     let first = String::from_utf8_lossy(&console).into_owned();
     drop(console);
     println!("{}", &first[..first.len().min(20_000)]);
-    let Linux {
-        control,
-        prefix,
-        region,
-        session,
-        ..
-    } = linux;
-    drop(session);
-    control.remove(&region)??;
-    control.forget(&MemoryLayerName::try_from(format!("{prefix}-1"))?)??;
-    control.forget(&MemoryLayerName::try_from(format!("{prefix}-0"))?)??;
-    Ok(())
+    linux.end()
+}
+
+/// Has the guest at `at` of `guest` write `pages` pages and read its disk:
+/// how long after `start` it had written, and had read.
+fn worked(guest: &GuestMemoryMmap, at: u64, pages: u64, start: Instant) -> [Duration; 2] {
+    let word = |index: u64| GuestAddress(at + index * 8);
+    guest.write_obj(pages, word(15)).unwrap();
+    [16, 17].map(|index| {
+        while guest.read_obj::<u64>(word(index)).unwrap() != pages {
+            assert!(start.elapsed() < Duration::from_secs(2), "no work is done");
+            std::hint::spin_loop();
+        }
+        start.elapsed()
+    })
+}
+
+/// The same guest taken to the same point in two ways: put back in place, and
+/// a machine started from the point over a new layer, as a whole and with all
+/// but its state built beforehand. Every time runs from the call until the
+/// guest has written its pages, and then until its disk has answered it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires x86 KVM, the host module and a Linux guest"]
+async fn rewinds_against_starts() -> anyhow::Result<()> {
+    let count = rounds("VIRTAX_TRY_ROUNDS", 300);
+    let mut linux = Linux::boot(" bench")?;
+    let at = linux.up();
+    let own = linux.layer(1);
+    linux.session.capture(own)?;
+    let mut next = 2;
+    for part in 0..count.div_ceil(50) {
+        for pages in [16u64, 512, 8_192] {
+            worked(&linux.session.vm.maker.guest, at, 1, Instant::now());
+            for round in 0..50 {
+                let start = Instant::now();
+                let times = linux.session.rewind()?;
+                let total = start.elapsed();
+                let [wrote, read] = worked(&linux.session.vm.maker.guest, at, pages, start);
+                // The first drops what the round before this part wrote.
+                if round > 0 {
+                    println!(
+                        "rate_ns rewind {pages} {part} {} {} {} {} {} {} {} {} 0 {}",
+                        total.as_nanos(),
+                        wrote.as_nanos(),
+                        read.as_nanos(),
+                        times.pause.as_nanos(),
+                        times.memory.as_nanos(),
+                        times.devices.as_nanos(),
+                        times.processors.as_nanos(),
+                        times.resume.as_nanos(),
+                        times.pages,
+                    );
+                }
+            }
+            // Held, the session's machine takes no processor from the others.
+            assert!(linux.session.vm.pause() == vcpu::Paused::Whole);
+            for round in 0..50 {
+                next += 1;
+                let (side, built) = [("start", false), ("prepared", true)][round % 2];
+                let own = linux.layer(next);
+                let name = MemoryName::try_from(own.to_string().as_str())?;
+                let state = &linux.session.point.as_ref().unwrap().state;
+                let begun = Instant::now();
+                let region = linux
+                    .control
+                    .create(Bytes(SIZE), &[linux.layer(0)], &own)??
+                    .name;
+                linux.control.map(&region, &name, Bytes(0))??;
+                let backing = Backing::Module(name);
+                let (out, _reader) = serial::output();
+                let setup = linux.host.setup(&backing, out);
+                let (start, vm) = if built {
+                    let prepared = Vm::prepare(setup, Shape::of_state(state)?)?;
+                    let start = Instant::now();
+                    let vm = prepared
+                        .restore(state, false)
+                        .map_err(|error| match error {
+                            super::super::NotRestored::Failed(error) => error,
+                            super::super::NotRestored::NotAsBuilt(_) => {
+                                anyhow::anyhow!("not as built")
+                            }
+                        })?;
+                    (start, vm)
+                } else {
+                    (
+                        begun,
+                        Vm::start(setup, super::super::Beginning::Carry(state))?,
+                    )
+                };
+                let total = start.elapsed();
+                let [wrote, read] = worked(&vm.maker.guest, at, pages, start);
+                let ending = Instant::now();
+                drop(vm);
+                linux.control.remove(&region)??;
+                println!(
+                    "rate_ns {side} {pages} {part} {} {} {} 0 0 0 0 0 {} 0",
+                    total.as_nanos(),
+                    wrote.as_nanos(),
+                    read.as_nanos(),
+                    ending.elapsed().as_nanos(),
+                );
+            }
+            linux.session.rewind()?;
+        }
+    }
+    linux.end()
 }

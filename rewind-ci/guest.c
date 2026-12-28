@@ -2,11 +2,20 @@
  * busy all the time and checks every answer: one process writes a file in
  * memory, reads the second disk past the page cache, sleeps on a timer and
  * counts; two more read that disk without a pause, so that requests are in
- * flight at nearly every moment the machine may be held at. What it saw is
- * on one page of memory, whose address it prints. */
+ * flight at nearly every moment the machine may be held at; one writes files
+ * on the third disk's ext4, syncs them, has them read back from the disk, and
+ * wipes that whole disk under the mounted file system when the host orders
+ * it. With more than one processor two threads, each on its own, hand a page
+ * to each other that one of them maps anew every time, which asks the other
+ * processor to forget where it was. What they saw is on one page of memory, whose address is printed.
+ * With "bench" on the kernel's command line it is still but for its timer,
+ * waits for a number of pages to write, and then reads its disk once. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,9 +24,11 @@
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/fs.h>
+#include <linux/futex.h>
 #include <x86intrin.h>
 
 #define PAGE 4096
@@ -25,7 +36,9 @@
 #define READERS 2
 
 /* What the host reads; rewind_linux_test.rs has the same places. */
-enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER };
+enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER,
+       WRITER = READER + READERS, ORDER, WIPED, WORK, WROTE, DONE, PAIRS };
+#define MOST 8192
 
 static volatile uint64_t *mail;
 
@@ -91,6 +104,142 @@ static void reader(int which, int disk, uint64_t size)
 	}
 }
 
+static void wipe(void)
+{
+	const size_t size = 1 << 20;
+	char *zeros = pages(size);
+	int disk = open("/dev/vdc", O_WRONLY | O_DIRECT | O_SYNC);
+
+	while (disk >= 0 && write(disk, zeros, size) == (ssize_t)size)
+		;
+	printf("guest: wiped its disk\n");
+	mail[WIPED]++;
+	for (;;)
+		pause();
+}
+
+static void writer(void)
+{
+	static uint64_t wrote[16384], back[16384];
+	char path[32], other[32];
+
+	for (uint64_t round = 1;; round++) {
+		if (mail[ORDER])
+			wipe();
+		snprintf(path, sizeof path, "/mnt/file%llu", (unsigned long long)round % 7);
+		snprintf(other, sizeof other, "/mnt/dir%llu", (unsigned long long)round % 5);
+		if (rmdir(other) && errno != ENOENT)
+			wrong(40, round);
+		if (mkdir(other, 0700))
+			wrong(41, round);
+		for (int i = 0; i < 16384; i++)
+			wrote[i] = round * KEY - i;
+		int file = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+		if (file < 0 || write(file, wrote, sizeof wrote) != sizeof wrote || fsync(file) ||
+		    posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED) ||
+		    pread(file, back, sizeof back, 0) != sizeof back || memcmp(wrote, back, sizeof back))
+			wrong(42, round);
+		close(file);
+		mail[WRITER]++;
+	}
+}
+
+/* Whose turn it is with the page: odd, the reader's. */
+static uint32_t turn;
+static volatile uint64_t *handed;
+
+static void on_processor(int which)
+{
+	cpu_set_t set;
+
+	CPU_ZERO(&set);
+	CPU_SET(which, &set);
+	if (sched_setaffinity(0, sizeof set, &set))
+		wrong(50, which);
+}
+
+static void next_turn(void)
+{
+	__atomic_add_fetch(&turn, 1, __ATOMIC_SEQ_CST);
+	syscall(SYS_futex, &turn, FUTEX_WAKE_PRIVATE, INT_MAX, 0, 0, 0);
+}
+
+/* Looks for a while before it sleeps, so that the other thread finds this
+ * processor at work in one round and idle in another. */
+static void await_turn(uint32_t mine, uint64_t round)
+{
+	uint32_t seen;
+
+	for (uint64_t i = 0; i < round % 4 * 2000; i++)
+		if (__atomic_load_n(&turn, __ATOMIC_SEQ_CST) % 2 == mine)
+			return;
+	while ((seen = __atomic_load_n(&turn, __ATOMIC_SEQ_CST)) % 2 != mine)
+		syscall(SYS_futex, &turn, FUTEX_WAIT_PRIVATE, seen, 0, 0, 0);
+}
+
+static void *pair_reader(void *last)
+{
+	on_processor((int)(intptr_t)last);
+	for (uint64_t round = 1;; round++) {
+		await_turn(1, round);
+		if (*handed != round)
+			wrong(51, *handed);
+		next_turn();
+	}
+}
+
+static void pair(int processors)
+{
+	struct timespec tick = { 0, 200000 };
+	pthread_t thread;
+
+	on_processor(0);
+	handed = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (handed == MAP_FAILED ||
+	    pthread_create(&thread, 0, pair_reader, (void *)(intptr_t)(processors - 1)))
+		wrong(52, processors);
+	for (uint64_t round = 1;; round++) {
+		if (madvise((void *)handed, PAGE, MADV_DONTNEED) || *handed)
+			wrong(53, round);
+		*handed = round;
+		next_turn();
+		await_turn(0, round);
+		mail[PAIRS]++;
+		nanosleep(&tick, 0);
+	}
+}
+
+static void bench(int disk)
+{
+	char *into = pages(MOST * (size_t)PAGE);
+	uint64_t *sector = pages(PAGE);
+
+	for (uint64_t round = 1;; round++) {
+		uint64_t count;
+
+		while (!(count = __atomic_load_n(&mail[WORK], __ATOMIC_ACQUIRE)))
+			_mm_pause();
+		/* An odd step reaches every page once, none next to the last. */
+		for (uint64_t i = 0; i < count; i++)
+			*(uint64_t *)(into + i * 4099 % MOST * PAGE) += round;
+		__atomic_store_n(&mail[WROTE], count, __ATOMIC_RELEASE);
+		check_disk(disk, sector, 0, PAGE, 50);
+		mail[WORK] = 0;
+		__atomic_store_n(&mail[DONE], count, __ATOMIC_RELEASE);
+	}
+}
+
+static int benched(void)
+{
+	char line[1024] = { 0 };
+	int file = open("/proc/cmdline", O_RDONLY);
+
+	if (file < 0 || read(file, line, sizeof line - 1) < 0)
+		perror("guest: cmdline");
+	close(file);
+	return strstr(line, " bench") != 0;
+}
+
 static void put(const char *path, const char *text)
 {
 	int file = open(path, O_WRONLY);
@@ -113,6 +262,9 @@ int main(void)
 		return 1;
 	setvbuf(stdout, 0, _IOLBF, 0);
 	put("/proc/sys/vm/compact_unevictable_allowed", "0");
+	int still = benched();
+	if (!still && mount("/dev/vdc", "/mnt", "ext4", 0, 0))
+		perror("guest: /mnt");
 	mail = pages(PAGE);
 	mail[SELF] = physical(mail);
 	disk = open("/dev/vdb", O_RDONLY | O_DIRECT);
@@ -121,12 +273,20 @@ int main(void)
 		perror("guest: start");
 		pause();
 	}
-	for (int i = 0; i < READERS; i++)
+	for (int i = 0; i < READERS && !still; i++)
 		if (!fork())
 			reader(i, disk, size);
+	if (!still && !fork())
+		writer();
+	int processors = sysconf(_SC_NPROCESSORS_ONLN);
+	if (!still && processors > 1 && !fork())
+		pair(processors);
 	uint64_t *into = pages(16384);
 	mail[MAGIC] = KEY;
 	printf("guest: up, its page is at %#llx\n", (unsigned long long)mail[SELF]);
+	printf("guest: %d processors\n", processors);
+	if (still)
+		bench(disk);
 	for (uint64_t round = 1;; round++) {
 		uint64_t times[3];
 		struct timespec tick = { 0, 1000000 };
@@ -154,11 +314,10 @@ int main(void)
 				wrong(30 + i, last[i] - times[i]);
 			mail[MONOTONIC + i] = last[i] = times[i];
 		}
-		if (round % 64 == 0) {
-			if (physical(mail) != mail[SELF])
-				wrong(4, physical(mail));
+		if (round % 64 == 0 && physical(mail) != mail[SELF])
+			wrong(4, physical(mail));
+		if (round % 2 == 0)
 			printf("guest: round %llu\n", (unsigned long long)round);
-		}
 		__atomic_store_n(&mail[COUNT], round, __ATOMIC_SEQ_CST);
 	}
 }

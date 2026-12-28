@@ -90,15 +90,19 @@ impl Session {
         let name = name.clone();
         let shape = Shape::of_machine(setup.machine)?;
         ensure!(
-            shape.room.cpus == 1
+            shape.room.cpus == shape.queues
                 && shape.room.memory == 0
                 && setup.machine.nets.is_empty()
                 && setup.assets.is_none()
                 && matches!(setup.fittings.boot, Boot::Kernel { .. }),
-            "rewind needs one fixed CPU, fixed RAM, kernel boot, no assets or network"
+            "rewind needs fixed processors, fixed memory, kernel boot, no assets or network"
         );
         let built = Built::boot(setup)?;
-        lock(&built.root).check_point()?;
+        {
+            let mut root = lock(&built.root);
+            root.check_point()?;
+            root.keep_writes()?;
+        }
         let memory::Giver::Release(memory) = built.giver.as_ref() else {
             anyhow::bail!("rewind requires a releasable layer")
         };
@@ -156,6 +160,7 @@ impl Session {
             return Err(refused.context("no point is taken"));
         }
         parked(&self.vm)?;
+        lock(&self.vm.root).keep_point()?;
         let state = self.vm.save()?;
         let clocks = lock(&self.vm.still).take().context("clock not held")?;
         let source = &self.source;
@@ -255,6 +260,7 @@ impl Vm {
         let legacy = state.legacy.as_ref().context("missing legacy state")?;
         let chips = state.chips.as_ref().context("missing IRQ chips")?;
         let start = Instant::now();
+        // The machine has one such register, whichever processor is asked.
         self.with_vcpus(|_, cpus| arch::rewind_wall_clock(cpus[0], &state.processors[0]))?;
         source.check(&point.own)?;
         times.pages = source.memory.release(0, self.size / PAGE)?;
@@ -284,7 +290,10 @@ impl Vm {
         times.devices = start.elapsed();
         let start = Instant::now();
         let clocks = self.with_vcpus(|vm, cpus| {
-            arch::rewind_processor(cpus[0], &state.processors[0])?;
+            ensure!(cpus.len() == state.processors.len(), "a processor is gone");
+            for (cpu, saved) in cpus.iter().zip(&state.processors) {
+                arch::rewind_processor(cpu, saved)?;
+            }
             arch::rewind_clock(vm, cpus, &point.clocks)
         })?;
         *lock(&self.still) = Some(clocks);

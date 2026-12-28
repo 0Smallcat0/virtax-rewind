@@ -39,6 +39,19 @@ pub trait Function: Send {
     fn check_point(&self) -> anyhow::Result<()> {
         anyhow::bail!("{} cannot go back to a point", self.label().shown())
     }
+    /// Keeps what the machine writes on the function's backend from now on.
+    fn keep_writes(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Makes what the backend holds now what [`Function::rewind`] goes back
+    /// to, its queues held.
+    fn keep_point(&mut self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    #[cfg(test)]
+    fn disk(&self) -> Option<Arc<super::virtio::layers::Disk>> {
+        None
+    }
     /// Lets go of the addresses KVM has of the function, where `device` has
     /// it elsewhere: another function may have been there at the point.
     fn give_way(&mut self, _device: &saved::Device) {}
@@ -563,6 +576,26 @@ impl Root {
             .iter()
             .flatten()
             .try_for_each(|function| function.check_point())
+    }
+
+    /// Has every disk keep its writes: before the machine first runs.
+    pub fn keep_writes(&mut self) -> anyhow::Result<()> {
+        self.functions()
+            .try_for_each(|function| function.keep_writes())
+    }
+
+    /// Has every disk go back to what it is now, the functions held.
+    pub fn keep_point(&mut self) -> anyhow::Result<()> {
+        self.functions()
+            .try_for_each(|function| function.keep_point())
+    }
+
+    #[cfg(test)]
+    pub fn disk(&self, name: &str) -> Option<Arc<super::virtio::layers::Disk>> {
+        let mut functions = self.functions.iter().flatten();
+        functions
+            .find(|function| function.label().name == name)?
+            .disk()
     }
 
     /// Puts the functions back as `devices` has them, each in the slot it

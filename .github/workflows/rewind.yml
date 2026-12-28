@@ -5,15 +5,23 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, build, suite, fuzz]
+        options: [a, b, c, d, linux, rate, build, suite, fuzz]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation
       filter:
         type: string
         description: Words that choose tests of the module's suite or parts of the fuzzer's proof
+      filters:
+        type: string
+        description: A JSON list of filters, each for a job of its own
+        default: '[""]'
       rounds:
         type: string
+        default: "1"
+      cpus:
+        type: string
+        description: Processors of the Linux guest
         default: "1"
       host:
         type: choice
@@ -23,15 +31,20 @@ permissions:
   contents: read
 jobs:
   proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        filter: ${{ fromJSON(inputs.filters) }}
     runs-on: ${{ inputs.host }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.proof == 'fuzz' && 355 || 60 }}
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
       PROOF: ${{ inputs.proof }}
       MUTANT: ${{ inputs.mutant }}
-      FILTER: ${{ inputs.filter }}
+      FILTER: ${{ matrix.filter || inputs.filter }}
       ROUNDS: ${{ inputs.rounds }}
+      CPUS: ${{ inputs.cpus }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,5 +73,5 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: proof-${{ inputs.proof }}
+          name: proof-${{ inputs.proof }}${{ strategy.job-total > 1 && format('-{0}', strategy.job-index) || '' }}
           path: ${{ runner.temp }}/results/

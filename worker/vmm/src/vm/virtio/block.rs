@@ -7,13 +7,14 @@ use virtax_machine::BlockName;
 use virtio_queue::{Queue, QueueT};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryMmap};
 
+use super::layers::Disk;
 use super::ring::{self, Stop};
 use super::{
     Activation, Active, Backend, Ending, Interrupt, Position, Positions, RING_EVENT_IDX,
     RING_INDIRECT_DESC, VERSION_1,
 };
 
-const SECTOR: u64 = 512;
+pub const SECTOR: u64 = 512;
 const QUEUE_SIZE: u16 = 256;
 const SEG_MAX: u64 = 1 << 2;
 const BLK_SIZE: u64 = 1 << 6;
@@ -59,35 +60,57 @@ struct Worker {
 
 pub struct Block {
     id: [u8; ID_BYTES],
-    file: Arc<File>,
-    sectors: u64,
+    disk: Arc<Disk>,
     queues: u16,
     workers: Vec<Worker>,
 }
 
 impl Block {
     pub fn new(name: &BlockName, file: File, queues: u16) -> std::io::Result<Self> {
-        let sectors = file.metadata()?.len() / SECTOR;
         let mut id = [0; ID_BYTES];
         let bytes = name.as_str().as_bytes();
         let length = bytes.len().min(ID_BYTES);
         id[..length].copy_from_slice(&bytes[..length]);
         Ok(Self {
             id,
-            file: Arc::new(file),
-            sectors,
+            disk: Arc::new(Disk::new(file)?),
             queues: queues.max(1),
             workers: Vec::new(),
         })
+    }
+
+    /// The disk, for what changes its layers: refused while a thread that
+    /// serves it is left, which could still write.
+    fn alone(&mut self) -> anyhow::Result<&mut Disk> {
+        Arc::get_mut(&mut self.disk)
+            .ok_or_else(|| anyhow::anyhow!("a thread that writes the disk is left"))
     }
 }
 
 impl Backend for Block {
     fn immutable_block(&self) -> bool {
         // SAFETY: F_GET_SEALS reads flags from the live descriptor.
-        let seals = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GET_SEALS) };
+        let seals = unsafe { libc::fcntl(self.disk.base().as_raw_fd(), libc::F_GET_SEALS) };
         let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK;
         seals >= 0 && seals & required == required
+    }
+
+    fn keep_writes(&mut self) -> anyhow::Result<()> {
+        self.alone()?.keep_writes()
+    }
+
+    fn keep_point(&mut self) -> anyhow::Result<()> {
+        self.alone()?.keep_point()
+    }
+
+    fn rewind(&mut self) -> anyhow::Result<()> {
+        self.alone()?.rewind()?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn disk(&self) -> Option<Arc<Disk>> {
+        Some(self.disk.clone())
     }
 
     fn id(&self) -> u16 {
@@ -112,7 +135,7 @@ impl Backend for Block {
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
         let mut config = [0u8; 0x24];
-        config[0..8].copy_from_slice(&self.sectors.to_le_bytes());
+        config[0..8].copy_from_slice(&self.disk.sectors().to_le_bytes());
         config[12..16].copy_from_slice(&u32::from(QUEUE_SIZE - 2).to_le_bytes());
         config[20..24].copy_from_slice(&(SECTOR as u32).to_le_bytes());
         config[34..36].copy_from_slice(&self.queues.to_le_bytes());
@@ -134,8 +157,7 @@ impl Backend for Block {
             let stop = Stop::new()?;
             let serving = Serving {
                 memory: activation.memory.clone(),
-                file: self.file.clone(),
-                sectors: self.sectors,
+                disk: self.disk.clone(),
                 id: self.id,
                 stop: stop.clone(),
                 active,
@@ -185,8 +207,7 @@ impl Drop for Block {
 
 struct Serving {
     memory: GuestMemoryMmap,
-    file: Arc<File>,
-    sectors: u64,
+    disk: Arc<Disk>,
     id: [u8; ID_BYTES],
     stop: Stop,
     active: Active,
@@ -250,7 +271,7 @@ impl Serving {
                     );
                     return Ok(());
                 };
-                let written = handle(memory, &self.file, self.sectors, &self.id, &descriptors);
+                let written = handle(memory, &self.disk, &self.id, &descriptors);
                 queue.add_used(memory, head, written)?;
             }
             if self.stop.is_set() {
@@ -278,8 +299,7 @@ fn notify(interrupt: &Interrupt) {
 
 fn handle(
     memory: &GuestMemoryMmap,
-    file: &File,
-    sectors: u64,
+    disk: &Disk,
     id: &[u8; ID_BYTES],
     descriptors: &[virtio_queue::desc::split::Descriptor],
 ) -> u32 {
@@ -317,10 +337,11 @@ fn handle(
     ));
     let mut written = 0u32;
     let outcome = match Request::from(kind) {
-        Request::In => transfer(memory, file, sectors, sector, data, Direction::In)
-            .inspect(|count| written = *count),
-        Request::Out => transfer(memory, file, sectors, sector, data, Direction::Out).map(|_| 0),
-        Request::Flush => file.sync_data().map(|()| 0).map_err(|_| Status::Failed),
+        Request::In => {
+            transfer(memory, disk, sector, data, Direction::In).inspect(|count| written = *count)
+        }
+        Request::Out => transfer(memory, disk, sector, data, Direction::Out).map(|_| 0),
+        Request::Flush => disk.flush().map(|()| 0).map_err(|_| Status::Failed),
         Request::Id => match data.first() {
             Some(descriptor) if descriptor.is_write_only() => {
                 let length = (descriptor.len() as usize).min(ID_BYTES);
@@ -352,8 +373,7 @@ enum Direction {
 
 fn transfer(
     memory: &GuestMemoryMmap,
-    file: &File,
-    sectors: u64,
+    disk: &Disk,
     sector: u64,
     data: &[virtio_queue::desc::split::Descriptor],
     direction: Direction,
@@ -375,10 +395,15 @@ fn transfer(
         .checked_mul(SECTOR)
         .and_then(|start| start.checked_add(total))
         .ok_or(Status::Failed)?;
-    if end > sectors * SECTOR {
+    if end > disk.sectors() * SECTOR {
         return Err(Status::Failed);
     }
-    let mut position = sector * SECTOR;
+    let start = sector * SECTOR;
+    let mut position = start;
+    let sink = match direction {
+        Direction::In => None,
+        Direction::Out => Some(disk.sink(start, total).map_err(|_| Status::Failed)?),
+    };
     for descriptor in data {
         let length = descriptor.len() as usize;
         let mut done = 0;
@@ -392,15 +417,15 @@ fn transfer(
                 .map_err(|_| Status::Failed)?;
             let pointer = slice.ptr_guard_mut().as_ptr();
             let offset = libc::off_t::try_from(position).map_err(|_| Status::Failed)?;
-            // SAFETY: pointer and slice.len() describe guest memory that stays mapped while the machine's memory is held by this worker.
+            let (file, piece) = match sink {
+                Some(file) => (file, slice.len()),
+                None => disk.source(position, slice.len()),
+            };
+            // SAFETY: pointer and piece, at most slice.len(), describe guest memory that stays mapped while the machine's memory is held by this worker.
             let moved = unsafe {
                 match direction {
-                    Direction::In => {
-                        libc::pread(file.as_raw_fd(), pointer.cast(), slice.len(), offset)
-                    }
-                    Direction::Out => {
-                        libc::pwrite(file.as_raw_fd(), pointer.cast(), slice.len(), offset)
-                    }
+                    Direction::In => libc::pread(file.as_raw_fd(), pointer.cast(), piece, offset),
+                    Direction::Out => libc::pwrite(file.as_raw_fd(), pointer.cast(), piece, offset),
                 }
             };
             let moved = usize::try_from(moved).map_err(|_| Status::Failed)?;
@@ -410,6 +435,9 @@ fn transfer(
             done += moved;
             position += moved as u64;
         }
+    }
+    if sink.is_some() {
+        disk.wrote(start, total);
     }
     u32::try_from(total).map_err(|_| Status::Failed)
 }

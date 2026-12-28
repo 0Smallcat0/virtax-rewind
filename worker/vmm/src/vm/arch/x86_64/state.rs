@@ -324,6 +324,14 @@ pub fn rewind_wall_clock(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Res
 /// that has passed would be delivered into that APIC.
 pub fn rewind_processor(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Result<()> {
     set_deadline(vcpu, 0).context("cannot stop a processor's timer")?;
+    // KVM works the processor priority out of the interrupts in service as it
+    // takes a local APIC, but reads those from what it noted of the last one
+    // (`apic_update_ppr` before `kvm_apic_update_apicv` in
+    // `kvm_apic_set_state`). So a processor held in a handler gets that
+    // handler's priority: the APIC is given twice, the second time over
+    // itself.
+    vcpu.set_lapic(&read(&saved.lapic, "local APIC")?)
+        .context("this host does not take the machine's local APIC")?;
     load_processor(vcpu, saved, true)
 }
 
@@ -395,17 +403,26 @@ pub struct Still {
     processors: Vec<Held>,
 }
 
-/// Use today's offset for the subtraction in run_on. Reusing the original
-/// offset on every pass would compound the elapsed time across rewinds.
+/// Puts the clocks back as they were at `point`, each processor's TSC as far
+/// from the first one's as it was then, whatever the machine wrote to it.
+/// `run_on` takes what has run since off the first one's offset of now: that
+/// of the point would have it taken off again in every rewind.
 pub fn rewind_clock(vm: &VmFd, vcpus: &[&VcpuFd], point: &Still) -> anyhow::Result<Still> {
     let mut target = still(vm, vcpus)?;
     anyhow::ensure!(
-        vcpus.len() == 1 && point.processors.len() == 1,
-        "expected one CPU"
+        !vcpus.is_empty() && vcpus.len() == point.processors.len(),
+        "the machine's processors are not those of the point"
     );
     target.clock = point.clock;
-    target.processors[0].tsc = point.processors[0].tsc;
-    target.processors[0].deadline = point.processors[0].deadline;
+    let now = target.processors[0].offset;
+    let then = point.processors[0].offset;
+    for (held, point) in target.processors.iter_mut().zip(&point.processors) {
+        *held = Held {
+            tsc: point.tsc,
+            deadline: point.deadline,
+            offset: now.wrapping_add(point.offset.wrapping_sub(then)),
+        };
+    }
     run_on(vm, vcpus, &target)?;
     still(vm, vcpus)
 }
