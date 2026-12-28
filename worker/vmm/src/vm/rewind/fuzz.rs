@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail, ensure};
 use kvm_ioctls::{IoEventAddress, NoDatamatch};
-use virtax_host_module::{Control, MemoryLayerName, MemoryName, RegionName};
+use virtax_host_module::{Control, MemoryLayerName, MemoryName, PAGE, RegionName};
 use virtax_machine::{
     Block, BlockName, Blocks, By, Bytes, HostFile, Machine, MachineId, Most, VolumeName,
 };
@@ -594,13 +594,13 @@ impl Rig {
         if let Some(at) = first_difference(&counters, &self.coverage) {
             return Ok(Some(format!("counter {at}")));
         }
-        let page = usize::try_from(super::PAGE)?;
-        let told = [super::arch::COMEBACK, super::arch::GENERATION].map(|at| at / super::PAGE);
+        let page = usize::try_from(PAGE)?;
+        let told = [super::arch::COMEBACK, super::arch::GENERATION].map(|at| at / PAGE);
         let watched = self.mail.watched..self.mail.watched + self.mail.watched_size;
         for (number, (a, b)) in here.chunks(page).zip(there.chunks(page)).enumerate() {
             let compared = match took.rewind {
                 Some(_) => !told.contains(&(number as u64)),
-                None => watched.contains(&(number as u64 * super::PAGE)),
+                None => watched.contains(&(number as u64 * PAGE)),
             };
             if compared && let Some(at) = first_difference(a, b) {
                 return Ok(Some(format!("memory at {:#x}", number * page + at)));
