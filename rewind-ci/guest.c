@@ -7,8 +7,10 @@
  * wipes that whole disk under the mounted file system when the host orders
  * it. With more than one processor two threads, each on its own, hand a page
  * to each other that one of them maps anew every time, which asks the other
- * processor to forget where it was. One more, ahead of all others, looks every
- * 10 ms whether each of them got on, and says of one that has not for 60 ms
+ * processor to forget where it was. One answers whoever connects over vsock,
+ * a process for each connection: with a chain that every word it is sent
+ * changes, or with numbers without end. One more, ahead of all others, looks every
+ * 10 ms whether each of them got on, and says of one that has not for LATE
  * where it sleeps and how long it waited for a processor. What they saw is on
  * one page of memory, whose address is printed.
  * With "bench" on the kernel's command line it is still but for its timer,
@@ -19,6 +21,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,12 +29,14 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/fs.h>
 #include <linux/futex.h>
+#include <linux/vm_sockets.h>
 #include <x86intrin.h>
 
 #define PAGE 4096
@@ -40,8 +45,14 @@
 
 /* What the host reads; rewind_linux_test.rs has the same places. */
 enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER,
-       WRITER = READER + READERS, ORDER, WIPED, WORK, WROTE, DONE, PAIRS };
+       WRITER = READER + READERS, ORDER, WIPED, WORK, WROTE, DONE, PAIRS, HUNG };
 #define MOST 8192
+#define PORT 5000
+/* In ns, twice what the host allows. To say it takes the only processor of a
+ * guest some 50 ms, so it is not said of one the host still waits for; and the
+ * time counts from before the point the guest went back to. */
+#define LATE 200000000ull
+enum { ANSWERS = 1, NUMBERS };
 
 static volatile uint64_t *mail;
 
@@ -147,6 +158,80 @@ static void writer(void)
 	}
 }
 
+static void answers(int host)
+{
+	uint64_t chain = 0, word;
+	ssize_t got;
+
+	while ((got = recv(host, &word, sizeof word, MSG_WAITALL)) == sizeof word) {
+		chain = (chain ^ word) * KEY + 1;
+		if (send(host, &chain, sizeof chain, 0) != sizeof chain)
+			wrong(73, word);
+	}
+	if (got)
+		wrong(74, got);
+	__atomic_fetch_add(&mail[HUNG], 1, __ATOMIC_SEQ_CST);
+}
+
+static void numbers(int host)
+{
+	static uint64_t some[4096];
+	uint64_t next = 0;
+
+	do
+		for (int i = 0; i < 4096; i++)
+			some[i] = next++ ^ KEY;
+	while (send(host, some, sizeof some, 0) == sizeof some);
+}
+
+/* Before anything is printed for the host: the kernel says a line itself. */
+static void load(void)
+{
+	static const char *const modules[] = {
+		"/modules/vsock.ko", "/modules/vmw_vsock_virtio_transport_common.ko",
+		"/modules/vmw_vsock_virtio_transport.ko",
+	};
+
+	for (int i = 0; i < 3; i++) {
+		int module = open(modules[i], O_RDONLY);
+
+		if (syscall(SYS_finit_module, module, "", 0))
+			wrong(70, i);
+		close(module);
+	}
+}
+
+static void talker(void)
+{
+	struct sockaddr_vm here = { .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_ANY, .svm_port = PORT };
+
+	signal(SIGCHLD, SIG_IGN);
+	signal(SIGPIPE, SIG_IGN);
+	int listener = socket(AF_VSOCK, SOCK_STREAM, 0);
+	if (bind(listener, (void *)&here, sizeof here) || listen(listener, 8))
+		wrong(71, PORT);
+	for (;;) {
+		int host = accept(listener, 0, 0);
+		uint64_t what;
+
+		if (host < 0) {
+			wrong(72, 0);
+			pause();
+		}
+		if (!fork()) {
+			close(listener);
+			if (recv(host, &what, sizeof what, MSG_WAITALL) == sizeof what) {
+				if (what == ANSWERS)
+					answers(host);
+				else
+					numbers(host);
+			}
+			exit(0);
+		}
+		close(host);
+	}
+}
+
 /* Whose turn it is with the page: odd, the reader's. */
 static uint32_t turn;
 static volatile uint64_t *handed;
@@ -203,7 +288,7 @@ static void watch(struct watched *all, int count)
 				one->since = at;
 				one->said = 0;
 			}
-			if (one->said || at - one->since < 60000000 || mail[ORDER])
+			if (one->said || at - one->since < LATE || mail[ORDER])
 				continue;
 			one->said = 1;
 			printf("guest: %s is late, at %llu\n", one->name, (unsigned long long)seen);
@@ -344,6 +429,8 @@ int main(void)
 		perror("guest: start");
 		pause();
 	}
+	if (!still)
+		load();
 	int processors = sysconf(_SC_NPROCESSORS_ONLN);
 	struct watched all[] = {
 		{ "main", COUNT, getpid() }, { "reader 0", READER }, { "reader 1", READER + 1 },
@@ -356,6 +443,8 @@ int main(void)
 		writer();
 	if (!still && processors > 1 && !(all[4].pid = fork()))
 		pair(processors);
+	if (!still && !fork())
+		talker();
 	if (!still && !fork())
 		watch(all, processors > 1 ? 5 : 4);
 	uint64_t *into = pages(16384);

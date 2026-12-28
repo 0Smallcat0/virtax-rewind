@@ -366,8 +366,8 @@ async fn rewind_counter() -> anyhow::Result<()> {
         "the guest can read the Hyper-V clocks, which are not put back"
     );
     let mut lags = Vec::with_capacity(10_000);
-    // Rounds in which nothing was given back, so that no fault and no flush of
-    // the module's could hide a translation the processor still held.
+    // Rounds in which nothing was given back, so the page tables were copied
+    // over and stayed where they were.
     let mut only_copied = 0;
     for round in 1..=10_000 {
         let mut lag = None;

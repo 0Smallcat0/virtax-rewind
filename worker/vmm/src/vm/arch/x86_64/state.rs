@@ -17,6 +17,10 @@ const TSC_DEADLINE: u32 = 0x6e0;
 /// The two names of one register: where in its memory KVM tells the machine
 /// the hour it was started at. KVM writes that memory as the register is set.
 const WALL_CLOCK: [u32; 2] = [0x11, 0x4b56_4d00];
+/// KVM on an AMD processor that does not run this register itself puts a line
+/// in the host's log for each write, a zero too. A rewind that wrote it every
+/// time kept the host redrawing its console, which made rounds 100 ms late.
+const DEBUGCTL: u32 = 0x1d9;
 const CHIPS: [u32; 3] = [
     KVM_IRQCHIP_PIC_MASTER,
     KVM_IRQCHIP_PIC_SLAVE,
@@ -367,6 +371,11 @@ fn load_processor(vcpu: &VcpuFd, saved: &saved::Processor, live: bool) -> anyhow
         .context("this host does not take the machine's debug registers")?;
     vcpu.set_lapic(&read(&saved.lapic, "local APIC")?)
         .context("this host does not take the machine's local APIC")?;
+    let right = if live {
+        read_msrs(vcpu, &[DEBUGCTL])?
+    } else {
+        Vec::new()
+    };
     let mut msrs: Vec<_> = saved
         .msrs
         .iter()
@@ -375,6 +384,11 @@ fn load_processor(vcpu: &VcpuFd, saved: &saved::Processor, live: bool) -> anyhow
                 || (msr.index != TSC
                     && msr.index != TSC_DEADLINE
                     && !WALL_CLOCK.contains(&msr.index))
+        })
+        .filter(|msr| {
+            !right
+                .iter()
+                .any(|now| now.index == msr.index && now.data == msr.data)
         })
         .map(|msr| kvm_msr_entry {
             index: msr.index,

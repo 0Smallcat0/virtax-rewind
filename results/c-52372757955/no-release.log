@@ -1,0 +1,15 @@
+
+running 1 test
+
+thread 'vm::rewind::tests::rewind_counter' (38997) panicked at worker/vmm/src/vm/rewind_test.rs:377:13:
+module memory in round 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::tests::rewind_counter ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::tests::rewind_counter
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 353 filtered out; finished in 0.04s
+

@@ -53,8 +53,8 @@ struct Point {
     presence: Vec<u32>,
 }
 
-/// Keeping the Vm private also excludes console input, vsock connectors,
-/// changes of hardware and a resume after a partially applied restore.
+/// Keeping the Vm private also excludes console input, changes of hardware
+/// and a resume after a partially applied restore.
 pub struct Session {
     vm: Vm,
     source: Source,
@@ -136,6 +136,17 @@ impl Session {
             kept: kept::Kept::of(shape.size),
             failed: false,
         })
+    }
+
+    /// Opens connections to the machine over vsock. They go back with it: one
+    /// open at the point works on after every rewind, with what had not been
+    /// read at the point to be read again and what was written since never
+    /// sent. One opened since the point is reset, and one of the point let go
+    /// of since ends anew for the machine after every rewind. Its user should
+    /// be done reading and writing before a rewind, or cannot tell which time
+    /// a byte belongs to.
+    pub fn connector(&self) -> super::virtio::vsock::Connector {
+        self.vm.connector()
     }
 
     /// The caller chooses a new layer name. Exactly one point per session.

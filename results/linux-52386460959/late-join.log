@@ -1,0 +1,31 @@
+
+running 1 test
+the point: Mail { count: 78, errors: 0, code: 0, monotonic: 1080541185, boottime: 1080541235, tsc: 5064417840, wakes: 78, reads: 79, readers: [495, 516], writer: 77, wiped: 0, pairs: 0 }
+the point: root Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32448512, avail: 32452608, used: 32453184, position: Some(Position { next_avail: 59, next_used: 59 }) }], started_again: false })
+the point: data Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32456704, avail: 32460800, used: 32461376, position: Some(Position { next_avail: 1095, next_used: 1095 }) }], started_again: false })
+the point: work Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32464896, avail: 32468992, used: 32469568, position: Some(Position { next_avail: 527, next_used: 527 }) }], started_again: false })
+the point: vsock Some(Transport { device_feature_select: 0, driver_feature_select: 0, driver_features: 0, config_vector: 65535, status: 1, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 65535, enabled: false, desc: 0, avail: 0, used: 0, position: None }, Queue { size: 256, vector: 65535, enabled: false, desc: 0, avail: 0, used: 0, position: None }, Queue { size: 256, vector: 65535, enabled: false, desc: 0, avail: 0, used: 0, position: None }], started_again: false })
+the point: balloon Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4831838240, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 128, vector: 1, enabled: true, desc: 31510528, avail: 31512576, used: 31512896, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 2, enabled: true, desc: 31518720, avail: 31520768, used: 31521088, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 3, enabled: true, desc: 31522816, avail: 31524864, used: 31525184, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+
+thread 'vm::rewind::linux_tests::rewind_linux' (57924) panicked at worker/vmm/src/vm/rewind_linux_test.rs:771:13:
+10 pages differ in round 1:
+module page 0x1ef5000 byte 0x242 0x47 -> 0x30 and 6 more
+vmm page 0x1ef5000 byte 0x242 0x47 -> 0x30 and 6 more
+module page 0x110bc000 byte 0x1 0x8c -> 0x4c and 1535 more
+module page 0x110bd000 byte 0x1 0x9c -> 0x5c and 1535 more
+module page 0x110be000 byte 0x1 0xac -> 0x6c and 1535 more
+module page 0x110bf000 byte 0x1 0xbc -> 0x7c and 1535 more
+vmm page 0x110bc000 byte 0x1 0x8c -> 0x4c and 1535 more
+vmm page 0x110bd000 byte 0x1 0x9c -> 0x5c and 1535 more
+vmm page 0x110be000 byte 0x1 0xac -> 0x6c and 1535 more
+vmm page 0x110bf000 byte 0x1 0xbc -> 0x7c and 1535 more
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::rewind_linux ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::rewind_linux
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 353 filtered out; finished in 4.08s
+

@@ -1,0 +1,23 @@
+2bc933583a9caf063c40352e5d0ba1e3bd5a014db05a741f7d383bee6f80a001  /home/runner/work/_temp/guest/point.img
+2bc933583a9caf063c40352e5d0ba1e3bd5a014db05a741f7d383bee6f80a001  /home/runner/work/_temp/guest/back.img
+/home/runner/work/_temp/guest/back.img: recovering journal
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+Free blocks count wrong (14287, counted=14058).
+Fix? yes
+
+Free inodes count wrong (16372, counted=16360).
+Fix? yes
+
+
+/home/runner/work/_temp/guest/back.img: ***** FILE SYSTEM WAS MODIFIED *****
+/home/runner/work/_temp/guest/back.img: 24/16384 files (4.2% non-contiguous), 2326/16384 blocks
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/home/runner/work/_temp/guest/back.img: 24/16384 files (4.2% non-contiguous), 2326/16384 blocks

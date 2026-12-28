@@ -198,6 +198,11 @@ pub trait Backend: Send {
     fn rewind(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
+    /// Ends what may still serve the device before a rewind, as a reset does.
+    /// A backend whose users stay through the rewind tells them nothing yet.
+    fn end_for_rewind(&mut self) -> Ending {
+        self.reset()
+    }
     #[cfg(test)]
     fn disk(&self) -> Option<Arc<layers::Disk>> {
         None
@@ -1175,7 +1180,7 @@ impl Transport {
     fn rewind(&mut self, device: &saved::Device) -> anyhow::Result<()> {
         // A device its driver reset has no queue held, and may have left a
         // thread to end.
-        let ended = self.backend.reset();
+        let ended = self.backend.end_for_rewind();
         std::mem::take(&mut self.ending).and(ended).end();
         self.held = None;
         self.lost = false;

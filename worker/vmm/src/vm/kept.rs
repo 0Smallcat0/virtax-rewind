@@ -19,8 +19,13 @@ use vm_memory::{Bytes as _, GuestAddress, GuestMemoryBackend, GuestMemoryMmap, G
 const BYTES: usize = PAGE as usize;
 /// A page is given back when the module did not tell of it so many times.
 const IDLE: u8 = 2;
-/// So few pages given back or kept for nothing are not worth learning about.
+/// So few pages amiss are not worth learning about, nor is one in so many of
+/// those kept: a rewind that learns costs the guest a fault on every one.
 const FEW: u64 = 8;
+const PART: usize = 128;
+/// A page given back costs the guest a fault, one kept for nothing only a look
+/// at it, so this many of these count as one of those.
+const LOOKS: u64 = 16;
 /// The most rewinds between two that learn.
 const LONGEST: u32 = 64;
 
@@ -153,15 +158,15 @@ impl Kept {
             });
         }
         self.pages.sort_unstable_by_key(|page| page.index);
-        if self.learns(back.dropped + unchanged) {
+        if self.learns(back.dropped + unchanged / LOOKS) {
             control.written(region, size)??;
             self.learning = true;
         }
         Ok(back)
     }
 
-    /// Whether the next rewind learns, by how many pages this one gave back or
-    /// had kept for nothing. It costs that round some faults (the module
+    /// Whether the next rewind learns, by how many pages were amiss at this one:
+    /// given back, or kept for nothing. It costs that round some faults (the module
     /// protects the pages it tells of), so it is done at once when the guest's
     /// work changes, and ever more seldom while nothing comes of it.
     fn learns(&mut self, amiss: u64) -> bool {
@@ -169,7 +174,10 @@ impl Kept {
         if self.most == 0 {
             return false;
         }
-        let few = if self.varied { 0 } else { FEW };
+        let few = match self.varied {
+            true => 0,
+            false => FEW.max((self.pages.len() / PART) as u64),
+        };
         if !self.varied && (amiss <= few || amiss > last * 4 + few) {
             self.wait = 0;
             self.then = 1;
@@ -218,6 +226,19 @@ mod tests {
             .collect();
         assert_eq!(learned, [0, 2, 5, 10, 19, 36, 69]);
         assert!(!kept.learns(0));
+    }
+
+    #[test]
+    fn the_more_is_kept_the_more_must_be_amiss_to_learn() {
+        let mut kept = Kept::at_most(10_000);
+        kept.pages.extend((0..8_192).map(|index| Page {
+            index,
+            at: GuestAddress(index * PAGE),
+            idle: 0,
+            point: Box::new([0; BYTES]),
+        }));
+        assert!(!kept.learns(64));
+        assert!(kept.learns(65));
     }
 
     #[test]
