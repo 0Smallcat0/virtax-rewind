@@ -20,7 +20,7 @@ source rewind-ci/fuzz/sealed.sh
 
 sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools >/dev/null
 linux="$build/linux"
-mkdir -p "$linux"/{release,current,fixes}
+mkdir -p "$linux"/{release,current}
 fetch() { curl -fsSL --retry 5 -o "$1" "$2"; }
 fetch "$linux/release.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$release.tar.xz" &
 fetch "$linux/current.tar.gz" "https://codeload.github.com/torvalds/linux/tar.gz/$current"
@@ -29,9 +29,6 @@ echo "$checksum  $linux/release.tar.xz" | sha256sum -c -
 tar -xJf "$linux/release.tar.xz" -C "$linux/release" --strip-components=1 &
 tar -xzf "$linux/current.tar.gz" -C "$linux/current" --strip-components=1
 wait $!
-while read -r fix _; do
-    fetch "$linux/fixes/$fix.patch" "https://github.com/gregkh/linux/commit/$fix.patch"
-done <rewind-ci/fuzz/linux/fixes.txt
 "$compiler" --version | head -1
 export CC="$compiler"
 declare -A guests

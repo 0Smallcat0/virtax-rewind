@@ -122,7 +122,7 @@ struct Mail {
 }
 
 impl Mail {
-    fn read(vm: &Vm) -> anyhow::Result<Option<Self>> {
+    fn read(vm: &Vm, memory: u64) -> anyhow::Result<Option<Self>> {
         let guest = &vm.maker.guest;
         if guest.load::<u64>(GuestAddress(MAIL), Ordering::Acquire)? != MAGIC {
             return Ok(None);
@@ -150,7 +150,7 @@ impl Mail {
             (watched, watched_size),
         ] {
             ensure!(
-                at.checked_add(size).is_some_and(|end| end <= from.memory),
+                at.checked_add(size).is_some_and(|end| end <= memory),
                 "the guest names memory it does not have"
             );
         }
@@ -333,7 +333,7 @@ impl Rig {
         listen(&session.vm, &bell)?;
         let began = Instant::now();
         let mail = loop {
-            if let Some(mail) = Mail::read(&session.vm)? {
+            if let Some(mail) = Mail::read(&session.vm, guest.memory)? {
                 break mail;
             }
             if began.elapsed() >= READY_WITHIN {

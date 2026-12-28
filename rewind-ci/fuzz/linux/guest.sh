@@ -3,7 +3,7 @@
 # (fuzz.c) in it and counters on the edges of squashfs. COMMIT is release, or
 # one of fixes.txt: the release with the fixes of squashfs up to that one, as
 # the stable branch has them, or current. With FIX, only that one is added.
-# DIRECTORY has the trees release and current, and fixes/COMMIT.patch.
+# DIRECTORY has the trees release and current.
 # A tree that was built before is only brought up to date.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -53,13 +53,14 @@ fi
 # The fixes it had for the guest before go, those for this one come.
 touch "$tree/applied"
 while read -r one; do
-    patch -s -R -p1 -d "$tree" <"$directory/fixes/$one.patch" >>"$log"
+    patch -s -F3 -R -p1 -d "$tree" <"$here/fixes/$one.patch" >>"$log"
 done < <(tac "$tree/applied")
 : >"$tree/applied"
 apply() {
-    # All of it or nothing.
-    patch -s --dry-run -p1 -d "$tree" <"$directory/fixes/$1.patch" >>"$log" || return 1
-    patch -s -p1 -d "$tree" <"$directory/fixes/$1.patch"
+    # All of it or nothing. The lines around a change may be others in 6.6; of
+    # the first in fixes.txt they are 6.6's here.
+    patch -s -F3 --dry-run -p1 -d "$tree" <"$here/fixes/$1.patch" >>"$log" || return 1
+    patch -s -F3 -p1 -d "$tree" <"$here/fixes/$1.patch"
     echo "$1" >>"$tree/applied"
 }
 if [[ "$commit" != release && "$commit" != current ]]; then
