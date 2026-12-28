@@ -33,11 +33,15 @@ VIRTAX_TRY_ALONE=$((plain * 2)) linux 2400 "$rounds" 100 "$plain" 100 >"$out/lin
 grep '^linux_ns ' "$out/linux.log" | cut -d' ' -f2- | tr ' ' ',' >"$out/linux.csv" || true
 sudo journalctl -k --since "$since" --no-pager -o short-monotonic --no-hostname >"$out/host-kernel.txt"
 echo "the host's kernel said $(wc -l <"$out/host-kernel.txt") lines"
+told=$(grep -c 'Unhandled WRMSR' "$out/host-kernel.txt" || true)
 sudo find "$guest" -name 'trace-*.txt' -exec cp {} "$out/" \;
 echo "rounds seen: $(wc -l <"$out/linux.csv")"
 grep -vE '^[a-z]*_ns ' "$out/linux.log" | cut -c1-600 | head -90
 [[ "$rc" -eq 0 ]] || { echo "exit $rc"; grep -vE '^[a-z]*_ns ' "$out/linux.log" | cut -c1-600 | tail -60; exit 1; }
 test "$(wc -l <"$out/linux.csv")" -eq $((rounds + 200 + plain))
+# No rewind may have KVM write to the host's log: the host is slow while its
+# console is drawn anew. Linux itself makes it say one line as it starts.
+[[ "$told" -le 5 ]] || { echo "the host's log has $told lines about registers"; exit 1; }
 # The guest's disk after the last compared rewind, against that of the point.
 sudo chown "$USER" "$guest"/*.img
 sha256sum "$guest"/point.img "$guest"/back.img | tee "$out/disk.txt"
