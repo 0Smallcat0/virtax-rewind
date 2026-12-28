@@ -714,6 +714,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
             println!("the point: {} {:?}", device.name, device.transport);
         }
     }
+    let mut trace = Trace::armed();
     let baseline = resources();
     let printed = linux.console.lock().unwrap().len();
     let mut lags = Vec::with_capacity(whole);
@@ -721,7 +722,6 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let mut late = Vec::new();
     let mut written = 0;
     let mut random = KEY;
-    let mut trace = Trace::armed();
     let begin = Instant::now();
     for round in 1..=whole + wiped + slow + plain {
         let phase = match round {
