@@ -30,12 +30,17 @@ samples() {
     echo "samples: $(grep -c 'ended=done' "$private/samples.log") of $(find "$directory" -type f | wc -l) run to their end"
     ! grep -qv 'ended=done' "$private/samples.log" || { echo "FAILED samples"; exit 1; }
 }
-# compared ARGUMENTS: rewinds against starts, in every answer and counter.
+# compared ARGUMENTS: rewinds against starts, in every answer and counter, and
+# starts against starts to know how often the target differs from itself. How
+# many differ is public, and in what is not.
 compared() {
+    local way failed=''
     cargo test --locked "${fast[@]}" -p virtax-vmm --bin virtax-fuzz
-    run compare 600 "$@" --reset compare --executions 2000 --seconds 500
-    run compare-lazy 600 "$@" --reset compare-lazy --executions 2000 --seconds 500
-    sed 's/^/compared: /' "$private"/compare*.log
+    for way in compare compare-lazy compare-start; do
+        run "$way" 600 "$@" --reset "$way" --executions 2000 --seconds 500 || failed=1
+    done
+    grep -h '^compared' "$private"/compare*.log | tee "$out/compared.txt"
+    test -z "$failed"
 }
 # campaign NAME ARGUMENTS: only these numbers are public, and not whether it
 # crashed or hung.

@@ -1,4 +1,0 @@
-crash real=false execution=36432 seconds=0.193 vector=14 error=0x2 rip=0x20381a address=0x210000 trace=[203ac8, 203791, 203010] words="" input=565803870000000000480000000000537b0000ffff00af130048a792c729ce290600000000058fd9f47f007b0000ffff
-crash real=true execution=49085 seconds=0.264 vector=14 error=0x2 rip=0x203a3b address=0xd8 trace=[203791, 203010] words="" input=56580387000000000048000000527b23d86aa80f1b2c12ed96db00a792c429ce2906bf8f06bf8f0000000e007bed9605
-crash real=false execution=92579 seconds=0.513 vector=14 error=0x0 rip=0x2039ca address=0x21001a trace=[203791, 203010] words="" input=565803af06bf8f06bf8f000000000053000000537bed96050000af1387a5ce0200000000004800008f48a793c506bf8f
-campaign reset=keep blind=false seed=5 executions=1468266 seconds=10.000 per_second=146825 found_execution=49085 found_seconds=0.264 false_places=2 false_crashes=8189 hidden=2 hangs=0 rewinds=0 edges=21 of=22 corpus=53 back_us=0.8 run_us=5.2 clear_us=0.0 pages=0.0

@@ -20,10 +20,13 @@ enum Reset {
     /// Leave the guest as the last input left it.
     Keep,
     /// Run each input both by a rewind and in a started machine, and fail if
-    /// the two differ in one counter or one byte of memory.
+    /// the two ever differ in one counter or one byte of memory.
     Compare,
     /// The same with the rewinds of `lazy`.
     CompareLazy,
+    /// Run each input in two started machines: how often a guest differs from
+    /// itself, without a rewind.
+    CompareStart,
     /// Run each file of `--seeds` once, from the point, and say how it ended.
     Replay,
 }
@@ -211,6 +214,7 @@ pub fn main() -> anyhow::Result<()> {
         Reset::Replay => campaign.replay()?,
         Reset::Compare => campaign.compare(Way::Rewind)?,
         Reset::CompareLazy => campaign.compare(Way::Lazy)?,
+        Reset::CompareStart => campaign.compare(Way::Start)?,
         Reset::Lazy => campaign.run(Way::Lazy)?,
         Reset::Rewind => campaign.run(Way::Rewind)?,
         Reset::Start => campaign.run(Way::Start)?,
@@ -424,22 +428,28 @@ impl Campaign {
     fn compare(&mut self, way: Way) -> anyhow::Result<()> {
         let mut rng = Rng::new(self.flags.seed);
         let seeds = self.corpus.inputs.len();
+        let mut different = 0;
         while !self.over() {
             let input = self.input(&mut rng, seeds);
             let difference = self.rig.differ(way, &input)?;
             self.executions += 1;
             if let Some(difference) = difference {
+                different += 1;
+                println!("execution {}: {difference}", self.executions);
                 self.keep_file("differs", &input)?;
-                anyhow::bail!("execution {}: {difference}", self.executions);
             }
             if self.seen.add(self.rig.coverage()) != News::Nothing {
                 self.corpus.inputs.push(input);
             }
         }
         println!(
-            "compared way={way:?} executions={} edges={} all the same",
+            "compared way={way:?} executions={} edges={} different={different}",
             self.executions,
             self.seen.edges()
+        );
+        ensure!(
+            different == 0 || way == Way::Start,
+            "{different} inputs did not do the same in a started machine"
         );
         Ok(())
     }

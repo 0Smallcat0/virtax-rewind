@@ -1,1 +1,0 @@
-campaign reset=keep blind=false seed=4 executions=1714700 seconds=10.000 per_second=171470 found_execution=none found_seconds=none false_places=0 false_crashes=0 hidden=4 hangs=0 rewinds=0 edges=17 of=19 corpus=38 back_us=0.2 run_us=4.8 clear_us=0.0 pages=0.0

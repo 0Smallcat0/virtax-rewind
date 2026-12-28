@@ -1,6 +1,5 @@
 //! Runs one input after another in a guest that waits for them, and brings it
-//! back
-//! between them in one of three ways: by a rewind in place, by another
+//! back between them in one of three ways: by a rewind in place, by another
 //! machine started from the same point, or not at all.
 //!
 //! The guest and the host share a few pages: the host writes the input and
@@ -604,6 +603,8 @@ impl Rig {
     /// machine who it is now. When the guest was not rewound for the input,
     /// only the target's data is compared: the number of its turn and the
     /// marks in its page table are not those of the point.
+    /// Two started machines are compared in their answers and counters only:
+    /// the first is gone when the second runs.
     pub fn differ(&mut self, way: Way, input: &[u8]) -> anyhow::Result<Option<String>> {
         let (rewound, took) = self.run(way, input)?;
         let counters = self.coverage.clone();
@@ -628,7 +629,7 @@ impl Rig {
             let place = self.places()?.get(at).copied().unwrap_or(0);
             return Ok(Some(format!("counter {at}, of the edge at {place:#x}")));
         }
-        if !self.guest.exact {
+        if !self.guest.exact || way == Way::Start {
             return Ok(None);
         }
         let page = usize::try_from(PAGE)?;

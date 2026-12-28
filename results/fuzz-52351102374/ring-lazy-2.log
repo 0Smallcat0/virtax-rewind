@@ -1,2 +1,0 @@
-crash real=true execution=37753 seconds=1.477 vector=14 error=0x2 rip=0x203a0b address=0x0 trace=[203791, 203010] words="" input=5658038400000000000000000c00006200e4580300567a03007f00525823000040f90000000000000000560003000056
-campaign reset=lazy blind=false seed=2 executions=37753 seconds=1.477 per_second=25565 found_execution=37753 found_seconds=1.477 false_places=0 false_crashes=0 hidden=0 hangs=0 rewinds=6133 edges=18 of=19 corpus=18 back_us=15.5 run_us=22.7 clear_us=0.0 pages=1.3
