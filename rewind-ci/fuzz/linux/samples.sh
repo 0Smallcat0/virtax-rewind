@@ -13,18 +13,18 @@ image() {
     shift 2
     mksquashfs "$source" "$samples/$name" -quiet -no-progress -nopad -all-root -all-time 0 -mkfs-time 0 "$@"
 }
-plain=(-noI -noF -noX)
+plain=(-noI -noF -noX -b 16384)
 echo "a small file" >tree/small
-seq 1 1500 >tree/blocks
+seq 1 5000 >tree/blocks
 echo "another" >tree/directory/file
 echo "deeper" >tree/directory/deeper/file
 ln -s directory/file tree/link
-image files tree "${plain[@]}" -b 4096
-image no-fragments tree "${plain[@]}" -b 4096 -no-fragments
+image files tree "${plain[@]}"
+image no-fragments tree "${plain[@]}" -no-fragments
 image no-exports tree "${plain[@]}" -no-exports
 image compressed tree -b 4096
 ln tree/small tree/directory/again
-image linked tree "${plain[@]}" -b 4096
+image linked tree "${plain[@]}"
 mkdir nodes
 echo "a file" >nodes/file
 image nodes nodes "${plain[@]}" -p "character c 600 0 0 1 3" -p "block b 600 0 0 7 0" -p "pipe i 600 0 0 f" -p "socket i 600 0 0 s"
@@ -34,7 +34,7 @@ image attributes attributes "${plain[@]}" -p "file x user.first=value" -p "file 
 mkdir sparse
 truncate -s 40000 sparse/file
 echo end >>sparse/file
-image sparse sparse "${plain[@]}" -b 4096
+image sparse sparse "${plain[@]}"
 mkdir empty
 image empty empty "${plain[@]}"
 mkdir names
