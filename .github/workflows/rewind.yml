@@ -31,9 +31,9 @@ jobs:
       - name: Install the matching host module
         id: host
         run: |
-          mkdir results
+          mkdir "$RUNNER_TEMP/results"
           echo "kernel=$(uname -r)" >> "$GITHUB_OUTPUT"
-          { uname -a; lscpu; git rev-parse HEAD; } > results/host.txt
+          { uname -a; lscpu; git rev-parse HEAD; } > "$RUNNER_TEMP/results/host.txt"
           bash rewind-ci/make-room.sh
           bash rewind-ci/one-server.sh
           grep '^virtax_host ' /proc/modules
@@ -50,4 +50,4 @@ jobs:
         if: always()
         with:
           name: proof-${{ inputs.proof }}
-          path: results/
+          path: ${{ runner.temp }}/results/
