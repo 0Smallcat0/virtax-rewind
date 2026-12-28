@@ -31,6 +31,7 @@ struct GateState {
 pub struct Gate {
     state: Mutex<GateState>,
     changed: Condvar,
+    unsettled: std::sync::atomic::AtomicBool,
 }
 
 impl Gate {
@@ -43,6 +44,7 @@ impl Gate {
                 throttled: false,
             }),
             changed: Condvar::new(),
+            unsettled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -308,6 +310,13 @@ impl Processors {
         }
     }
 
+    pub fn settled(&self) -> bool {
+        !self
+            .gate
+            .unsettled
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn resume(&self) {
         self.gate.set(Wanted::Run);
     }
@@ -336,12 +345,15 @@ impl Drop for Processors {
     }
 }
 
-fn settle(vcpu: &mut VcpuFd) {
+fn settle(vcpu: &mut VcpuFd, gate: &Gate) {
     vcpu.set_kvm_immediate_exit(1);
     match vcpu.run() {
         Err(error) if error.errno() == libc::EINTR => {}
-        Ok(exit) => tracing::debug!(?exit, "a processor left while settling"),
-        Err(error) => tracing::warn!(%error, "a processor cannot settle"),
+        result => {
+            gate.unsettled
+                .store(true, std::sync::atomic::Ordering::Release);
+            tracing::warn!(?result, "a processor cannot settle");
+        }
     }
     vcpu.set_kvm_immediate_exit(0);
 }
@@ -358,7 +370,7 @@ fn run(id: usize, cell: Vcpu, gate: &Gate, buses: &Buses, endings: &UnboundedSen
                 // A start the machine was answered SUCCESS for is applied
                 // before the pause, so that a state taken now has it.
                 buses.psci.before_run(id, &vcpu);
-                settle(&mut vcpu);
+                settle(&mut vcpu, gate);
                 drop(vcpu);
                 match gate.park(id) {
                     Wanted::Stop => break None,

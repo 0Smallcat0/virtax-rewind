@@ -181,6 +181,9 @@ pub enum Unjoined {
 }
 
 pub trait Backend: Send {
+    fn immutable_block(&self) -> bool {
+        false
+    }
     fn id(&self) -> u16;
     fn class(&self) -> u32;
     fn features(&self) -> u64;
@@ -331,6 +334,8 @@ pub struct Transport {
     /// Whether the device was started since its last reset: a driver's
     /// start of it again, before a reset, starts nothing.
     begun: bool,
+    // Sticky even across a guest reset. An idle queue cannot rule out earlier I/O.
+    touched: bool,
     /// Whether the device needs a reset because its driver set DRIVER_OK
     /// again without one: its status is restored as it is.
     started_again: bool,
@@ -471,6 +476,7 @@ impl Transport {
             ],
             ending: Ending::default(),
             begun: false,
+            touched: false,
             started_again: false,
         })
     }
@@ -1159,6 +1165,23 @@ fn vendor(kind: u8, offset: u64, size: u64, multiplier: Option<u32>) -> Vec<u8> 
 }
 
 impl Function for Transport {
+    fn rewindable(&self) -> bool {
+        !self.touched
+            && !self.begun
+            && self.held.is_none()
+            && !self.lost
+            && !self.unjoined
+            && !self.unusable
+            && !self.stale
+            && self.status == 0
+            && self.registered.is_none()
+            && match self.label.kind {
+                saved::Kind::Block => self.backend.immutable_block(),
+                saved::Kind::Vsock | saved::Kind::Balloon => true,
+                _ => false,
+            }
+    }
+
     fn relocate(&mut self, slot: usize) {
         self.msix
             .set_device(u32::try_from(slot).unwrap_or(u32::MAX) << 3);
@@ -1215,6 +1238,7 @@ impl Function for Transport {
     }
 
     fn config_write(&mut self, offset: usize, data: &[u8]) {
+        self.touched = true;
         self.config.write(offset, data);
         let control = self.msix_at + 2;
         if offset < control + 2 && offset + data.len() > control {
@@ -1244,6 +1268,7 @@ impl Function for Transport {
     }
 
     fn bar_write(&mut self, offset: u64, data: &[u8]) {
+        self.touched = true;
         let value = read_le(data);
         match offset {
             0x20 | 0x28 | 0x30 if data.len() == 8 => {

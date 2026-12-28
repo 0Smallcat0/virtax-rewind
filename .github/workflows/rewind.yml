@@ -5,7 +5,7 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b]
+        options: [a, b, c]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation

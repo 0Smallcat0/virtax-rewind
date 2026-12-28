@@ -63,5 +63,8 @@ PY
     grep 'control hash at round 1$' "$out/no-release.log"
     echo 'KILLED no-release'
     ;;
+c)
+    bash rewind-ci/counter.sh
+    ;;
 *) exit 2 ;;
 esac

@@ -6,6 +6,8 @@ pub mod interrupts;
 pub mod memory;
 pub mod pci;
 pub mod processors;
+#[cfg(target_arch = "x86_64")]
+pub mod rewind;
 pub mod serial;
 pub mod vcpu;
 pub mod virtio;
@@ -1066,6 +1068,26 @@ fn processors(
 }
 
 impl Built {
+    fn boot(setup: Setup<'_>) -> anyhow::Result<Self> {
+        let shape = Shape::of_machine(setup.machine)?;
+        let mut built = Self::make(setup, shape, false)?;
+        comeback::booted(&built.guest)?;
+        let entry = arch::boot(
+            &built.guest,
+            built.shape.size,
+            built.shape.cpus()?,
+            built.room,
+            &built.fittings.boot,
+            built.machine.id.as_str(),
+            &built.irqchip,
+        )?;
+        for (id, vcpu) in built.vcpus.iter().enumerate() {
+            arch::processor(&built.kvm, vcpu, u8::try_from(id)?, built.room.cpus, entry)?;
+        }
+        built.steps.mark("set");
+        Ok(built)
+    }
+
     fn make(setup: Setup<'_>, shape: Shape, defer: bool) -> anyhow::Result<Self> {
         let Setup {
             machine,
@@ -1604,25 +1626,7 @@ impl Vm {
         wanted: Wanted,
     ) -> anyhow::Result<Self> {
         match beginning {
-            Beginning::Boot => {
-                let shape = Shape::of_machine(setup.machine)?;
-                let mut built = Built::make(setup, shape, false)?;
-                comeback::booted(&built.guest)?;
-                let entry = arch::boot(
-                    &built.guest,
-                    built.shape.size,
-                    built.shape.cpus()?,
-                    built.room,
-                    &built.fittings.boot,
-                    built.machine.id.as_str(),
-                    &built.irqchip,
-                )?;
-                for (id, vcpu) in built.vcpus.iter().enumerate() {
-                    arch::processor(&built.kvm, vcpu, u8::try_from(id)?, built.room.cpus, entry)?;
-                }
-                built.steps.mark("set");
-                built.finish(wanted, How::Booted)
-            }
+            Beginning::Boot => Built::boot(setup)?.finish(wanted, How::Booted),
             Beginning::Carry(state) => {
                 let shape = Shape::of_state(state)?;
                 fits(state, shape.room.cpus, setup.memory)?;

@@ -290,6 +290,15 @@ pub fn restore_processor(
     vcpu.set_cpuid2(&cpuid)
         .context("this host does not take the machine's CPUID")?;
     count_as(vcpu, saved)?;
+    load_processor(vcpu, saved, false)
+}
+
+/// On a used processor the CPUID model and TSC rate are already installed.
+pub fn rewind_processor(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Result<()> {
+    load_processor(vcpu, saved, true)
+}
+
+fn load_processor(vcpu: &VcpuFd, saved: &saved::Processor, live: bool) -> anyhow::Result<()> {
     vcpu.set_mp_state(read(&saved.mp_state, "processor state")?)
         .context("this host does not take the machine's processor state")?;
     vcpu.set_regs(&read(&saved.regs, "registers")?)
@@ -309,6 +318,7 @@ pub fn restore_processor(
     let mut msrs: Vec<_> = saved
         .msrs
         .iter()
+        .filter(|msr| !live || (msr.index != TSC && msr.index != TSC_DEADLINE))
         .map(|msr| kvm_msr_entry {
             index: msr.index,
             data: msr.data,
@@ -349,6 +359,21 @@ pub fn restore_processor(
 pub struct Still {
     clock: kvm_clock_data,
     processors: Vec<Held>,
+}
+
+/// Use today's offset for the subtraction in run_on. Reusing the original
+/// offset on every pass would compound the elapsed time across rewinds.
+pub fn rewind_clock(vm: &VmFd, vcpus: &[&VcpuFd], point: &Still) -> anyhow::Result<Still> {
+    let mut target = still(vm, vcpus)?;
+    anyhow::ensure!(
+        vcpus.len() == 1 && point.processors.len() == 1,
+        "expected one CPU"
+    );
+    target.clock = point.clock;
+    target.processors[0].tsc = point.processors[0].tsc;
+    target.processors[0].deadline = point.processors[0].deadline;
+    run_on(vm, vcpus, &target)?;
+    still(vm, vcpus)
 }
 
 /// KVM_VCPU_TSC_OFFSET is in every KVM since Linux 5.16, and the host

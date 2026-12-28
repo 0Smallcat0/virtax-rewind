@@ -32,6 +32,9 @@ pub trait Function: Send {
         Ending::default()
     }
     fn quiesce(&mut self) -> anyhow::Result<()>;
+    fn rewindable(&self) -> bool {
+        false
+    }
     fn thaw(&mut self);
     fn save(&mut self) -> anyhow::Result<saved::Device>;
     fn restore(&mut self, device: &saved::Device) -> anyhow::Result<()>;
@@ -536,6 +539,21 @@ impl Root {
 
     pub fn quiesce(&mut self) -> anyhow::Result<()> {
         self.functions().try_for_each(|function| function.quiesce())
+    }
+
+    pub fn check_rewind(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.held == 0 && self.owed == 0,
+            "PCI slot change in progress"
+        );
+        for device in self.functions.iter().flatten() {
+            anyhow::ensure!(
+                device.rewindable(),
+                "{} needs an untouched transport and immutable backing for rewind",
+                device.label().name
+            );
+        }
+        Ok(())
     }
 
     pub fn thaw(&mut self) {

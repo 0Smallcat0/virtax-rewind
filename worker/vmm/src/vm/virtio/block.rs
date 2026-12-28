@@ -83,6 +83,13 @@ impl Block {
 }
 
 impl Backend for Block {
+    fn immutable_block(&self) -> bool {
+        // SAFETY: F_GET_SEALS reads flags from the live descriptor.
+        let seals = unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GET_SEALS) };
+        let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK;
+        seals >= 0 && seals & required == required
+    }
+
     fn id(&self) -> u16 {
         2
     }

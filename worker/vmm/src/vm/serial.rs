@@ -41,6 +41,7 @@ pub struct Output {
 
 struct Shared {
     written: Mutex<Vec<u8>>,
+    emitted: AtomicU64,
     /// The bytes written that the reader has not taken yet.
     waiting: AtomicUsize,
     dropped: AtomicU64,
@@ -60,6 +61,7 @@ pub fn output() -> (Output, Written) {
     let (wake, woken) = mpsc::channel(1);
     let shared = Arc::new(Shared {
         written: Mutex::new(Vec::new()),
+        emitted: AtomicU64::new(0),
         waiting: AtomicUsize::new(0),
         dropped: AtomicU64::new(0),
         machine: Mutex::new(None),
@@ -80,6 +82,10 @@ pub fn output() -> (Output, Written) {
 }
 
 impl Output {
+    pub(super) fn emitted(&self) -> u64 {
+        self.shared.emitted.load(Ordering::Relaxed)
+    }
+
     /// The machine whose output this is from now on, as what is dropped of
     /// it is said.
     pub fn serves(&self, machine: impl std::fmt::Display) {
@@ -213,6 +219,9 @@ pub struct Out(pub Output);
 impl io::Write for Out {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let shared = &self.0.shared;
+        shared
+            .emitted
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
         {
             let mut written = lock(&shared.written);
             let room = WAITING.saturating_sub(shared.waiting.load(Ordering::Relaxed));

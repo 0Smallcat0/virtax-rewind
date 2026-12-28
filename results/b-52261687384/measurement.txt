@@ -1,0 +1,8 @@
+https://github.com/0Smallcat0/virtax-rewind/actions/runs/52261687384
+24803dfe46eb44596b7df5d25258191b4ca69618
+point_ns 195344 sha256 19885a613dbe54231d3cc2dac52fa7af3bb13a49e75ff4877c02ca9c642afe6e
+b.csv columns: round,write_readback_ns,release_ns,verify_ns
+summary_ns write_readback n 1000 median 2487056.0 p95 3511186
+summary_ns release n 1000 median 1329499.5 p95 2044975
+summary_ns verify n 1000 median 6384263.5 p95 6978144
+KILLED no-release

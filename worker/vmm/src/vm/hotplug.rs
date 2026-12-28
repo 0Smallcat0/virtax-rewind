@@ -80,6 +80,11 @@ pub enum Ejected {
 }
 
 impl Hotplug {
+    // A rewind session never exposes hotplug, power or resize operations.
+    pub(super) fn clear_generation(&self) {
+        lock(&self.pending).events &= !(Event::Generation as u32);
+    }
+
     pub fn new(root: Arc<Mutex<Root>>, vm: Arc<VmFd>, line: u32) -> Self {
         Self {
             pending: Mutex::new(Pending::default()),
