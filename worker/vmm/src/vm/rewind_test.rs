@@ -68,6 +68,9 @@ const REFERENCE_TIME: u32 = 0x4000_0020;
 /// puts back, so it has run on by the time a save reads it.
 const RUN_TIME: u32 = 0x4000_0010;
 
+/// Where an XSAVE area says which of its components are in use.
+const XSTATE_BV: std::ops::Range<usize> = 0x200..0x208;
+
 /// Both registers belong to KVM's Hyper-V interface. A guest whose CPUID does
 /// not name that interface gets a fault when it reads them.
 pub(super) fn shows_hyper_v(state: &saved::State) -> bool {
@@ -148,6 +151,14 @@ pub(super) fn compare(expected: &saved::State, mut actual: saved::State, round: 
             }
             let (index, old, new) = (old.index, old.data, new.data);
             check(old == new, &format!("MSR {index:#x} {old:#x} -> {new:#x}"));
+        }
+        // Which components the processor noted as in use. One it did not is
+        // read with its first values (`__copy_xstate_to_uabi_buf` in Linux),
+        // so the bytes compared below are all of the state, and one bit more
+        // or less over the same bytes is the same state: a processor may set
+        // it by itself, as an EPYC 7763 does for SSE.
+        if cpu.xsave.len() == first.xsave.len() {
+            cpu.xsave[XSTATE_BV].copy_from_slice(&first.xsave[XSTATE_BV]);
         }
         check(cpu.regs == first.regs, "registers");
         check(cpu.events == first.events, "events");
