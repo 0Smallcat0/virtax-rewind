@@ -100,6 +100,7 @@ fn traced(span: Duration) -> Vec<String> {
             .iter()
             .try_for_each(|group| std::fs::write(at.join("events").join(group).join("enable"), on))
     };
+    let calls = Calls::watched(at);
     let trace = || {
         std::fs::write(at.join("trace"), "")?;
         turn("1")?;
@@ -107,7 +108,9 @@ fn traced(span: Duration) -> Vec<String> {
         turn("0")?;
         std::fs::read_to_string(at.join("trace"))
     };
-    match trace() {
+    let traced = trace();
+    let mut told = calls.told();
+    told.extend(match traced {
         Ok(lines) => lines
             .lines()
             .filter(|line| !line.starts_with('#'))
@@ -115,6 +118,43 @@ fn traced(span: Duration) -> Vec<String> {
             .map(str::to_owned)
             .collect(),
         Err(error) => vec![format!("no trace: {error}")],
+    });
+    told
+}
+
+/// Who of the host calls out to its other processors, by the task and the way
+/// it came to the call, counted by the kernel itself.
+struct Calls {
+    events: Vec<std::path::PathBuf>,
+}
+
+impl Calls {
+    const COUNT: &str = "hist:keys=common_pid.execname,common_stacktrace";
+
+    fn watched(at: &std::path::Path) -> Self {
+        let events =
+            ["ipi_send_cpu", "ipi_send_cpumask"].map(|name| at.join("events/ipi").join(name));
+        for event in &events {
+            if let Err(error) = std::fs::write(event.join("trigger"), Self::COUNT) {
+                eprintln!("calls of the host are not counted: {error}");
+            }
+        }
+        Self {
+            events: events.into(),
+        }
+    }
+
+    /// The last lines of each count, which hold the most frequent callers.
+    fn told(self) -> Vec<String> {
+        let mut told = Vec::new();
+        for event in &self.events {
+            let counts = std::fs::read_to_string(event.join("hist")).unwrap_or_default();
+            let lines: Vec<_> = counts.lines().filter(|line| !line.is_empty()).collect();
+            let last = lines.len().saturating_sub(150);
+            told.extend(lines[last..].iter().map(|line| format!("calls: {line}")));
+            let _ = std::fs::write(event.join("trigger"), format!("!{}", Self::COUNT));
+        }
+        told
     }
 }
 
