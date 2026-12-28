@@ -91,16 +91,20 @@ fn ran() -> Vec<(String, u64, u64)> {
         .collect()
 }
 
-/// What KVM did in the next `span`, as its trace events tell it: the first
-/// lines, or why there are none.
+/// What KVM and the interrupts of this host did in the next `span`, as the
+/// kernel's trace events tell it: the first lines, or why there are none.
 fn traced(span: Duration) -> Vec<String> {
     let at = std::path::Path::new("/sys/kernel/tracing");
-    let events = at.join("events/kvm/enable");
+    let turn = |on: &str| {
+        ["kvm", "irq_vectors"]
+            .iter()
+            .try_for_each(|group| std::fs::write(at.join("events").join(group).join("enable"), on))
+    };
     let trace = || {
         std::fs::write(at.join("trace"), "")?;
-        std::fs::write(&events, "1")?;
+        turn("1")?;
         std::thread::sleep(span);
-        std::fs::write(&events, "0")?;
+        turn("0")?;
         std::fs::read_to_string(at.join("trace"))
     };
     match trace() {
@@ -115,7 +119,8 @@ fn traced(span: Duration) -> Vec<String> {
 }
 
 /// What KVM counted so far, exits, page faults, interrupts and the like, for
-/// the machines of this host. There is one: this test's.
+/// the machines of this host (there is one, this test's), and the interrupts
+/// of the host itself by their kind.
 fn counted() -> Vec<(String, u64)> {
     let Ok(machines) = std::fs::read_dir("/sys/kernel/debug/kvm") else {
         return Vec::new();
@@ -128,6 +133,27 @@ fn counted() -> Vec<(String, u64)> {
             let count = std::fs::read_to_string(counter.path()).ok()?;
             let name = counter.file_name().to_string_lossy().into_owned();
             Some((name, count.trim().parse().ok()?))
+        })
+        .chain(interrupts())
+        .collect()
+}
+
+fn interrupts() -> Vec<(String, u64)> {
+    let table = std::fs::read_to_string("/proc/interrupts").unwrap_or_default();
+    let kinds = table.lines().filter_map(|line| line.split_once(':'));
+    kinds
+        .map(|(kind, rest)| {
+            let mut words = rest.split_whitespace().peekable();
+            let mut count = 0;
+            while let Some(on_one) = words.peek().and_then(|word| word.parse::<u64>().ok()) {
+                count += on_one;
+                words.next();
+            }
+            let what: Vec<_> = words.collect();
+            (
+                format!("host interrupt {} {}", kind.trim(), what.join(" ")),
+                count,
+            )
         })
         .collect()
 }
