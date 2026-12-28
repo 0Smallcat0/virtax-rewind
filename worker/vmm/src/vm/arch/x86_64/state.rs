@@ -2,7 +2,7 @@ use anyhow::Context;
 use kvm_bindings::{
     CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
     KVM_MAX_CPUID_ENTRIES, Msrs, kvm_clock_data, kvm_cpuid_entry2, kvm_irqchip, kvm_msr_entry,
-    kvm_vcpu_events, kvm_xsave,
+    kvm_sregs, kvm_vcpu_events, kvm_xsave,
 };
 use kvm_ioctls::{Cap, Kvm, VcpuFd, VmFd};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
@@ -332,6 +332,21 @@ pub fn rewind_processor(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Resu
     // itself.
     vcpu.set_lapic(&read(&saved.lapic, "local APIC")?)
         .context("this host does not take the machine's local APIC")?;
+    // A kick one processor gave another halted one is noted by KVM apart from
+    // its state (`pv_unhalted`) and would wake it again after the rewind. Only
+    // the state "running" clears it (`kvm_set_mp_state`).
+    vcpu.set_mp_state(kvm_bindings::kvm_mp_state {
+        mp_state: kvm_bindings::KVM_MP_STATE_RUNNABLE,
+    })
+    .context("this host does not take a running processor")?;
+    // Page tables that were copied over leave the processor holding
+    // translations from after the point, and KVM drops those only when a
+    // control register changes (`mmu_reset_needed` in `__set_sregs`). So the
+    // registers are given first with another CR3 and then, below, as saved.
+    let mut other: kvm_sregs = read(&saved.sregs, "special registers")?;
+    other.cr3 ^= 0x1000;
+    vcpu.set_sregs(&other)
+        .context("this host does not take another page table")?;
     load_processor(vcpu, saved, true)
 }
 

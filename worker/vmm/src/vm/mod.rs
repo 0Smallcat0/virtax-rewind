@@ -3,6 +3,8 @@ pub mod bus;
 pub mod comeback;
 pub mod hotplug;
 pub mod interrupts;
+#[cfg(target_arch = "x86_64")]
+mod kept;
 pub mod memory;
 pub mod pci;
 pub mod processors;

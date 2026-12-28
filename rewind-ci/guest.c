@@ -7,7 +7,10 @@
  * wipes that whole disk under the mounted file system when the host orders
  * it. With more than one processor two threads, each on its own, hand a page
  * to each other that one of them maps anew every time, which asks the other
- * processor to forget where it was. What they saw is on one page of memory, whose address is printed.
+ * processor to forget where it was. One more, ahead of all others, looks every
+ * 10 ms whether each of them got on, and says of one that has not for 60 ms
+ * where it sleeps and how long it waited for a processor. What they saw is on
+ * one page of memory, whose address is printed.
  * With "bench" on the kernel's command line it is still but for its timer,
  * waits for a number of pages to write, and then reads its disk once. */
 #define _GNU_SOURCE
@@ -148,6 +151,73 @@ static void writer(void)
 static uint32_t turn;
 static volatile uint64_t *handed;
 
+static void say(const char *path)
+{
+	char text[1024];
+	int file = open(path, O_RDONLY);
+	ssize_t got = file < 0 ? 0 : read(file, text, sizeof text - 1);
+
+	if (file >= 0)
+		close(file);
+	text[got > 0 ? got : 0] = 0;
+	for (char *at = text; *at; at++)
+		if (*at == '\n')
+			*at = ' ';
+	printf("guest:   %s: %s\n", path, text);
+}
+
+struct watched {
+	const char *name;
+	int word;
+	pid_t pid;
+	uint64_t seen, since;
+	int said;
+};
+
+static void watch(struct watched *all, int count)
+{
+	struct sched_param first = { .sched_priority = 50 };
+	struct timespec tick = { 0, 10000000 };
+	uint64_t before = now(CLOCK_MONOTONIC);
+
+	if (sched_setscheduler(0, SCHED_FIFO, &first))
+		wrong(60, 0);
+	for (int i = 0; i < count; i++)
+		all[i].since = before;
+	for (;;) {
+		nanosleep(&tick, 0);
+		uint64_t at = now(CLOCK_MONOTONIC);
+		if (at - before > 50000000)
+			printf("guest: the watch slept %llu us\n", (unsigned long long)(at - before) / 1000);
+		before = at;
+		for (int i = 0; i < count; i++) {
+			struct watched *one = &all[i];
+			uint64_t seen = mail[one->word];
+			char path[64];
+
+			if (seen != one->seen) {
+				if (one->said)
+					printf("guest: %s was late by %llu us\n", one->name,
+					       (unsigned long long)(at - one->since) / 1000);
+				one->seen = seen;
+				one->since = at;
+				one->said = 0;
+			}
+			if (one->said || at - one->since < 60000000 || mail[ORDER])
+				continue;
+			one->said = 1;
+			printf("guest: %s is late, at %llu\n", one->name, (unsigned long long)seen);
+			for (int part = 0; part < 3; part++) {
+				static const char *const parts[] = { "stat", "schedstat", "stack" };
+
+				snprintf(path, sizeof path, "/proc/%d/%s", one->pid, parts[part]);
+				say(path);
+			}
+			say("/proc/stat");
+		}
+	}
+}
+
 static void on_processor(int which)
 {
 	cpu_set_t set;
@@ -186,6 +256,7 @@ static void *pair_reader(void *last)
 			wrong(51, *handed);
 		next_turn();
 	}
+	return 0;
 }
 
 static void pair(int processors)
@@ -273,14 +344,20 @@ int main(void)
 		perror("guest: start");
 		pause();
 	}
-	for (int i = 0; i < READERS && !still; i++)
-		if (!fork())
-			reader(i, disk, size);
-	if (!still && !fork())
-		writer();
 	int processors = sysconf(_SC_NPROCESSORS_ONLN);
-	if (!still && processors > 1 && !fork())
+	struct watched all[] = {
+		{ "main", COUNT, getpid() }, { "reader 0", READER }, { "reader 1", READER + 1 },
+		{ "writer", WRITER }, { "pair", PAIRS },
+	};
+	for (int i = 0; i < READERS && !still; i++)
+		if (!(all[1 + i].pid = fork()))
+			reader(i, disk, size);
+	if (!still && !(all[3].pid = fork()))
+		writer();
+	if (!still && processors > 1 && !(all[4].pid = fork()))
 		pair(processors);
+	if (!still && !fork())
+		watch(all, processors > 1 ? 5 : 4);
 	uint64_t *into = pages(16384);
 	mail[MAGIC] = KEY;
 	printf("guest: up, its page is at %#llx\n", (unsigned long long)mail[SELF]);

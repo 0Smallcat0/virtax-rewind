@@ -12,12 +12,15 @@ point is taken, or excluded by what a session accepts.
 
 | What | How |
 | --- | --- |
-| Memory | Put back: the module drops every page written since the point. The owner of the layer is checked before and after, so a freeze by anyone else ends the session. |
+| Memory | Put back: the module drops the pages written since the point, but for those the guest writes every round ([kept.rs](worker/vmm/src/vm/kept.rs)), which stay mapped and get the point's bytes copied over them. The owner of the layer is checked before and after, so a freeze by anyone else ends the session. |
 | Registers, FPU, MSRs, pending events, debug registers | Put back on the same vCPU. |
+| What the processor translated (TLB) | Cleared. A dropped page makes KVM flush, a page table that was copied over does not, and KVM_SET_SREGS flushes only when a control register changes. So the registers are given once with another CR3 and then as saved. |
 | Local APIC | Put back, twice. KVM works out the priority from what it noted of the last APIC, so the second time is what makes it right for a processor held in a handler. |
 | TSC deadline timer | Cleared before the APIC, then armed as at the point. |
 | Wall clock MSR | Put back before the memory, and only if the guest changed it: writing it makes KVM write the guest's memory at once. |
-| KVM clock and TSC | Put back, and go on from there. The guest does not see the time that was dropped. |
+| KVM clock and TSC | Put back, and go on from there. The guest does not see the time that was dropped. With several processors each counter stands as far from the first one's as it did at the point. |
+| A kick between processors (KVM_HC_KICK_CPU) | Cleared: KVM notes it apart from the processor's state, and one from after the point would wake a processor that was halted at it. |
+| Interrupts between processors | Every processor is out of KVM before anything is saved or put back, so one that was sent is in the saved APIC of its receiver. |
 | PIC, IOAPIC, PIT | Put back after the UART, whose restore raises its line. |
 | ACPI PM timer, CMOS index, PCI address | Put back. |
 | Hotplug and processor registers not yet read | Put back: kept beside the saved state, which leaves them out. |
@@ -60,3 +63,16 @@ point is taken, or excluded by what a session accepts.
 | Blocks written before the point | Kept in a layer over the base, which is never written. |
 | Blocks written since the point | In a second layer, which the rewind drops. |
 | Flush | Answered after the writes before it, as the block backend does. |
+
+## What the comparison lets differ
+
+The proofs compare the saved state after every rewind with that of the point.
+These may differ, each with its reason in
+[the test](worker/vmm/src/vm/rewind_test.rs):
+
+| Field | Why, and the bound |
+| --- | --- |
+| Clocks: TSC, KVM clock, ACPI timer | They run while the state is read: less than 100 ms, and no trend over the rounds. |
+| MSR 0x40000010 and 0x40000020 | KVM works them out when they are read. The guests cannot read them, which the test checks. |
+| XSTATE_BV | Says which components were in use. One that was not is read with its first values, and those bytes are compared. An EPYC 7763 sets the bit for SSE by itself. |
+| Accessed bit of an unusable segment | KVM on Intel sets it in every segment it is given (`__vmx_set_segment`). Such a segment holds nothing. |

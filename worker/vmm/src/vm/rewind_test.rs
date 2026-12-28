@@ -1,6 +1,6 @@
 use std::os::fd::{AsRawFd, FromRawFd};
 
-use virtax_host_module::Pages;
+use virtax_host_module::{PAGE, Pages};
 use virtax_machine::{Block, BlockName, Blocks, By, Bytes, Machine, MachineId, Most, VolumeName};
 use vm_memory::{Bytes as _, GuestAddress};
 use zerocopy::{FromBytes, IntoBytes};
@@ -45,6 +45,8 @@ fn wait(session: &Session, ready: bool) -> u64 {
             assert_eq!(word(&data, 8), 1, "duplicate NMI");
             assert_eq!(word(&data, 24), 0, "CPU observed a stale counter");
             assert_eq!(word(&data, 40), 0, "TSC ran backwards");
+            assert_eq!(word(&data, 48), 1, "a translation from after the point");
+            assert_eq!(word(&data, 56), 2, "the guest mapped no other page");
             return word(&data, 32);
         }
         assert!(
@@ -70,6 +72,11 @@ const RUN_TIME: u32 = 0x4000_0010;
 
 /// Where an XSAVE area says which of its components are in use.
 const XSTATE_BV: std::ops::Range<usize> = 0x200..0x208;
+
+/// A kvm_sregs begins with the segments CS, DS, ES, FS, GS and SS.
+const SEGMENT: usize = size_of::<kvm_bindings::kvm_segment>();
+const TYPE: usize = std::mem::offset_of!(kvm_bindings::kvm_segment, type_);
+const UNUSABLE: usize = std::mem::offset_of!(kvm_bindings::kvm_segment, unusable);
 
 /// Both registers belong to KVM's Hyper-V interface. A guest whose CPUID does
 /// not name that interface gets a fault when it reads them.
@@ -159,6 +166,18 @@ pub(super) fn compare(expected: &saved::State, mut actual: saved::State, round: 
         // it by itself, as an EPYC 7763 does for SSE.
         if cpu.xsave.len() == first.xsave.len() {
             cpu.xsave[XSTATE_BV].copy_from_slice(&first.xsave[XSTATE_BV]);
+        }
+        // KVM on Intel sets the accessed bit of every segment it is given
+        // (`__vmx_set_segment`). A segment that holds nothing has no type
+        // the machine could see, so there the bit says nothing.
+        let segments = cpu
+            .sregs
+            .chunks_mut(SEGMENT)
+            .zip(first.sregs.chunks(SEGMENT));
+        for (new, old) in segments.take(6) {
+            if new[UNUSABLE] == 1 && old[UNUSABLE] == 1 {
+                new[TYPE] = new[TYPE] & !1 | old[TYPE] & 1;
+            }
         }
         check(cpu.regs == first.regs, "registers");
         check(cpu.events == first.events, "events");
@@ -347,6 +366,9 @@ async fn rewind_counter() -> anyhow::Result<()> {
         "the guest can read the Hyper-V clocks, which are not put back"
     );
     let mut lags = Vec::with_capacity(10_000);
+    // Rounds in which nothing was given back, so that no fault and no flush of
+    // the module's could hide a translation the processor still held.
+    let mut only_copied = 0;
     for round in 1..=10_000 {
         let mut lag = None;
         let times = session.checked(Mode::Exact, |vm, saved| {
@@ -365,6 +387,7 @@ async fn rewind_counter() -> anyhow::Result<()> {
             "guest TSC drift"
         );
         assert!(times.pages >= 18, "guest omitted writes");
+        only_copied += usize::from(times.copied == times.pages);
         let lag = lag.context("nothing was compared")?;
         lags.push(lag.clock);
         println!(
@@ -380,6 +403,8 @@ async fn rewind_counter() -> anyhow::Result<()> {
         );
     }
     no_trend(lags);
+    println!("only copied {only_copied}");
+    assert!(only_copied > 5_000, "few rounds without a page given back");
     let after = resources();
     assert_eq!(after, baseline, "fd/thread counts");
     println!("resources {baseline:?} -> {after:?}");

@@ -3,11 +3,11 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
-use virtax_host_module::{Control, Memory, MemoryLayerName, MemoryName, PAGE, RegionName};
+use virtax_host_module::{Control, Memory, MemoryLayerName, MemoryName, RegionName};
 
 use super::{
-    Backing, Built, How, Setup, Shape, Vm, Wanted, arch, comeback, hotplug, lock, memory, saved,
-    serial, vcpu,
+    Backing, Built, How, Setup, Shape, Vm, Wanted, arch, comeback, hotplug, kept, lock, memory,
+    saved, serial, vcpu,
 };
 use crate::fitting::Boot;
 
@@ -28,7 +28,10 @@ pub struct Times {
     pub memory: Duration,
     pub processors: Duration,
     pub resume: Duration,
+    /// Pages the guest had written, that are the point's again.
     pub pages: u64,
+    /// Those of them that were copied over and not given back (`kept`).
+    pub copied: u64,
 }
 
 struct Source {
@@ -56,6 +59,7 @@ pub struct Session {
     vm: Vm,
     source: Source,
     point: Option<Point>,
+    kept: kept::Kept,
     failed: bool,
 }
 
@@ -129,6 +133,7 @@ impl Session {
             vm,
             source,
             point: None,
+            kept: kept::Kept::of(shape.size),
             failed: false,
         })
     }
@@ -196,7 +201,9 @@ impl Session {
         ensure!(!self.failed, "a failed session cannot resume");
         let point = self.point.as_ref().context("capture a point first")?;
         self.failed = true;
-        let times = self.vm.rewind(&self.source, point, mode, verify)?;
+        let times = self
+            .vm
+            .rewind(&self.source, point, &mut self.kept, mode, verify)?;
         self.failed = false;
         Ok(times)
     }
@@ -245,6 +252,7 @@ impl Vm {
         &mut self,
         source: &Source,
         point: &Point,
+        kept: &mut kept::Kept,
         mode: Mode,
         verify: impl FnOnce(&Vm, &Point) -> anyhow::Result<()>,
     ) -> anyhow::Result<Times> {
@@ -263,7 +271,14 @@ impl Vm {
         // The machine has one such register, whichever processor is asked.
         self.with_vcpus(|_, cpus| arch::rewind_wall_clock(cpus[0], &state.processors[0]))?;
         source.check(&point.own)?;
-        times.pages = source.memory.release(0, self.size / PAGE)?;
+        let back = kept.back(
+            &source.control,
+            &source.region,
+            &source.memory,
+            &self.maker.guest,
+        )?;
+        times.pages = back.dropped + back.copied;
+        times.copied = back.copied;
         source.check(&point.own)?;
         times.memory = start.elapsed();
 
