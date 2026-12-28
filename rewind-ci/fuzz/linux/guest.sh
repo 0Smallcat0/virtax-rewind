@@ -5,7 +5,11 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tree=$1 output=$2
-make=(make -s -C "$tree" CC="${CC:-clang}" KBUILD_BUILD_USER=fuzz KBUILD_BUILD_HOST=fuzz "KBUILD_BUILD_TIMESTAMP=@0")
+log=$output.log
+: >"$log"
+trap 'test $? = 0 || grep -E "error|asked for|undefined|\*\*\*" "$log" | head -40' EXIT
+# The compilers of today warn of much in a kernel of 2023.
+make=(make -s -C "$tree" CC="${CC:-clang}" KCFLAGS=-w KBUILD_BUILD_USER=fuzz KBUILD_BUILD_HOST=fuzz "KBUILD_BUILD_TIMESTAMP=@0")
 
 if [[ ! -f "$tree/fs/fuzz.c" ]]; then
     cp "$here/fuzz.c" "$tree/fs/fuzz.c"
@@ -21,9 +25,9 @@ EOF
     pieces='	. = ALIGN(PAGE_SIZE); __start___sancov_cntrs = .; KEEP(*(__sancov_cntrs)) __stop___sancov_cntrs = .; . = ALIGN(PAGE_SIZE); __start___sancov_pcs = .; KEEP(*(__sancov_pcs)) __stop___sancov_pcs = .; \\'
     sed -i "/^#define DATA_DATA/a\\$pieces" "$script"
     test "$(grep -c __start___sancov_cntrs "$script")" = 1
-    "${make[@]}" tinyconfig
-    (cd "$tree" && scripts/kconfig/merge_config.sh -m -Q .config "$here/config") >/dev/null
-    "${make[@]}" olddefconfig
+    "${make[@]}" tinyconfig >>"$log" 2>&1
+    (cd "$tree" && scripts/kconfig/merge_config.sh -m -Q .config "$here/config") >>"$log" 2>&1
+    "${make[@]}" olddefconfig >>"$log" 2>&1
     # As guest/linux/build does: what was asked for is what it is.
     missing=
     while IFS= read -r line; do
@@ -35,5 +39,5 @@ EOF
     done <"$here/config"
     test -z "$missing"
 fi
-"${make[@]}" -j"$(nproc)" vmlinux
+"${make[@]}" -j"$(nproc)" vmlinux >>"$log" 2>&1
 cp "$tree/vmlinux" "$output"

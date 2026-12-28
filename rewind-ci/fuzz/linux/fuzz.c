@@ -29,6 +29,7 @@
 #include <linux/stacktrace.h>
 #include <linux/version.h>
 #include <linux/xattr.h>
+#include <uapi/linux/mount.h>
 
 #define DOORBELL 0x5f0
 #define MOST SZ_64K
