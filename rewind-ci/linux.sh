@@ -26,7 +26,7 @@ rc=0
 # A short run is there to look into slow rounds: the kernel's trace is armed
 # before it, and the test keeps the part before each of the first slow ones.
 if [[ "$rounds" -lt 100 ]]; then
-    sudo bash -c 'cd /sys/kernel/tracing && echo 4096 >buffer_size_kb && for event in kvm/kvm_entry kvm/kvm_exit kvm/kvm_page_fault sched/sched_switch; do echo 1 >events/$event/enable; done'
+    sudo bash -c 'cd /sys/kernel/tracing && echo 4096 >buffer_size_kb && for event in kvm/kvm_entry kvm/kvm_exit kvm/kvm_page_fault sched/sched_switch workqueue/workqueue_queue_work workqueue/workqueue_execute_start workqueue/workqueue_execute_end ipi/ipi_send_cpumask ipi/ipi_send_cpu; do echo 1 >events/$event/enable; done; echo "stacktrace if COMM ~ \"kworker*\"" >events/ipi/ipi_send_cpumask/trigger'
     export VIRTAX_TRY_TRACE=1
 fi
 VIRTAX_TRY_ALONE=$((plain * 2)) linux 2400 "$rounds" 100 "$plain" 100 >"$out/linux.log" 2>&1 || rc=$?
