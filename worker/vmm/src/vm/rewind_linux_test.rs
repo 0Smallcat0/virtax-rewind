@@ -418,6 +418,21 @@ impl Linux {
             if watched > SLOW && !told {
                 told = true;
                 println!("slow in round {round}: {then:?} -> {mail:?}");
+                {
+                    let at = "/sys/kernel/tracing";
+                    let put = |file: &str, what: &str| {
+                        std::fs::write(format!("{at}/{file}"), what).unwrap();
+                    };
+                    put("trace", "");
+                    put("events/kvm/enable", "1");
+                    std::thread::sleep(Duration::from_millis(4));
+                    put("events/kvm/enable", "0");
+                    let trace = std::fs::read_to_string(format!("{at}/trace")).unwrap();
+                    println!("trace of round {round}: {} lines", trace.lines().count());
+                    for line in trace.lines().filter(|line| !line.starts_with('#')).take(150) {
+                        println!("trace {}", &line[..line.len().min(220)]);
+                    }
+                }
                 let (had_run, had_counted) = halfway.as_ref().unwrap();
                 for (counter, count) in counted() {
                     let before = had_counted.iter().find(|(name, _)| *name == counter);

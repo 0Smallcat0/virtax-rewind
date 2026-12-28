@@ -8,8 +8,42 @@ again what they were, and it runs on from there, as often as asked.
 [Virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25) goes back to
 a point by starting a new machine from it. This adds a
 [session](worker/vmm/src/vm/rewind.rs) that takes a point and drops what came
-after it. The cost follows the pages the guest wrote since, not the size of
-the machine.
+after it. The cost follows the pages the guest wrote since, not the size of the
+machine, and a guest that does the same work again hardly pays for its faults
+a second time.
+
+## Against a new machine from the same point
+
+A 512 MiB Linux guest is taken back to a point and told to write some pages.
+The time runs from the call until the guest has written them. All of it is
+[one run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52362693308)
+on one hosted runner (AMD EPYC 7763), the ways taking turns, 150 to 294 times
+each; the [raw times](results/rate-52362693308/rate.csv) are here.
+
+| Median (95th percentile), ms | 16 pages | 512 pages | 8,192 pages |
+| --- | ---: | ---: | ---: |
+| Rewind in place | **1.2** (6.5) | **1.7** (14.4) | **7.2** (110.8) |
+| Rewind in place, no page kept | 8.9 (14.4) | 18.4 (27.8) | 128 (208) |
+| v0.1.25: a machine built beforehand, given the point's state | 9.2 (13.4) | 17.3 (21.3) | 124 (207) |
+| v0.1.25: a machine started from the point | 17.0 (21.4) | 24.1 (29.9) | 131 (214) |
+
+| Such rounds in a second | 16 pages | 512 pages | 8,192 pages |
+| --- | ---: | ---: | ---: |
+| Rewind in place | **378** | **210** | **28** |
+| A machine built beforehand | 42 | 30 | 7 |
+| A machine started | 31 | 25 | 6 |
+
+A machine that was started has to be ended before the next round, about 14 ms,
+which counts in the second table and not in the first. Building one beforehand
+is in neither.
+
+Most of a round is not the way back but what follows it: every page the guest
+writes again leaves the guest, faults in the module and is copied, about 15 µs
+each on these runners, which are virtual machines themselves. That holds for a
+new machine as for dropped pages. So the pages a guest writes in every round
+[stay its own](worker/vmm/src/vm/kept.rs) and get the point's bytes copied over
+them. The first rounds after a change of work pay in full, which is what the
+95th percentile shows: the pages are learned anew six times in this run.
 
 ## What stands
 
@@ -17,18 +51,15 @@ Every row is one run on a hosted GitHub runner, with its raw files here.
 
 | Proof | Result |
 | --- | --- |
-| [c · every field](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52266868034) | [10,000 of 10,000 rewinds](results/c-52266868034/c.log) of a [small guest](rewind-ci/counter.S): all memory equal in both views, every saved field equal but the clocks named below, an interrupt pending at the point delivered once each time, no descriptor or thread left behind. Six mutations, each with one step taken out, fail with the expected words. |
+| [linux · the Linux guest](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52362665667) | Kernel 6.8 with an Alpine root, one processor, 512 MiB, its three disks, timer and console in use. [2,700 of 2,700 rewinds](results/linux-52362665667/linux.csv): 2,200 with every page in both views, every saved field and every sector of the disk compared, 100 of them with a disk request held in flight and 100 just after the guest had wiped its own disk; then 500 without a pause. Each time all of the guest's processes went on within 31 ms. The disk after the last one [has the hash of the point's](results/linux-52362665667/disk.txt), and `e2fsck` replays its journal and finds it clean. Seven mutations, each with one step taken out, fail with the expected words. |
+| [c · every field](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52354714707) | 10,000 of 10,000 rewinds of a [small guest](rewind-ci/counter.S), here [of an earlier run](results/c-52266868034/c.log): all memory equal in both views, every saved field equal but the clocks, an interrupt pending at the point delivered once each time, no descriptor or thread left behind. Six mutations fail as expected. |
 | [d · the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52268512715) | The table below: dropping the written pages no longer depends on the size of the machine. |
-| [the module's own suite](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52271310708) | On a runner with two processors [116 of 123 tests](results/suite-52271310708/suite-tree-1.log) pass on this module and 114 on that of v0.1.25. No test fails only on this one. |
+| [the module's own suite](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52353838130) | [123 of 123 tests](results/suite-52353838130/suite-tree-1.log) pass on this module, as on that of v0.1.25. |
 | [b · the release call](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52261687384) | [1,000 releases](results/b-52261687384/b.csv) of 512 scattered pages in 8 MiB, each checked by SHA-256 in both views. Without the release the [first hash differs](results/b-52261687384/no-release.log). |
 | [a · v0.1.25 from source](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52260129598) | [4.2 ms](results/a-52260129598/times.txt) for one Start call to a VMM that was already set up: the way there is without this. |
 
-**The Linux guest is being proven now.** Kernel 6.8 and an Alpine root, with
-its disks, timer and console in use, went back 2,600 times without a difference
-in [run 52351558956](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52351558956);
-the test then failed in its own clean-up, so this does not count as passed yet.
-Its disk goes back too ([layers.rs](worker/vmm/src/vm/virtio/layers.rs)), which
-is built and unit-tested and not yet proven on the guest.
+**Several processors are being proven now.** With 2 and with 4 the state goes
+back right, and a few rounds in thousands are late for a reason not yet found.
 
 ### The cost of the memory
 
@@ -56,13 +87,24 @@ whether it had been written. It now goes from one written page to the next.
   local APIC. `kvm_apic_set_state` in Linux 7.0 works the priority out before it
   renews what it noted of the interrupts in service, so a processor held in a
   handler keeps that handler's priority. The rewind gives the APIC twice.
+- [Run 52362681681](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52362681681)
+  found a halted processor running again after 1,969 good rounds with four of
+  them. KVM notes the kick of a halted processor apart from its state, and one
+  from after the point was still there. The rewind clears it.
+- Copying over a page table does not flush what the processor translated with
+  the old one, as dropping its page does. That was found by reading KVM and not
+  by a failure. The small guest now maps another page after the point and says
+  which one it reads first, and the rewind flushes. The test also passes without
+  that flush: the module write-protects the written pages when it is asked for
+  them, and KVM flushes for that.
 
 ## How a rewind goes
 
 1. The vCPU leaves KVM, each exit carried out. The threads that serve the disks
    finish the request in hand and are joined: nothing can write the memory or
    the disk after this.
-2. The module drops the pages written since the point.
+2. The pages the guest writes every round get the point's bytes copied over
+   them; the module drops all others written since the point.
 3. The disk drops the blocks written since. Each device forgets what it raised
    and was asked, and takes the state it had at the point.
 4. The UART, the interrupt controllers, the registers and the clocks go back.
@@ -74,7 +116,7 @@ cleared first, and what is refused.
 
 ## What it does not do
 
-One processor, a fixed amount of memory, and a boot from a kernel. No network
+A fixed amount of memory and of processors, and a boot from a kernel. No network
 device, no assets, no hotplugged memory or processors, no vhost-user block.
 One point a session. A disk needs a base that cannot change (a sealed memory
 file); what the guest writes is kept in memory over it, and the layers of the
