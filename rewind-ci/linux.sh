@@ -31,6 +31,8 @@ if [[ "$rounds" -lt 100 ]]; then
 fi
 VIRTAX_TRY_ALONE=$((plain * 2)) linux 2400 "$rounds" 100 "$plain" 100 >"$out/linux.log" 2>&1 || rc=$?
 grep '^linux_ns ' "$out/linux.log" | cut -d' ' -f2- | tr ' ' ',' >"$out/linux.csv" || true
+sudo journalctl -k --since "$since" --no-pager -o short-monotonic --no-hostname >"$out/host-kernel.txt"
+echo "the host's kernel said $(wc -l <"$out/host-kernel.txt") lines"
 sudo find "$guest" -name 'trace-*.txt' -exec cp {} "$out/" \;
 echo "rounds seen: $(wc -l <"$out/linux.csv")"
 grep -vE '^[a-z]*_ns ' "$out/linux.log" | cut -c1-600 | head -90
