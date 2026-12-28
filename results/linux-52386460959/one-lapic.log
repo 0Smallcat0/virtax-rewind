@@ -1,0 +1,43 @@
+
+running 1 test
+the point: Mail { count: 79, errors: 0, code: 0, monotonic: 1064987717, boottime: 1064987757, tsc: 5075161962, wakes: 79, reads: 80, readers: [497, 473], writer: 84, wiped: 0, pairs: 0 }
+the point: root Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32260096, avail: 32264192, used: 32264768, position: Some(Position { next_avail: 59, next_used: 59 }) }], started_again: false })
+the point: data Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32276480, avail: 32280576, used: 32281152, position: Some(Position { next_avail: 1055, next_used: 1055 }) }], started_again: false })
+the point: work Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32284672, avail: 32288768, used: 32289344, position: Some(Position { next_avail: 561, next_used: 561 }) }], started_again: false })
+the point: vsock Some(Transport { device_feature_select: 0, driver_feature_select: 0, driver_features: 0, config_vector: 65535, status: 1, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 65535, enabled: false, desc: 0, avail: 0, used: 0, position: None }, Queue { size: 256, vector: 65535, enabled: false, desc: 0, avail: 0, used: 0, position: None }, Queue { size: 256, vector: 65535, enabled: false, desc: 0, avail: 0, used: 0, position: None }], started_again: false })
+the point: balloon Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4831838240, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 128, vector: 1, enabled: true, desc: 31444992, avail: 31447040, used: 31447360, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 2, enabled: true, desc: 31453184, avail: 31455232, used: 31455552, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 3, enabled: true, desc: 31461376, avail: 31463424, used: 31463744, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+linux_ns 1 whole 0 1099 441023 4670589 115961 191363 410367 35713506 -118167 128474011
+linux_ns 2 whole 1 601 386732 5927658 134760 146496 459109 32953174 -46295 277606018
+linux_ns 3 whole 1 534 401433 2609000 112135 127628 480952 22602053 -92558 415797734
+linux_ns 4 whole 1 585 425239 5116238 110454 123523 459840 14379049 -88933 533615567
+linux_ns 5 whole 0 528 448213 2032907 108120 124023 377699 3690754 -119689 628214986
+linux_ns 6 whole 0 590 407512 2707175 112096 152205 364259 12255168 -80521 717716700
+linux_ns 7 whole 1 569 398840 4616228 108351 142771 401544 12872370 -93229 822566451
+linux_ns 8 whole 0 556 407453 2659124 112015 127729 393502 11845872 -95493 919608964
+linux_ns 9 whole 0 590 428493 4400629 109031 121500 362927 10537407 -54912 1021680406
+linux_ns 10 whole 0 573 425650 2024845 111195 122731 369998 4082063 -60336 1114049997
+linux_ns 11 whole 1 599 348816 2644572 108120 130623 438088 16204470 -125818 1206452162
+linux_ns 12 whole 0 588 403567 4661195 134499 125917 360283 12249910 -96334 1306649756
+linux_ns 13 whole 0 587 447932 2288084 123143 118725 399712 4443417 -10166 1419452637
+linux_ns 14 whole 1 597 484727 2196950 130954 123032 496544 9767632 -20722 1530238459
+linux_ns 15 whole 1 618 396827 2171262 109122 124234 429095 7090608 -42774 1635467671
+linux_ns 16 whole 0 605 412550 2833551 114209 131104 391579 14894317 -57717 1741432948
+linux_ns 17 whole 1 546 357318 5736575 123593 150643 423577 13297183 -56851 1853367083
+linux_ns 18 whole 1 597 372761 2128738 131564 118826 433381 5543930 -22895 1964079196
+linux_ns 19 whole 1 601 355055 2147977 112266 152966 435114 6229764 -15654 2068731215
+linux_ns 20 whole 1 606 371049 2189199 138164 123172 422455 5454118 -50596 2167290532
+
+thread 'vm::rewind::linux_tests::rewind_linux' (58161) panicked at worker/vmm/src/vm/rewind_test.rs:238:5:
+
+lapic[0xa0] 0x10 -> 0x20 in round 21
+saved state in round 21
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::rewind_linux ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::rewind_linux
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 353 filtered out; finished in 6.12s
+

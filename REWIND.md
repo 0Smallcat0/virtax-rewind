@@ -17,6 +17,7 @@ point is taken, or excluded by what a session accepts.
 | What the processor translated (TLB) | Cleared. A dropped page makes KVM flush, a page table that was copied over does not, and KVM_SET_SREGS flushes only when a control register changes. So the registers are given once with another CR3 and then as saved. This comes from reading KVM: on the nested runners the small guest reads the right page without it too. |
 | Local APIC | Put back, twice. KVM works out the priority from what it noted of the last APIC, so the second time is what makes it right for a processor held in a handler. |
 | TSC deadline timer | Cleared before the APIC, then armed as at the point. |
+| DEBUGCTL | Put back only if the guest changed it. KVM on an AMD host that does not run the register itself logs every write of it, and the host is slow while its console is drawn. |
 | Wall clock MSR | Put back before the memory, and only if the guest changed it: writing it makes KVM write the guest's memory at once. |
 | KVM clock and TSC | Put back, and go on from there. The guest does not see the time that was dropped. With several processors each counter stands as far from the first one's as it did at the point. |
 | A kick between processors (KVM_HC_KICK_CPU) | Cleared: KVM notes it apart from the processor's state, and one from after the point would wake a processor that was halted at it. |
