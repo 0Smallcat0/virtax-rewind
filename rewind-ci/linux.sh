@@ -16,18 +16,25 @@ ours
 
 # linux SECONDS WHOLE SLOW PLAIN WIPED
 linux() {
-    sudo env VIRTAX_TRY_ALONE="${VIRTAX_TRY_ALONE:-500}" VIRTAX_TRY_CPUS="${CPUS:-1}" VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_TRY_ROOT="$guest/root.ext4" \
+    sudo env ${VIRTAX_TRY_TRACE:+VIRTAX_TRY_TRACE=1} VIRTAX_TRY_ALONE="${VIRTAX_TRY_ALONE:-500}" VIRTAX_TRY_CPUS="${CPUS:-1}" VIRTAX_TRY_KERNEL="$guest/vmlinuz" VIRTAX_TRY_ROOT="$guest/root.ext4" \
         VIRTAX_TRY_WORK="$guest/work.ext4" VIRTAX_TRY_OUT="$guest" VIRTAX_TRY_WIPED="$5" \
         VIRTAX_TRY_ROUNDS="$2" VIRTAX_TRY_SLOW="$3" VIRTAX_TRY_PLAIN="$4" \
         timeout "$1" "$rig" --ignored --nocapture --exact vm::rewind::linux_tests::rewind_linux
 }
 rig=$(vmm_tests)
 rc=0
+# A short run is there to look into slow rounds: the kernel's trace is armed
+# before it, and the test keeps the part before each of the first slow ones.
+if [[ "$rounds" -lt 100 ]]; then
+    sudo bash -c 'cd /sys/kernel/tracing && echo 4096 >buffer_size_kb && for event in kvm/kvm_entry kvm/kvm_exit kvm/kvm_page_fault sched/sched_switch; do echo 1 >events/$event/enable; done'
+    export VIRTAX_TRY_TRACE=1
+fi
 VIRTAX_TRY_ALONE=$((plain * 2)) linux 2400 "$rounds" 100 "$plain" 100 >"$out/linux.log" 2>&1 || rc=$?
 grep '^linux_ns ' "$out/linux.log" | cut -d' ' -f2- | tr ' ' ',' >"$out/linux.csv" || true
+sudo find "$guest" -name 'trace-*.txt' -exec cp {} "$out/" \;
 echo "rounds seen: $(wc -l <"$out/linux.csv")"
-grep -vE '^([a-z]*_ns|trace of) ' "$out/linux.log" | cut -c1-600 | head -90
-[[ "$rc" -eq 0 ]] || { echo "exit $rc"; grep -vE '^([a-z]*_ns|trace of) ' "$out/linux.log" | cut -c1-600 | tail -60; exit 1; }
+grep -vE '^[a-z]*_ns ' "$out/linux.log" | cut -c1-600 | head -90
+[[ "$rc" -eq 0 ]] || { echo "exit $rc"; grep -vE '^[a-z]*_ns ' "$out/linux.log" | cut -c1-600 | tail -60; exit 1; }
 test "$(wc -l <"$out/linux.csv")" -eq $((rounds + 200 + plain))
 # The guest's disk after the last compared rewind, against that of the point.
 sudo chown "$USER" "$guest"/*.img
@@ -70,7 +77,7 @@ mutate() {
     rig=$(vmm_tests)
     linux 120 "$whole" "$slow" 0 0 >"$out/$name.log" 2>&1 || rc=$?
     git restore -- "$file"
-    grep -vE '^([a-z]*_ns|trace of) ' "$out/$name.log" | grep -m2 -E "$expected" | cut -c1-300 || rc=0
+    grep -vE '^[a-z]*_ns ' "$out/$name.log" | grep -m2 -E "$expected" | cut -c1-300 || rc=0
     if [[ "$rc" -eq 101 ]]; then echo "KILLED $name"; else echo "SURVIVED $name"; survived=1; fi
 }
 survived=0

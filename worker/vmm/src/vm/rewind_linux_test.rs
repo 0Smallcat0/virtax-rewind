@@ -91,70 +91,42 @@ fn ran() -> Vec<(String, u64, u64)> {
         .collect()
 }
 
-/// What KVM and the interrupts of this host did in the next `span`, as the
-/// kernel's trace events tell it: the first lines, or why there are none.
-fn traced(span: Duration) -> Vec<String> {
-    let at = std::path::Path::new("/sys/kernel/tracing");
-    let turn = |on: &str| {
-        ["kvm", "irq_vectors"]
-            .iter()
-            .try_for_each(|group| std::fs::write(at.join("events").join(group).join("enable"), on))
-    };
-    let calls = Calls::watched(at);
-    let trace = || {
-        std::fs::write(at.join("trace"), "")?;
-        turn("1")?;
-        std::thread::sleep(span);
-        turn("0")?;
-        std::fs::read_to_string(at.join("trace"))
-    };
-    let traced = trace();
-    let mut told = calls.told();
-    told.extend(match traced {
-        Ok(lines) => lines
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .take(400)
-            .map(str::to_owned)
-            .collect(),
-        Err(error) => vec![format!("no trace: {error}")],
-    });
-    told
+/// The kernel's trace, when rewind-ci/linux.sh has armed it before the test:
+/// arming it in the middle of a round calls out to every processor hundreds of
+/// times, which made rounds late that were not.
+struct Trace {
+    marker: std::fs::File,
+    kept: usize,
 }
 
-/// Who of the host calls out to its other processors, by the task and the way
-/// it came to the call, counted by the kernel itself.
-struct Calls {
-    events: Vec<std::path::PathBuf>,
-}
+impl Trace {
+    const AT: &str = "/sys/kernel/tracing";
 
-impl Calls {
-    const COUNT: &str = "hist:keys=common_pid.execname,common_stacktrace";
-
-    fn watched(at: &std::path::Path) -> Self {
-        let events =
-            ["ipi_send_cpu", "ipi_send_cpumask"].map(|name| at.join("events/ipi").join(name));
-        for event in &events {
-            if let Err(error) = std::fs::write(event.join("trigger"), Self::COUNT) {
-                eprintln!("calls of the host are not counted: {error}");
-            }
-        }
-        Self {
-            events: events.into(),
-        }
+    fn armed() -> Option<Self> {
+        std::env::var_os("VIRTAX_TRY_TRACE")?;
+        let marker = std::fs::File::options()
+            .write(true)
+            .open(format!("{}/trace_marker", Self::AT))
+            .unwrap();
+        Some(Self { marker, kept: 0 })
     }
 
-    /// The last lines of each count, which hold the most frequent callers.
-    fn told(self) -> Vec<String> {
-        let mut told = Vec::new();
-        for event in &self.events {
-            let counts = std::fs::read_to_string(event.join("hist")).unwrap_or_default();
-            let lines: Vec<_> = counts.lines().filter(|line| !line.is_empty()).collect();
-            let last = lines.len().saturating_sub(150);
-            told.extend(lines[last..].iter().map(|line| format!("calls: {line}")));
-            let _ = std::fs::write(event.join("trigger"), format!("!{}", Self::COUNT));
+    fn mark(&mut self, what: &str) {
+        std::io::Write::write_all(&mut self.marker, what.as_bytes()).unwrap();
+    }
+
+    /// Keeps what led up to now as a file of its own, for the first few.
+    fn keep(&mut self, round: usize) {
+        if self.kept == 6 {
+            return;
         }
-        told
+        self.kept += 1;
+        std::fs::write(format!("{}/tracing_on", Self::AT), "0").unwrap();
+        let trace = std::fs::read(format!("{}/trace", Self::AT)).unwrap();
+        let directory = std::env::var("VIRTAX_TRY_OUT").unwrap();
+        std::fs::write(format!("{directory}/trace-{round}.txt"), trace).unwrap();
+        std::fs::write(format!("{}/trace", Self::AT), "").unwrap();
+        std::fs::write(format!("{}/tracing_on", Self::AT), "1").unwrap();
     }
 }
 
@@ -501,9 +473,6 @@ impl Linux {
             last = now;
             if watched > SLOW / 2 && halfway.is_none() {
                 halfway = Some((ran(), counted()));
-                for line in traced(LOOK * 2) {
-                    println!("trace of round {round}: {line}");
-                }
             }
             if watched > SLOW && !told {
                 told = true;
@@ -752,6 +721,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let mut late = Vec::new();
     let mut written = 0;
     let mut random = KEY;
+    let mut trace = Trace::armed();
     let begin = Instant::now();
     for round in 1..=whole + wiped + slow + plain {
         let phase = match round {
@@ -816,7 +786,16 @@ async fn rewind_linux() -> anyhow::Result<()> {
             in_flight += 1;
         }
         let since = begin.elapsed();
+        if let Some(trace) = &mut trace {
+            trace.mark(&format!("round {round} runs"));
+        }
         let (after, now) = linux.gets_on(at, &then, round);
+        if after > SLOW
+            && let Some(trace) = &mut trace
+        {
+            trace.mark(&format!("round {round} got on"));
+            trace.keep(round);
+        }
         if after > PATIENCE {
             late.push((round, after));
         }
