@@ -65,6 +65,14 @@ for phase in ("whole", "wiped", "slow", "plain"):
         times = sorted(map(of, part))
         print("summary", phase, name, "n", len(times), "median", statistics.median(times), "p95", times[len(times) * 95 // 100], "max", times[-1])
 PY
+grep '^talk_ns ' "$out/linux.log" | cut -d' ' -f2- | tr ' ' ',' >"$out/vsock.csv"
+python3 - "$out/vsock.csv" <<'PY'
+import csv, sys
+rows = list(csv.reader(open(sys.argv[1])))
+for column, name in (2, "answered"), (3, "whole"):
+    times = sorted(int(row[column]) for row in rows)
+    print("summary vsock", name, "n", len(times), "median", times[len(times) // 2], "p95", times[len(times) * 95 // 100], "max", times[-1])
+PY
 python3 - "$out/linux.log" <<'PY'
 import sys
 times = sorted(int(line.split()[2]) for line in open(sys.argv[1], errors="replace") if line.startswith("alone_ns "))
@@ -105,5 +113,7 @@ if grep -qs Y /sys/module/kvm_intel/parameters/enable_apicv /sys/module/kvm_amd/
 else
     mutate one-lapic "$dir/arch/x86_64/state.rs" '/^pub fn rewind_processor/,/^}/{/vcpu.set_lapic/,+1d}' 300 0 'lapic\[0xa0\]'
 fi
-mutate no-disk "$dir/virtio/mod.rs" '/^        self.backend.rewind()?;/d' 20 0 'the disk differs in round 1:'
+mutate no-disk "$dir/virtio/block.rs" '/^        self.alone()?.rewind()?;/d' 20 0 'the disk differs in round 1:'
+# The host's side of the connections stays as it is while the guest's goes back.
+mutate no-connections "$dir/virtio/vsock/mod.rs" '/.go_back(&point.connections);/d' 20 0 'over vsock in round 1:'
 exit "$survived"

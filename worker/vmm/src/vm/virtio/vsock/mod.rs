@@ -4,6 +4,7 @@ mod packet;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::pin::Pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::thread::JoinHandle;
@@ -51,9 +52,20 @@ struct Worker {
     thread: JoinHandle<Vec<Option<Queue>>>,
 }
 
+/// What the host's side of the connections was at the point a rewind goes back
+/// to: the machine has the other side of each in its memory.
+struct Point {
+    connections: connections::Point,
+    listened: bool,
+}
+
 pub struct Vsock {
     shared: Arc<Shared>,
     worker: Option<Worker>,
+    point: Option<Point>,
+    /// The connections went back with the machine, which has not run since:
+    /// both sides of each agree, so the machine is not told to drop its own.
+    went_back: bool,
 }
 
 impl Vsock {
@@ -65,6 +77,8 @@ impl Vsock {
                 listened: std::sync::atomic::AtomicBool::new(false),
             }),
             worker: None,
+            point: None,
+            went_back: false,
         })
     }
 
@@ -87,6 +101,36 @@ impl Vsock {
 }
 
 impl Backend for Vsock {
+    fn keep_point(&mut self) -> anyhow::Result<()> {
+        self.point = Some(Point {
+            connections: lock(&self.shared.connections).point(),
+            listened: self.shared.listened.load(Ordering::Relaxed),
+        });
+        Ok(())
+    }
+
+    fn rewind(&mut self) -> anyhow::Result<()> {
+        let point = self
+            .point
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("the vsock device has no point"))?;
+        lock(&self.shared.connections).go_back(&point.connections);
+        self.shared
+            .listened
+            .store(point.listened, Ordering::Relaxed);
+        self.went_back = true;
+        Ok(())
+    }
+
+    fn end_for_rewind(&mut self) -> Ending {
+        let mut ending = Ending::default();
+        if let Some(worker) = self.worker.take() {
+            worker.stop.set();
+            ending.join(worker.thread);
+        }
+        ending
+    }
+
     fn id(&self) -> u16 {
         19
     }
@@ -120,9 +164,11 @@ impl Backend for Vsock {
 
     fn activate(&mut self, activation: Activation) -> anyhow::Result<()> {
         self.halt()?;
+        let went_back =
+            std::mem::take(&mut self.went_back) && activation.activated == Activated::FromState;
         {
             let mut connections = lock(&self.shared.connections);
-            if activation.activated != Activated::AfterPause {
+            if activation.activated != Activated::AfterPause && !went_back {
                 connections.reset();
             }
             connections.ready();
@@ -138,8 +184,8 @@ impl Backend for Vsock {
             shared: self.shared.clone(),
             stop: stop.clone(),
             announce: match activation.activated {
-                Activated::FromState => Announce::TransportReset,
-                Activated::ByDriver | Activated::AfterPause => Announce::Nothing,
+                Activated::FromState if !went_back => Announce::TransportReset,
+                _ => Announce::Nothing,
             },
             taking: Taking::Open,
             owed: Owed::default(),
@@ -171,11 +217,7 @@ impl Backend for Vsock {
     }
 
     fn reset(&mut self) -> Ending {
-        let mut ending = Ending::default();
-        if let Some(worker) = self.worker.take() {
-            worker.stop.set();
-            ending.join(worker.thread);
-        }
+        let ending = self.end_for_rewind();
         lock(&self.shared.connections).reset();
         ending
     }
@@ -623,7 +665,6 @@ impl Connector {
     }
 
     async fn connect_within(&self, port: u32, guard: Duration) -> io::Result<Stream> {
-        use std::sync::atomic::Ordering;
         let started = tokio::time::Instant::now();
         let mut signs = lock(&self.shared.connections).signs();
         loop {
@@ -730,7 +771,7 @@ impl Drop for Stream {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32};
 
     use prost::Message;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, WriteHalf};

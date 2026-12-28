@@ -3,6 +3,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use virtax_host_module::PAGE;
 use virtax_machine::{Block, BlockName, Blocks, By, Bytes, Machine, MachineId, Most, VolumeName};
 use vm_memory::{Bytes as _, GuestAddress, GuestMemoryMmap};
@@ -12,6 +13,7 @@ use super::tests::{compare, no_trend, read, resources, shows_hyper_v, word};
 use super::*;
 use crate::fitting::{Fittings, InterruptController};
 use crate::storage::Storage;
+use crate::vm::virtio::vsock::{Connector, Stream};
 
 const SIZE: u64 = 512 << 20;
 const DISK: u64 = 64 << 20;
@@ -185,6 +187,7 @@ struct Mail {
     writer: u64,
     wiped: u64,
     pairs: u64,
+    hung: u64,
 }
 
 impl Mail {
@@ -204,6 +207,7 @@ impl Mail {
             writer: word(12),
             wiped: word(14),
             pairs: word(18),
+            hung: word(19),
         }
     }
 
@@ -438,6 +442,19 @@ impl Linux {
         }
     }
 
+    /// Waits until the guest has seen the connection end that the host let go
+    /// of after the point.
+    fn hung(&self, at: u64, then: &Mail, round: usize) {
+        let start = Instant::now();
+        while self.mail(at).hung == then.hung {
+            if start.elapsed() > HANG {
+                self.autopsy(at);
+                panic!("over vsock in round {round}: no connection ends");
+            }
+            std::thread::sleep(NAP);
+        }
+    }
+
     fn mail(&self, at: u64) -> Mail {
         let mut page = [0u8; PAGE as usize];
         self.session
@@ -599,6 +616,141 @@ impl Linux {
     }
 }
 
+/// The host's ends of connections to the guest over vsock.
+struct Talk {
+    connector: Connector,
+    /// The guest answers each word sent here with its chain so far.
+    asked: Stream,
+    /// The answer to what was asked just before the point, not read by then.
+    answer: u64,
+    /// The guest sends numbers without end here.
+    numbers: Stream,
+    /// How many bytes of them had been read at the point, and now.
+    at_point: usize,
+    at: usize,
+    /// One opened after the point.
+    since: Option<Stream>,
+}
+
+/// How long after the machine ran a question asked since was answered, and
+/// all of it was gone through.
+struct Talked {
+    answered: Duration,
+    whole: Duration,
+}
+
+impl Talk {
+    const PORT: u32 = 5_000;
+    const ANSWERS: u64 = 1;
+    const NUMBERS: u64 = 2;
+    /// So many bytes and more, not whole words, twice over are beyond what the
+    /// guest may send with none of them read: it must be told of the room.
+    const MANY: usize = 200_003;
+
+    fn chain(chain: u64, word: u64) -> u64 {
+        (chain ^ word).wrapping_mul(KEY).wrapping_add(1)
+    }
+
+    async fn answers(connector: &Connector) -> anyhow::Result<Stream> {
+        let mut stream = connector.connect_when_listening(Self::PORT).await?;
+        stream.write_u64_le(Self::ANSWERS).await?;
+        Ok(stream)
+    }
+
+    async fn ask(stream: &mut Stream, chain: u64, word: u64) -> anyhow::Result<u64> {
+        stream.write_u64_le(word).await?;
+        let (right, answer) = (Self::chain(chain, word), stream.read_u64_le().await?);
+        ensure!(answer == right, "the answer is {answer:#x}, not {right:#x}");
+        Ok(answer)
+    }
+
+    async fn count(&mut self) -> anyhow::Result<()> {
+        let mut bytes = vec![0; Self::MANY];
+        self.numbers.read_exact(&mut bytes).await?;
+        let mut right = Vec::with_capacity(Self::MANY + 16);
+        for number in self.at / 8..=(self.at + Self::MANY) / 8 {
+            right.extend_from_slice(&(number as u64 ^ KEY).to_le_bytes());
+        }
+        let right = &right[self.at % 8..][..Self::MANY];
+        if let Some(first) = bytes.iter().zip(right).position(|(is, right)| is != right) {
+            let (at, is, right) = (self.at + first, bytes[first], right[first]);
+            anyhow::bail!("byte {at} of the numbers is {is:#x}, not {right:#x}");
+        }
+        self.at += Self::MANY;
+        Ok(())
+    }
+
+    /// Everything as it is to be at the point, and one more connection, to be
+    /// let go of after it.
+    async fn begin(connector: Connector) -> anyhow::Result<(Self, Stream)> {
+        let mut asked = Self::answers(&connector).await?;
+        let mut answer = 0;
+        for word in 1..4 {
+            answer = Self::ask(&mut asked, answer, word).await?;
+        }
+        let mut left = Self::answers(&connector).await?;
+        Self::ask(&mut left, 0, 1).await?;
+        let mut numbers = connector.connect(Self::PORT).await?;
+        numbers.write_u64_le(Self::NUMBERS).await?;
+        let mut talk = Self {
+            connector,
+            asked,
+            answer,
+            numbers,
+            at_point: 0,
+            at: 0,
+            since: None,
+        };
+        // The guest is answering and sending as the point is taken.
+        talk.count().await?;
+        talk.count().await?;
+        talk.at_point = talk.at;
+        talk.asked.write_u64_le(4).await?;
+        talk.answer = Self::chain(answer, 4);
+        Ok((talk, left))
+    }
+
+    /// Goes through all of it once more from the point on.
+    async fn again(&mut self, word: u64) -> anyhow::Result<Talked> {
+        let start = Instant::now();
+        let answer = self.asked.read_u64_le().await?;
+        let right = self.answer;
+        ensure!(
+            answer == right,
+            "the point's answer is {answer:#x}, not {right:#x}"
+        );
+        Self::ask(&mut self.asked, answer, word).await?;
+        let answered = start.elapsed();
+        self.at = self.at_point;
+        self.count().await?;
+        self.count().await?;
+        if let Some(mut since) = self.since.take() {
+            let end = since.read_u64_le().await;
+            ensure!(
+                end.as_ref()
+                    .is_err_and(|end| end.kind() == std::io::ErrorKind::ConnectionReset),
+                "a connection opened after the point is not reset: {end:?}"
+            );
+        }
+        let mut since = Self::answers(&self.connector).await?;
+        Self::ask(&mut since, 0, word).await?;
+        self.since = Some(since);
+        Ok(Talked {
+            answered,
+            whole: start.elapsed(),
+        })
+    }
+
+    /// `again` beside whatever else is done, and given back with what it saw.
+    fn beside(mut self, word: u64) -> tokio::task::JoinHandle<(Self, anyhow::Result<Talked>)> {
+        tokio::spawn(async move {
+            let talked = tokio::time::timeout(HANG, self.again(word)).await;
+            let talked = talked.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer")));
+            (self, talked)
+        })
+    }
+}
+
 /// Every page of the machine's memory that is not the point's, in the
 /// module's view of it and in the vmm's.
 fn differing(
@@ -688,6 +840,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    let (mut talk, left) = Talk::begin(linux.session.connector()).await?;
     let own = linux.layer(1);
     let mut disk = vec![0; DISK as usize];
     let mut now_on_disk = disk.clone();
@@ -704,6 +857,13 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let then = Mail::of(&point[at as usize..][..PAGE as usize]);
     println!("the point: {then:?}");
     linux.gets_on(at, &then, 0);
+    // The host lets go of this one after the point: the guest sees it end now
+    // and after every rewind.
+    drop(left);
+    let (back, talked) = talk.beside(0).await?;
+    talk = back;
+    talked.context("over vsock after the point")?;
+    linux.hung(at, &then, 0);
     {
         let state = &linux.session.point.as_ref().unwrap().state;
         assert!(
@@ -753,6 +913,13 @@ async fn rewind_linux() -> anyhow::Result<()> {
                 assert!(superblock.iter().all(|byte| *byte == 0), "not wiped");
             }
         }
+        // The guest sends more as it is taken back.
+        tokio::time::timeout(HANG, talk.count())
+            .await
+            .map_err(anyhow::Error::from)
+            .flatten()
+            .with_context(|| format!("over vsock before round {round}"))?;
+        assert_eq!(linux.mail(at).hung, then.hung + 1, "connections ended");
         let mode = match random >> 63 {
             0 => Mode::Exact,
             _ => Mode::Fresh,
@@ -782,22 +949,38 @@ async fn rewind_linux() -> anyhow::Result<()> {
             }
             Ok(())
         })?;
-        if phase == "slow" && times.pause >= Duration::from_micros(200) {
+        if phase == "slow" && times.pause >= Duration::from_micros(500) {
             in_flight += 1;
         }
         let since = begin.elapsed();
         if let Some(trace) = &mut trace {
             trace.mark(&format!("round {round} runs"));
         }
+        let beside = talk.beside(random);
         let (after, now) = linux.gets_on(at, &then, round);
+        let (back, talked) = beside.await?;
+        talk = back;
+        let talked = match talked {
+            Ok(talked) => talked,
+            Err(error) => {
+                linux.autopsy(at);
+                panic!("over vsock in round {round}: {error:#}");
+            }
+        };
+        linux.hung(at, &then, round);
+        println!(
+            "talk_ns {round} {phase} {} {}",
+            talked.answered.as_nanos(),
+            talked.whole.as_nanos()
+        );
         if after > SLOW
             && let Some(trace) = &mut trace
         {
             trace.mark(&format!("round {round} got on"));
             trace.keep(round);
         }
-        if after > PATIENCE {
-            late.push((round, after));
+        if after.max(talked.answered) > PATIENCE {
+            late.push((round, after, talked.answered));
         }
         linux.clocks(&then, &now, after, round);
         assert!(times.pages > 0, "the guest wrote nothing");
@@ -843,6 +1026,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
         std::fs::write(format!("{directory}/point.img"), &disk)?;
         std::fs::write(format!("{directory}/back.img"), &now_on_disk)?;
     }
+    drop(talk);
     println!("in flight at the rewind: {in_flight} of {slow}");
     assert!(in_flight * 2 >= slow, "too few rewinds met a request");
     assert_eq!(resources(), baseline, "fd/thread counts");

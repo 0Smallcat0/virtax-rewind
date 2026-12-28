@@ -156,6 +156,17 @@ impl Connection {
         self.wake_reader();
         self.wake_writer();
     }
+
+    /// The same connection with nobody waiting on it.
+    fn copy(&self) -> Self {
+        Self {
+            incoming: self.incoming.clone(),
+            outgoing: self.outgoing.clone(),
+            reader: None,
+            writer: None,
+            ..*self
+        }
+    }
 }
 
 fn outgoing(key: Key, op: Op, flags: u32, len: usize, buffer: u32) -> Header {
@@ -179,6 +190,14 @@ pub struct Connections {
     open: HashMap<Key, Connection>,
     due: VecDeque<(Key, Op, u32)>,
     signs: tokio::sync::watch::Sender<u64>,
+}
+
+/// What the connections were at one moment, to go back to.
+pub struct Point {
+    driver: Driver,
+    next_port: u32,
+    open: Vec<(Key, Connection)>,
+    due: VecDeque<(Key, Op, u32)>,
 }
 
 impl Default for Connections {
@@ -229,6 +248,10 @@ impl Connections {
     pub fn reset(&mut self) {
         self.driver = Driver::Absent;
         self.due.clear();
+        self.reset_open();
+    }
+
+    fn reset_open(&mut self) {
         self.open.retain(|_, connection| {
             connection.outgoing.clear();
             if matches!(connection.state, State::Requested | State::Established) {
@@ -237,6 +260,54 @@ impl Connections {
             connection.wake();
             connection.handle == Handle::Held
         });
+    }
+
+    pub fn point(&self) -> Point {
+        Point {
+            driver: self.driver,
+            next_port: self.next_port,
+            open: self
+                .open
+                .iter()
+                .map(|(key, connection)| (*key, connection.copy()))
+                .collect(),
+            due: self.due.clone(),
+        }
+    }
+
+    /// Takes the connections back to `point` together with the machine, whose
+    /// own side of them went back with its memory. One the host still holds
+    /// goes on from there: what it had not read is there to be read again, and
+    /// what it wrote since was never sent. One the host let go of since is let
+    /// go of now, so the machine sees it end. One made since is reset, as the
+    /// machine knows nothing of it.
+    pub fn go_back(&mut self, point: &Point) {
+        self.driver = point.driver;
+        self.next_port = point.next_port;
+        self.due.clone_from(&point.due);
+        let mut let_go = Vec::new();
+        let mut back = HashMap::with_capacity(point.open.len());
+        for (key, then) in &point.open {
+            let mut connection = then.copy();
+            // Its while starts anew: the machine did not see the time pass.
+            connection.dropped_at = then.dropped_at.map(|_| Instant::now());
+            match self.open.remove(key) {
+                Some(now) if now.handle == Handle::Held => {
+                    connection.reader = now.reader;
+                    connection.writer = now.writer;
+                    connection.wake();
+                }
+                _ if then.handle == Handle::Held => let_go.push(*key),
+                _ => {}
+            }
+            back.insert(*key, connection);
+        }
+        self.reset_open();
+        self.open.extend(back);
+        for key in let_go {
+            self.release(key);
+        }
+        self.sign();
     }
 
     fn owe(&mut self, key: Key, op: Op, flags: u32) {
@@ -766,6 +837,144 @@ mod tests {
             "reset once its while has passed"
         );
         assert_eq!(connections.count(), 0, "and nothing of it is kept");
+    }
+
+    fn read(connections: &mut Connections, key: Key) -> Poll<io::Result<Vec<u8>>> {
+        let mut bytes = [0; 64];
+        let mut buffer = ReadBuf::new(&mut bytes);
+        connections
+            .poll_read(key, &context(), &mut buffer)
+            .map_ok(|()| buffer.filled().to_vec())
+    }
+
+    fn write(connections: &mut Connections, key: Key, bytes: &[u8]) {
+        let Poll::Ready(Ok(written)) = connections.poll_write(key, &context(), bytes) else {
+            panic!("the bytes are taken");
+        };
+        assert_eq!(written, bytes.len());
+    }
+
+    fn says(connections: &mut Connections, key: Key, bytes: &[u8]) {
+        connections.receive(&guest(key, Op::Rw, 0, bytes.len()), bytes);
+    }
+
+    fn readable(connections: &mut Connections, key: Key) -> Vec<u8> {
+        match read(connections, key) {
+            Poll::Ready(Ok(bytes)) => bytes,
+            other => panic!("not readable: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_connection_of_the_point_goes_on_from_there_every_time() {
+        let mut connections = Connections::default();
+        let key = established(&mut connections);
+        says(&mut connections, key, b"read");
+        assert_eq!(readable(&mut connections, key), b"read");
+        says(&mut connections, key, b"unread");
+        write(&mut connections, key, b"unsent");
+        let point = connections.point();
+        let first = sent(&mut connections);
+        assert_eq!(first, vec![(Op::Rw, 0, b"unsent".to_vec())]);
+        for _ in 0..2 {
+            assert_eq!(readable(&mut connections, key), b"unread");
+            says(&mut connections, key, b"later");
+            write(&mut connections, key, b"dropped with the machine's time");
+            // The machine ends it, which is undone like all else.
+            connections.receive(&guest(key, Op::Rst, 0, 0), &[]);
+            connections.go_back(&point);
+            let had = &connections.open[&key];
+            assert_eq!((had.consumed, had.reported, had.sent), (4, 0, 0));
+            assert_eq!(sent(&mut connections), first);
+        }
+        assert_eq!(readable(&mut connections, key), b"unread");
+        assert!(read(&mut connections, key).is_pending(), "and no more");
+    }
+
+    #[test]
+    fn who_waits_on_a_connection_is_woken_as_it_goes_back() {
+        struct Woken(std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Woken {
+            fn wake(self: std::sync::Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let mut connections = Connections::default();
+        let key = established(&mut connections);
+        says(&mut connections, key, b"unread");
+        let point = connections.point();
+        assert_eq!(readable(&mut connections, key), b"unread");
+        let woken = std::sync::Arc::new(Woken(false.into()));
+        let waker = Waker::from(woken.clone());
+        let mut bytes = [0; 8];
+        assert!(
+            connections
+                .poll_read(
+                    key,
+                    &Context::from_waker(&waker),
+                    &mut ReadBuf::new(&mut bytes)
+                )
+                .is_pending()
+        );
+        connections.go_back(&point);
+        assert!(woken.0.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(readable(&mut connections, key), b"unread");
+    }
+
+    #[test]
+    fn a_connection_made_since_the_point_is_reset_and_its_port_not_used_while_held() {
+        let mut connections = Connections::default();
+        connections.ready();
+        let point = connections.point();
+        let since = established(&mut connections);
+        let waiting = connections.connect(PORT).expect("the driver is ready");
+        connections.go_back(&point);
+        assert_eq!(sent(&mut connections), vec![], "nothing is said of them");
+        for key in [since, waiting] {
+            let Poll::Ready(Err(error)) = read(&mut connections, key) else {
+                panic!("still open");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+        }
+        let next = established(&mut connections);
+        assert!(next != since && next != waiting);
+        for key in [since, waiting, next] {
+            connections.release(key);
+        }
+        connections.go_back(&point);
+        assert_eq!(connections.count(), 0);
+        assert_eq!(established(&mut connections), since, "the port of then");
+    }
+
+    #[test]
+    fn a_connection_let_go_of_since_the_point_ends_for_the_machine_each_time() {
+        let mut connections = Connections::default();
+        let key = established(&mut connections);
+        let point = connections.point();
+        let both = SHUTDOWN_SEND | SHUTDOWN_RECEIVE;
+        connections.release(key);
+        for _ in 0..3 {
+            assert_eq!(sent(&mut connections), vec![(Op::Shutdown, both, vec![])]);
+            connections.receive(&guest(key, Op::Rst, 0, 0), &[]);
+            assert_eq!(connections.count(), 0);
+            connections.go_back(&point);
+            assert_eq!(connections.count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_connection_asked_for_at_the_point_is_asked_for_again() {
+        let mut connections = Connections::default();
+        connections.ready();
+        let key = connections.connect(PORT).expect("the driver is ready");
+        let point = connections.point();
+        for _ in 0..2 {
+            assert_eq!(sent(&mut connections), vec![(Op::Request, 0, vec![])]);
+            assert!(connections.poll_connected(key, &context()).is_pending());
+            connections.receive(&guest(key, Op::Response, 0, 0), &[]);
+            assert!(connections.poll_connected(key, &context()).is_ready());
+            connections.go_back(&point);
+        }
     }
 
     #[test]
