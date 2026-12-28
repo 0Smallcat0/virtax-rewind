@@ -268,10 +268,81 @@ fn release_returns_every_page_to_one_point() {
             start.elapsed().as_nanos()
         );
     }
-    assert!(control.holds(&frozen.chain.own).unwrap().unwrap().is_empty());
+    assert!(
+        control
+            .holds(&frozen.chain.own)
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
     drop(made);
     control.remove(&original.name).unwrap().unwrap();
     control.forget(&original.chain.own).unwrap().unwrap();
+}
+
+/// What going back to a point costs in memory, by the size of the memory and
+/// by the pages written since, where the point has every page of the memory.
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn a_release_is_timed_by_size_and_by_pages_written() {
+    use virtax_host_module::PAGE;
+    use virtax_vmm::vm::{Backing, memory};
+    use vm_memory::{Bytes as _, GuestAddress};
+
+    const ROUNDS: u64 = 200;
+    let control = Control::open().unwrap();
+    for mib in [8u64, 64, 512, 2048] {
+        let size = mib << 20;
+        let pages = size / PAGE;
+        let name = format!("sweep-{}-{mib}", std::process::id());
+        let (original, memory) = region(&control, size, &[], &name);
+        let made = memory::make(&Backing::Module(memory), size, 0).unwrap();
+        made.giver.seal().unwrap();
+        let memory::Giver::Release(live) = made.giver.as_ref() else {
+            panic!("the VMM must hold module memory");
+        };
+        for index in 0..pages {
+            made.guest
+                .write_obj(index + 1, GuestAddress(index * PAGE))
+                .unwrap();
+        }
+        let next = virtax_host_module::MemoryLayerName::try_from(format!("{name}-next")).unwrap();
+        let frozen = control.freeze(&original.name, &next).unwrap().unwrap();
+        for dirty in [21u64, 512] {
+            for round in 0..ROUNDS {
+                // An odd stride meets each page of a power of two once.
+                let page = |offset: u64| (round * dirty + offset) * 40_503 % pages;
+                for index in (0..dirty).map(page) {
+                    made.guest
+                        .write_obj(!index, GuestAddress(index * PAGE))
+                        .unwrap();
+                }
+                let start = Instant::now();
+                let released = live.release(0, pages).unwrap();
+                let took = start.elapsed();
+                assert_eq!(released, dirty, "{mib} MiB, round {round}");
+                println!("sweep_ns {mib} {dirty} {round} {}", took.as_nanos());
+                for index in (0..dirty).map(page) {
+                    let read: u64 = made.guest.read_obj(GuestAddress(index * PAGE)).unwrap();
+                    assert_eq!(read, index + 1, "{mib} MiB, page {index}, round {round}");
+                }
+            }
+        }
+        for index in 0..pages {
+            let read: u64 = made.guest.read_obj(GuestAddress(index * PAGE)).unwrap();
+            assert_eq!(read, index + 1, "{mib} MiB, page {index} at the end");
+        }
+        assert!(
+            control
+                .holds(&frozen.chain.own)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        drop(made);
+        control.remove(&original.name).unwrap().unwrap();
+        control.forget(&original.chain.own).unwrap().unwrap();
+    }
 }
 
 #[expect(

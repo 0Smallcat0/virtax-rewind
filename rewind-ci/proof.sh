@@ -66,5 +66,8 @@ PY
 c)
     bash rewind-ci/counter.sh
     ;;
+d)
+    bash rewind-ci/release.sh
+    ;;
 *) exit 2 ;;
 esac
