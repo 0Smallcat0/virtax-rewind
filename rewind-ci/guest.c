@@ -186,6 +186,7 @@ static void *pair_reader(void *last)
 			wrong(51, *handed);
 		next_turn();
 	}
+	return 0;
 }
 
 static void pair(int processors)

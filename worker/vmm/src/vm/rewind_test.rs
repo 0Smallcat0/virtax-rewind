@@ -71,6 +71,11 @@ const RUN_TIME: u32 = 0x4000_0010;
 /// Where an XSAVE area says which of its components are in use.
 const XSTATE_BV: std::ops::Range<usize> = 0x200..0x208;
 
+/// A kvm_sregs begins with the segments CS, DS, ES, FS, GS and SS.
+const SEGMENT: usize = size_of::<kvm_bindings::kvm_segment>();
+const TYPE: usize = std::mem::offset_of!(kvm_bindings::kvm_segment, type_);
+const UNUSABLE: usize = std::mem::offset_of!(kvm_bindings::kvm_segment, unusable);
+
 /// Both registers belong to KVM's Hyper-V interface. A guest whose CPUID does
 /// not name that interface gets a fault when it reads them.
 pub(super) fn shows_hyper_v(state: &saved::State) -> bool {
@@ -159,6 +164,18 @@ pub(super) fn compare(expected: &saved::State, mut actual: saved::State, round: 
         // it by itself, as an EPYC 7763 does for SSE.
         if cpu.xsave.len() == first.xsave.len() {
             cpu.xsave[XSTATE_BV].copy_from_slice(&first.xsave[XSTATE_BV]);
+        }
+        // KVM on Intel sets the accessed bit of every segment it is given
+        // (`__vmx_set_segment`). A segment that holds nothing has no type
+        // the machine could see, so there the bit says nothing.
+        let segments = cpu
+            .sregs
+            .chunks_mut(SEGMENT)
+            .zip(first.sregs.chunks(SEGMENT));
+        for (new, old) in segments.take(6) {
+            if new[UNUSABLE] == 1 && old[UNUSABLE] == 1 {
+                new[TYPE] = new[TYPE] & !1 | old[TYPE] & 1;
+            }
         }
         check(cpu.regs == first.regs, "registers");
         check(cpu.events == first.events, "events");

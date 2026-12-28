@@ -472,9 +472,8 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let mut linux = Linux::boot("")?;
     let at = linux.up();
     let start = Instant::now();
-    let begun = |mail: Mail| {
-        mail.count >= 50 && mail.writer >= 3 && (mail.pairs >= 3 || processors() == 1)
-    };
+    let begun =
+        |mail: Mail| mail.count >= 50 && mail.writer >= 3 && (mail.pairs >= 3 || processors() == 1);
     while !begun(linux.mail(at)) {
         assert!(
             start.elapsed() < Duration::from_secs(20),
@@ -644,6 +643,11 @@ async fn rewinds_against_starts() -> anyhow::Result<()> {
     let count = rounds("VIRTAX_TRY_ROUNDS", 300);
     let mut linux = Linux::boot(" bench")?;
     let at = linux.up();
+    // The guest has all its pages before the point, so that no way back is
+    // timed with the guest still asking its kernel for memory.
+    for pages in [8_192, 1] {
+        worked(&linux.session.vm.maker.guest, at, pages, Instant::now());
+    }
     let own = linux.layer(1);
     linux.session.capture(own)?;
     let mut next = 2;
