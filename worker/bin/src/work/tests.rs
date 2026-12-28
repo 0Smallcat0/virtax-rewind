@@ -2850,9 +2850,10 @@ impl FakeStorage {
                 }))]
             }
             O::Freeze(freeze)
-                if freeze.if_written
-                    && !self.here.lock().unwrap().freezes_whatever
-                    && !self.here.lock().unwrap().written.contains(&freeze.volume) =>
+                if freeze.if_written && {
+                    let here = self.here.lock().unwrap();
+                    !here.freezes_whatever && !here.written.contains(&freeze.volume)
+                } =>
             {
                 let live = self
                     .lives
