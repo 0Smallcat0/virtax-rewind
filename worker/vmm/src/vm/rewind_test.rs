@@ -60,69 +60,121 @@ fn resources() -> (usize, usize) {
     (count("/proc/self/fd"), count("/proc/self/task"))
 }
 
-fn compare(expected: &saved::State, mut actual: saved::State, round: usize) {
+/// KVM works this register out of the machine's clock when it is read and
+/// drops what the host writes, so it is a time and not a stored value.
+const REFERENCE_TIME: u32 = 0x4000_0020;
+
+/// How far the two running clocks of a saved state stood from the point's.
+struct Lag {
+    /// The machine's clock at the end of this save less the one of the point's.
+    clock: i64,
+    /// From the read of the reference counter to the read of the clock.
+    reference: u64,
+}
+
+fn clock_of(state: &saved::State) -> kvm_bindings::kvm_clock_data {
+    let chips = state.chips.as_ref().unwrap();
+    kvm_bindings::kvm_clock_data::read_from_bytes(&chips.clock).unwrap()
+}
+
+/// A save reads the processor first and the clock after it, so the counter
+/// (in units of 100 ns) can never be ahead of the clock of the same save.
+fn reference_lag(state: &saved::State) -> Option<u64> {
+    let counter = state.processors[0]
+        .msrs
+        .iter()
+        .find(|msr| msr.index == REFERENCE_TIME)?;
+    clock_of(state).clock.checked_sub(counter.data * 100)
+}
+
+/// Says every field that differs, not only the first.
+fn compare(expected: &saved::State, mut actual: saved::State, round: usize) -> Lag {
+    let mut wrong: Vec<String> = Vec::new();
+    let mut check = |right: bool, what: &str| {
+        if !right {
+            wrong.push(format!("{what} in round {round}"));
+        }
+    };
+    let (then, mut now) = (clock_of(expected), clock_of(&actual));
+    let clock = now.clock.cast_signed() - then.clock.cast_signed();
+    check(clock.abs() < 100_000_000, "KVM clock drift");
+    let reference = reference_lag(&actual);
+    check(
+        reference.is_some_and(|lag| lag < 100_000_000)
+            && reference_lag(expected).is_some_and(|lag| lag < 100_000_000),
+        "reference counter apart from the clock",
+    );
     let first = &expected.processors[0];
     let cpu = &mut actual.processors[0];
+    check(first.msrs.len() == cpu.msrs.len(), "MSR count");
     for (old, new) in first.msrs.iter().zip(&mut cpu.msrs) {
-        assert_eq!(old.index, new.index);
+        check(old.index == new.index, "MSR order");
         if old.index == 0x10 {
             let ticks = u64::from(first.tsc_khz) * 100;
-            assert!(
-                old.data.abs_diff(new.data) < ticks,
-                "TSC drift in round {round}"
-            );
+            check(old.data.abs_diff(new.data) < ticks, "TSC drift");
             new.data = old.data;
         }
-        assert_eq!(old.data, new.data, "MSR {:#x} in round {round}", old.index);
+        if old.index == REFERENCE_TIME {
+            new.data = old.data;
+        }
+        let (index, old, new) = (old.index, old.data, new.data);
+        check(old == new, &format!("MSR {index:#x} {old:#x} -> {new:#x}"));
     }
-    assert_eq!(cpu.regs, first.regs, "registers in round {round}");
-    assert_eq!(cpu.events, first.events, "events in round {round}");
-    assert_eq!(actual.devices, expected.devices, "virtio in round {round}");
+    check(cpu.regs == first.regs, "registers");
+    check(cpu.events == first.events, "events");
+    for (field, a, b) in [
+        ("sregs", &first.sregs, &cpu.sregs),
+        ("xsave", &first.xsave, &cpu.xsave),
+        ("xcrs", &first.xcrs, &cpu.xcrs),
+        ("debug", &first.debug_regs, &cpu.debug_regs),
+        ("lapic", &first.lapic, &cpu.lapic),
+        ("mp_state", &first.mp_state, &cpu.mp_state),
+    ] {
+        check(a.len() == b.len(), &format!("{field} length"));
+        for (i, (x, y)) in a.iter().zip(b).enumerate().filter(|(_, (x, y))| x != y) {
+            check(false, &format!("{field}[{i:#x}] {x:#x} -> {y:#x}"));
+        }
+    }
+    check(actual.devices == expected.devices, "virtio");
     let before = expected.legacy.as_ref().unwrap();
     let legacy = actual.legacy.as_mut().unwrap();
-    assert_eq!(legacy.serial, before.serial, "UART in round {round}");
-    assert_eq!(
-        legacy.pci_address, before.pci_address,
-        "PCI in round {round}"
-    );
-    assert!(
-        legacy.timer.wrapping_sub(before.timer) & 0xffffff < 357_955,
-        "timer drift"
+    check(legacy.serial == before.serial, "UART");
+    check(legacy.pci_address == before.pci_address, "PCI");
+    check(
+        legacy.timer.wrapping_sub(before.timer) & 0xff_ffff < 357_955,
+        "timer drift",
     );
     legacy.timer = before.timer;
-    let old = &expected.chips.as_ref().unwrap().clock;
-    let new = &mut actual.chips.as_mut().unwrap().clock;
-    let then = kvm_bindings::kvm_clock_data::read_from_bytes(old).unwrap();
-    let mut now = kvm_bindings::kvm_clock_data::read_from_bytes(new).unwrap();
-    assert!(
-        then.clock.abs_diff(now.clock) < 100_000_000,
-        "KVM clock drift"
-    );
     now.clock = then.clock;
     now.realtime = then.realtime;
     now.host_tsc = then.host_tsc;
-    new.copy_from_slice(now.as_bytes());
-    // Prost equality includes all remaining fields, MSR count, raw APIC,
-    // XSAVE, debug/control registers, clock flags and all interrupt chips.
-    if &actual != expected {
-        let old = crate::saved::encode(expected);
-        let new = crate::saved::encode(&actual);
-        let at = old.iter().zip(&new).position(|(a, b)| a != b);
-        for (field, a, b) in [
-            ("sregs", &first.sregs, &actual.processors[0].sregs),
-            ("xsave", &first.xsave, &actual.processors[0].xsave),
-            ("xcrs", &first.xcrs, &actual.processors[0].xcrs),
-            ("debug", &first.debug_regs, &actual.processors[0].debug_regs),
-            ("lapic", &first.lapic, &actual.processors[0].lapic),
-            ("mp_state", &first.mp_state, &actual.processors[0].mp_state),
-        ] {
-            if let Some(i) = a.iter().zip(b).position(|(x, y)| x != y) {
-                panic!("round {round} {field}[{i}] {} -> {}", a[i], b[i]);
-            }
-        }
-        assert_eq!(actual.chips, expected.chips, "chips in round {round}");
-        panic!("round {round} saved state diverged at encoded byte {at:?}");
+    let chips = actual.chips.as_mut().unwrap();
+    chips.clock.copy_from_slice(now.as_bytes());
+    check(actual.chips == expected.chips, "interrupt chips");
+    // Prost equality includes every field that is not named above.
+    check(&actual == expected, "saved state");
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    Lag {
+        clock,
+        reference: reference.unwrap_or_default(),
     }
+}
+
+/// A clock put back wrongly by a little in every round adds up: the middle
+/// one of the last thousand rounds stands where that of the first did.
+fn no_trend(mut lags: Vec<i64>) {
+    let last = lags.split_off(lags.len() - 1_000);
+    lags.truncate(1_000);
+    let middle = |mut part: Vec<i64>| {
+        part.sort_unstable();
+        part[part.len() / 2]
+    };
+    let (first, last) = (middle(lags), middle(last));
+    println!("clock_ns first {first} last {last}");
+    assert!(
+        (last - first).abs() < 1_000_000,
+        "clock drift over the rounds"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -226,14 +278,16 @@ async fn rewind_counter() -> anyhow::Result<()> {
     control.remove(&reference.name)??;
     assert_eq!(word(&point, MAIL as usize + 16), 0);
     assert_eq!(word(&point, MAIL as usize), 1);
+    let mut lags = Vec::with_capacity(10_000);
     for round in 1..=10_000 {
+        let mut lag = None;
         let times = session.checked(Mode::Exact, |vm, saved| {
             assert_eq!(std::sync::Arc::as_ptr(&vm.vm), identity);
             read(&control, &region.name, 0, &mut copy);
             assert!(copy == point, "module memory in round {round}");
             vm.maker.guest.read_slice(&mut view, GuestAddress(0))?;
             assert!(view == point, "VMM mapping in round {round}");
-            compare(&saved.state, vm.save()?, round);
+            lag = Some(compare(&saved.state, vm.save()?, round));
             Ok(())
         })?;
         let tsc = wait(&session, false);
@@ -243,16 +297,21 @@ async fn rewind_counter() -> anyhow::Result<()> {
             "guest TSC drift"
         );
         assert!(times.pages >= 18, "guest omitted writes");
+        let lag = lag.context("nothing was compared")?;
+        lags.push(lag.clock);
         println!(
-            "rewind_ns {round} {} {} {} {} {} {}",
+            "rewind_ns {round} {} {} {} {} {} {} {} {}",
             times.pages,
             times.pause.as_nanos(),
             times.memory.as_nanos(),
             times.devices.as_nanos(),
             times.processors.as_nanos(),
-            times.resume.as_nanos()
+            times.resume.as_nanos(),
+            lag.clock,
+            lag.reference
         );
     }
+    no_trend(lags);
     let after = resources();
     assert_eq!(after, baseline, "fd/thread counts");
     println!("resources {baseline:?} -> {after:?}");
