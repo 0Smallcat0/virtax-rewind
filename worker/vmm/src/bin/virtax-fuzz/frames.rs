@@ -52,7 +52,10 @@ pub fn change(
     }
     let at = rng.below(frames.len());
     match rng.below(12) {
-        0 => frames.swap(at, rng.below(frames.len())),
+        0 => {
+            let to = rng.below(frames.len());
+            frames.swap(at, to);
+        }
         1 => {
             let frame = frames[at].clone();
             frames.insert(rng.below(frames.len() + 1), frame);
@@ -60,6 +63,9 @@ pub fn change(
         2 => drop(frames.remove(at)),
         3 | 4 => {
             let others = split(other);
+            if others.is_empty() {
+                return;
+            }
             let from = rng.below(others.len());
             let count = 1 + rng.below(others.len() - from);
             frames.splice(at..at, others.into_iter().skip(from).take(count));
