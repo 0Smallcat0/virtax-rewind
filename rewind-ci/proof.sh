@@ -72,6 +72,9 @@ d)
 linux)
     bash rewind-ci/linux.sh
     ;;
+rate)
+    bash rewind-ci/rate.sh
+    ;;
 build)
     # Compiles every test of the vmm and runs those that need no machine.
     source rewind-ci/module.sh

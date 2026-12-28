@@ -5,7 +5,9 @@
  * flight at nearly every moment the machine may be held at; one writes files
  * on the third disk's ext4, syncs them, has them read back from the disk, and
  * wipes that whole disk under the mounted file system when the host orders
- * it. What they saw is on one page of memory, whose address is printed. */
+ * it. What they saw is on one page of memory, whose address is printed.
+ * With "bench" on the kernel's command line it is still but for its timer,
+ * waits for a number of pages to write, and then reads its disk once. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -28,7 +30,8 @@
 
 /* What the host reads; rewind_linux_test.rs has the same places. */
 enum { MAGIC, SELF, COUNT, ERRORS, CODE, MONOTONIC, BOOTTIME, TSC, WAKES, READS, READER,
-       WRITER = READER + READERS, ORDER, WIPED };
+       WRITER = READER + READERS, ORDER, WIPED, WORK, WROTE, DONE };
+#define MOST 8192
 
 static volatile uint64_t *mail;
 
@@ -134,6 +137,37 @@ static void writer(void)
 	}
 }
 
+static void bench(int disk)
+{
+	char *into = pages(MOST * (size_t)PAGE);
+	uint64_t *sector = pages(PAGE);
+
+	for (uint64_t round = 1;; round++) {
+		uint64_t count;
+
+		while (!(count = __atomic_load_n(&mail[WORK], __ATOMIC_ACQUIRE)))
+			_mm_pause();
+		/* An odd step reaches every page once, none next to the last. */
+		for (uint64_t i = 0; i < count; i++)
+			*(uint64_t *)(into + i * 4099 % MOST * PAGE) += round;
+		__atomic_store_n(&mail[WROTE], count, __ATOMIC_RELEASE);
+		check_disk(disk, sector, 0, PAGE, 50);
+		mail[WORK] = 0;
+		__atomic_store_n(&mail[DONE], count, __ATOMIC_RELEASE);
+	}
+}
+
+static int benched(void)
+{
+	char line[1024] = { 0 };
+	int file = open("/proc/cmdline", O_RDONLY);
+
+	if (file < 0 || read(file, line, sizeof line - 1) < 0)
+		perror("guest: cmdline");
+	close(file);
+	return strstr(line, " bench") != 0;
+}
+
 static void put(const char *path, const char *text)
 {
 	int file = open(path, O_WRONLY);
@@ -156,7 +190,8 @@ int main(void)
 		return 1;
 	setvbuf(stdout, 0, _IOLBF, 0);
 	put("/proc/sys/vm/compact_unevictable_allowed", "0");
-	if (mount("/dev/vdc", "/mnt", "ext4", 0, 0))
+	int still = benched();
+	if (!still && mount("/dev/vdc", "/mnt", "ext4", 0, 0))
 		perror("guest: /mnt");
 	mail = pages(PAGE);
 	mail[SELF] = physical(mail);
@@ -166,14 +201,16 @@ int main(void)
 		perror("guest: start");
 		pause();
 	}
-	for (int i = 0; i < READERS; i++)
+	for (int i = 0; i < READERS && !still; i++)
 		if (!fork())
 			reader(i, disk, size);
-	if (!fork())
+	if (!still && !fork())
 		writer();
 	uint64_t *into = pages(16384);
 	mail[MAGIC] = KEY;
 	printf("guest: up, its page is at %#llx\n", (unsigned long long)mail[SELF]);
+	if (still)
+		bench(disk);
 	for (uint64_t round = 1;; round++) {
 		uint64_t times[3];
 		struct timespec tick = { 0, 1000000 };
@@ -201,11 +238,10 @@ int main(void)
 				wrong(30 + i, last[i] - times[i]);
 			mail[MONOTONIC + i] = last[i] = times[i];
 		}
-		if (round % 64 == 0) {
-			if (physical(mail) != mail[SELF])
-				wrong(4, physical(mail));
+		if (round % 64 == 0 && physical(mail) != mail[SELF])
+			wrong(4, physical(mail));
+		if (round % 2 == 0)
 			printf("guest: round %llu\n", (unsigned long long)round);
-		}
 		__atomic_store_n(&mail[COUNT], round, __ATOMIC_SEQ_CST);
 	}
 }

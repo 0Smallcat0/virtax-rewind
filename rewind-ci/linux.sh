@@ -9,14 +9,7 @@ since=$(date '+%Y-%m-%d %H:%M:%S')
 rounds=${ROUNDS:-2000}
 [[ "$rounds" -gt 1 ]] || rounds=2000
 
-guest="$RUNNER_TEMP/guest"
-worker/vmm/try/guest "$guest" >"$out/guest.txt"
-tree=$(mktemp -d)
-tar -xzf "$guest/alpine.tar.gz" -C "$tree"
-gcc -Wall -Werror -static -O2 -o "$tree/init" rewind-ci/guest.c
-rm -f "$guest/root.ext4"
-mkfs.ext4 -q -F -d "$tree" "$guest/root.ext4" 64M
-mkfs.ext4 -q -F "$guest/work.ext4" 64M
+source rewind-ci/guest.sh
 ours
 
 # linux SECONDS WHOLE SLOW PLAIN WIPED
@@ -78,5 +71,7 @@ mutate no-devices "$dir/rewind.rs" '/root.rewind(&state.devices)?;/d' 20 0 'tran
 # The disk's threads are joined only after the memory went back.
 mutate late-join "$dir/rewind.rs" 's/^        self\.park_for_rewind()?;/        self.pause();/; s/^\( *times.pages = source.memory.release.*\)$/\1 self.park_for_rewind()?;/' 0 40 'pages differ in round'
 mutate no-wall-clock "$dir/arch/x86_64/state.rs" 's/&& !WALL_CLOCK.contains(&msr.index)//' 20 0 'pages differ in round 1:'
+# Only a processor held in an interrupt handler shows this one.
+mutate one-lapic "$dir/arch/x86_64/state.rs" '/^pub fn rewind_processor/,/^}/{/vcpu.set_lapic/,+1d}' 300 0 'lapic\[0xa0\]'
 mutate no-disk "$dir/virtio/mod.rs" '/^        self.backend.rewind()?;/d' 20 0 'the disk differs in round 1:'
 exit "$survived"
