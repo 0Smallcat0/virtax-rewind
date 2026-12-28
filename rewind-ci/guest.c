@@ -180,13 +180,13 @@ static void numbers(int host)
 	while (send(host, some, sizeof some, 0) == sizeof some);
 }
 
-static void talker(void)
+/* Before anything is printed for the host: the kernel says a line itself. */
+static void load(void)
 {
 	static const char *const modules[] = {
 		"/modules/vsock.ko", "/modules/vmw_vsock_virtio_transport_common.ko",
 		"/modules/vmw_vsock_virtio_transport.ko",
 	};
-	struct sockaddr_vm here = { .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_ANY, .svm_port = PORT };
 
 	for (int i = 0; i < 3; i++) {
 		int module = open(modules[i], O_RDONLY);
@@ -195,6 +195,12 @@ static void talker(void)
 			wrong(70, i);
 		close(module);
 	}
+}
+
+static void talker(void)
+{
+	struct sockaddr_vm here = { .svm_family = AF_VSOCK, .svm_cid = VMADDR_CID_ANY, .svm_port = PORT };
+
 	signal(SIGCHLD, SIG_IGN);
 	signal(SIGPIPE, SIG_IGN);
 	int listener = socket(AF_VSOCK, SOCK_STREAM, 0);
@@ -419,6 +425,8 @@ int main(void)
 		perror("guest: start");
 		pause();
 	}
+	if (!still)
+		load();
 	int processors = sysconf(_SC_NPROCESSORS_ONLN);
 	struct watched all[] = {
 		{ "main", COUNT, getpid() }, { "reader 0", READER }, { "reader 1", READER + 1 },

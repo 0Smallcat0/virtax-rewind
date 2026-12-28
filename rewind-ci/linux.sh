@@ -69,7 +69,7 @@ grep '^talk_ns ' "$out/linux.log" | cut -d' ' -f2- | tr ' ' ',' >"$out/vsock.csv
 python3 - "$out/vsock.csv" <<'PY'
 import csv, sys
 rows = list(csv.reader(open(sys.argv[1])))
-for column, name in (2, "answered"), (3, "whole"):
+for column, name in (2, "answered"), (3, "the rest"):
     times = sorted(int(row[column]) for row in rows)
     print("summary vsock", name, "n", len(times), "median", times[len(times) // 2], "p95", times[len(times) * 95 // 100], "max", times[-1])
 PY

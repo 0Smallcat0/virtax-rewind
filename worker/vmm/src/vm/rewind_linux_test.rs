@@ -632,13 +632,6 @@ struct Talk {
     since: Option<Stream>,
 }
 
-/// How long after the machine ran a question asked since was answered, and
-/// all of it was gone through.
-struct Talked {
-    answered: Duration,
-    whole: Duration,
-}
-
 impl Talk {
     const PORT: u32 = 5_000;
     const ANSWERS: u64 = 1;
@@ -710,8 +703,9 @@ impl Talk {
         Ok((talk, left))
     }
 
-    /// Goes through all of it once more from the point on.
-    async fn again(&mut self, word: u64) -> anyhow::Result<Talked> {
+    /// Reads the answer of the point once more and asks anew: how long after
+    /// the machine ran it had answered both.
+    async fn again(&mut self, word: u64) -> anyhow::Result<Duration> {
         let start = Instant::now();
         let answer = self.asked.read_u64_le().await?;
         let right = self.answer;
@@ -720,7 +714,13 @@ impl Talk {
             "the point's answer is {answer:#x}, not {right:#x}"
         );
         Self::ask(&mut self.asked, answer, word).await?;
-        let answered = start.elapsed();
+        Ok(start.elapsed())
+    }
+
+    /// The rest, which gives the guest much to do of its own and is not timed
+    /// with it: the numbers from the point on, the end of the connection that
+    /// was opened since, and another one.
+    async fn rest(&mut self, word: u64) -> anyhow::Result<()> {
         self.at = self.at_point;
         self.count().await?;
         self.count().await?;
@@ -735,14 +735,11 @@ impl Talk {
         let mut since = Self::answers(&self.connector).await?;
         Self::ask(&mut since, 0, word).await?;
         self.since = Some(since);
-        Ok(Talked {
-            answered,
-            whole: start.elapsed(),
-        })
+        Ok(())
     }
 
     /// `again` beside whatever else is done, and given back with what it saw.
-    fn beside(mut self, word: u64) -> tokio::task::JoinHandle<(Self, anyhow::Result<Talked>)> {
+    fn beside(mut self, word: u64) -> tokio::task::JoinHandle<(Self, anyhow::Result<Duration>)> {
         tokio::spawn(async move {
             let talked = tokio::time::timeout(HANG, self.again(word)).await;
             let talked = talked.unwrap_or_else(|_| Err(anyhow::anyhow!("no answer")));
@@ -863,6 +860,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
     let (back, talked) = talk.beside(0).await?;
     talk = back;
     talked.context("over vsock after the point")?;
+    tokio::time::timeout(HANG, talk.rest(0)).await??;
     linux.hung(at, &then, 0);
     {
         let state = &linux.session.point.as_ref().unwrap().state;
@@ -960,18 +958,24 @@ async fn rewind_linux() -> anyhow::Result<()> {
         let (after, now) = linux.gets_on(at, &then, round);
         let (back, talked) = beside.await?;
         talk = back;
+        let rest = Instant::now();
         let talked = match talked {
-            Ok(talked) => talked,
-            Err(error) => {
-                linux.autopsy(at);
-                panic!("over vsock in round {round}: {error:#}");
-            }
+            Ok(answered) => tokio::time::timeout(HANG, talk.rest(random))
+                .await
+                .map_err(anyhow::Error::from)
+                .flatten()
+                .map(|()| answered),
+            failed => failed,
         };
+        let answered = talked.unwrap_or_else(|error| {
+            linux.autopsy(at);
+            panic!("over vsock in round {round}: {error:#}");
+        });
         linux.hung(at, &then, round);
         println!(
             "talk_ns {round} {phase} {} {}",
-            talked.answered.as_nanos(),
-            talked.whole.as_nanos()
+            answered.as_nanos(),
+            rest.elapsed().as_nanos()
         );
         if after > SLOW
             && let Some(trace) = &mut trace
@@ -979,8 +983,8 @@ async fn rewind_linux() -> anyhow::Result<()> {
             trace.mark(&format!("round {round} got on"));
             trace.keep(round);
         }
-        if after.max(talked.answered) > PATIENCE {
-            late.push((round, after, talked.answered));
+        if after.max(answered) > PATIENCE {
+            late.push((round, after, answered));
         }
         linux.clocks(&then, &now, after, round);
         assert!(times.pages > 0, "the guest wrote nothing");

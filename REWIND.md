@@ -65,6 +65,24 @@ point is taken, or excluded by what a session accepts.
 | Blocks written since the point | In a second layer, which the rewind drops. |
 | Flush | Answered after the writes before it, as the block backend does. |
 
+## Connections over vsock
+
+The machine has its side of every connection in its memory. The host's side is
+in the VMM and belongs to a program that does not go back, so each connection is
+one of three kinds.
+
+| What | How |
+| --- | --- |
+| A connection open at the point and still held by the host | Put back: what the host had not read, what it had written and the machine had not taken, how much each side sent and took, and the answers owed. The host's program goes on with the same stream, and reads again what was unread at the point. Whoever waits on it is woken. That also holds if the machine ended it since. |
+| One open at the point that the host let go of since | Put back and let go of at once, so the machine sees it end after every rewind. |
+| One opened since the point | Reset for the host. The machine never knew of it. |
+| The next port of the host | Put back. A port is passed over while the host still holds a reset connection on it. |
+| The thread that serves the queues | Joined before anything goes back, as for a disk. |
+| The transport reset event | Not sent. A machine started from a point gets one and drops its connections, as the host's side of them is gone there. |
+
+What the host writes or reads while the machine is being taken back can fall on
+either side of the rewind. A program should be done with both before it.
+
 ## What the comparison lets differ
 
 The proofs compare the saved state after every rewind with that of the point.
