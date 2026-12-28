@@ -43,6 +43,9 @@ const AWAKE: Duration = Duration::from_micros(200);
 /// A guest without an operating system boots in milliseconds, Linux in seconds.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
+/// Where a guest puts its `mail`, whatever it is.
+const MAIL: u64 = 2 << 20;
+
 /// What is booted. The guest's side is `rewind-ci/fuzz/kit.c` for a target
 /// that runs without an operating system, and `rewind-ci/fuzz/linux/fuzz.c`
 /// for one inside the Linux kernel.
@@ -51,9 +54,6 @@ pub struct Guest {
     pub command_line: String,
     /// The bytes of its memory.
     pub memory: u64,
-    /// The physical address where it says, once it waits for inputs, where
-    /// they go and where its answers are.
-    pub mail: u64,
     /// Whether an input leaves the same memory behind every time it is run.
     /// Not so with an operating system, which keeps the time.
     pub exact: bool,
@@ -122,14 +122,14 @@ struct Mail {
 }
 
 impl Mail {
-    fn read(vm: &Vm, from: &Guest) -> anyhow::Result<Option<Self>> {
+    fn read(vm: &Vm) -> anyhow::Result<Option<Self>> {
         let guest = &vm.maker.guest;
-        if guest.load::<u64>(GuestAddress(from.mail), Ordering::Acquire)? != MAGIC {
+        if guest.load::<u64>(GuestAddress(MAIL), Ordering::Acquire)? != MAGIC {
             return Ok(None);
         }
         let mut words = [0u64; 9];
         for (at, word) in (1u64..).zip(&mut words) {
-            *word = guest.read_obj(GuestAddress(from.mail + at * 8))?;
+            *word = guest.read_obj(GuestAddress(MAIL + at * 8))?;
         }
         let [
             order,
@@ -333,7 +333,7 @@ impl Rig {
         listen(&session.vm, &bell)?;
         let began = Instant::now();
         let mail = loop {
-            if let Some(mail) = Mail::read(&session.vm, &guest)? {
+            if let Some(mail) = Mail::read(&session.vm)? {
                 break mail;
             }
             if began.elapsed() >= READY_WITHIN {

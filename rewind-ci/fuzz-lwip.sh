@@ -50,6 +50,7 @@ for way in ${reset//+/ }; do
 done
 awk 'NR == 1 || FNR == 2' "$out"/lwip-*.csv >"$out/campaign.csv"
 if [[ "$at" == release ]]; then
-    python3 -I rewind-ci/fuzz/lwip/attribute.py "$build/lwip" "$release" "$current" "$fuzzer" "$private" "$out" "${names[@]}"
+    { echo "$release"; git -C "$build/lwip" rev-list --reverse --first-parent "$release..$current" -- src; } >"$build/commits"
+    python3 -I rewind-ci/fuzz/attribute.py rewind-ci/fuzz/lwip "$build/lwip" "$build/commits" "$fuzzer" "$private" "$out" "${names[@]}"
 fi
 quiet

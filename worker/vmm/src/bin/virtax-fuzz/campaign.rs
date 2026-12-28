@@ -37,9 +37,6 @@ struct Flags {
     /// The guest's memory in MiB.
     #[arg(long, default_value_t = 8)]
     memory: u64,
-    /// The physical address, in hexadecimal, of the guest's `mail`.
-    #[arg(long, default_value = "200000", value_parser = address)]
-    mail: u64,
     /// The guest is a Linux kernel, started with this command line. Its clock
     /// goes on, so a comparison looks at the answers and the counters only.
     #[arg(long)]
@@ -85,10 +82,6 @@ struct Flags {
     /// How many executions to write the times of.
     #[arg(long, default_value_t = 5_000)]
     rows: u64,
-}
-
-fn address(text: &str) -> Result<u64, std::num::ParseIntError> {
-    u64::from_str_radix(text, 16)
 }
 
 fn paths(directory: &Path) -> anyhow::Result<Vec<PathBuf>> {
@@ -180,7 +173,6 @@ pub fn main() -> anyhow::Result<()> {
         kernel: kernel.into(),
         command_line: flags.linux.clone().unwrap_or_default(),
         memory: flags.memory << 20,
-        mail: flags.mail,
         exact: flags.linux.is_none(),
     };
     let rig = Rig::new(

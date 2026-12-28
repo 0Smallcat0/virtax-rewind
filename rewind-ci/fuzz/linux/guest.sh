@@ -1,10 +1,15 @@
 #!/bin/bash
-# guest.sh TREE OUTPUT: builds the Linux of TREE with the fuzzer's side
-# (fuzz.c) in it and counters on the edges of squashfs, and copies it to
-# OUTPUT. A tree that was built before is only brought up to date.
+# guest.sh DIRECTORY COMMIT OUTPUT [FIX]: a Linux with the fuzzer's side
+# (fuzz.c) in it and counters on the edges of squashfs. COMMIT is release, or
+# one of fixes.txt: the release with the fixes of squashfs up to that one, as
+# the stable branch has them, or current. With FIX, only that one is added.
+# DIRECTORY has the trees release and current, and fixes/COMMIT.patch.
+# A tree that was built before is only brought up to date.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tree=$1 output=$2
+directory=$1 commit=$2 output=$3 fix=${4:-}
+tree=$directory/release
+[[ "$commit" != current ]] || tree=$directory/current
 log=$output.log
 : >"$log"
 trap 'test $? = 0 || grep -E "error|asked for|undefined|\*\*\*" "$log" | head -40' EXIT
@@ -23,6 +28,9 @@ EOF
     # An inode is freed when the clock says so, not when the input does.
     sed -i 's/^static void squashfs_free_inode(/__attribute__((no_sanitize("coverage"))) &/' "$tree/fs/squashfs/super.c"
     test "$(grep -c 'no_sanitize("coverage")' "$tree/fs/squashfs/super.c")" = 1
+    # Clang gives each function with counters a section of its own, and what is
+    # outside of the kernel's text is no place a stack trace goes through.
+    sed -i 's/^#define TEXT_MAIN .text$/#define TEXT_MAIN .text .text.[0-9a-zA-Z_]*/' "$tree/include/asm-generic/vmlinux.lds.h"
     # The counters and the places in one piece each, on pages of their own.
     script=$tree/include/asm-generic/vmlinux.lds.h
     pieces='	. = ALIGN(PAGE_SIZE); __start___sancov_cntrs = .; KEEP(*(__sancov_cntrs)) __stop___sancov_cntrs = .; . = ALIGN(PAGE_SIZE); __start___sancov_pcs = .; KEEP(*(__sancov_pcs)) __stop___sancov_pcs = .; \\'
@@ -42,5 +50,25 @@ EOF
     done <"$here/config"
     test -z "$missing"
 fi
+# The fixes it had for the guest before go, those for this one come.
+touch "$tree/applied"
+while read -r one; do
+    patch -s -R -p1 -d "$tree" <"$directory/fixes/$one.patch" >>"$log"
+done < <(tac "$tree/applied")
+: >"$tree/applied"
+apply() {
+    # All of it or nothing.
+    patch -s --dry-run -p1 -d "$tree" <"$directory/fixes/$1.patch" >>"$log" || return 1
+    patch -s -p1 -d "$tree" <"$directory/fixes/$1.patch"
+    echo "$1" >>"$tree/applied"
+}
+if [[ "$commit" != release && "$commit" != current ]]; then
+    grep -q "^$commit " "$here/fixes.txt"
+    while read -r one _; do
+        apply "$one"
+        [[ "$one" != "$commit" ]] || break
+    done <"$here/fixes.txt"
+fi
+[[ -z "$fix" ]] || apply "$fix"
 "${make[@]}" -j"$(nproc)" vmlinux >>"$log" 2>&1
 cp "$tree/vmlinux" "$output"

@@ -52,8 +52,9 @@ struct fuzz_report {
 	u64 wrote;
 };
 
-/* The host finds the first by its name in the kernel's symbols. */
-struct fuzz_mail fuzz_mail __aligned(PAGE_SIZE);
+/* The host looks for the first here. The command line keeps the page free. */
+#define MAIL SZ_2M
+static struct fuzz_mail *mail;
 static struct fuzz_order order __aligned(PAGE_SIZE);
 static struct fuzz_report report __aligned(PAGE_SIZE);
 
@@ -313,7 +314,10 @@ static int __init fuzz(void)
 	register_console(&heard);
 	register_die_notifier(&death);
 	atomic_notifier_chain_register(&panic_notifier_list, &panics);
-	fuzz_mail = (struct fuzz_mail) {
+	mail = memremap(MAIL, PAGE_SIZE, MEMREMAP_WB);
+	if (!mail)
+		return -ENOMEM;
+	*mail = (struct fuzz_mail) {
 		.order = __pa_symbol(&order),
 		.most = MOST,
 		.report = __pa_symbol(&report),
@@ -322,11 +326,11 @@ static int __init fuzz(void)
 		.places = __pa_symbol(__start___sancov_pcs),
 		.places_size = (void *)__stop___sancov_pcs - (void *)__start___sancov_pcs,
 	};
-	pr_info("fuzz: %llu edges\n", fuzz_mail.counters_size);
+	pr_info("fuzz: %llu edges\n", mail->counters_size);
 	/* What the boot left to be freed is freed before the point. */
 	rcu_barrier();
 	wmb();
-	WRITE_ONCE(fuzz_mail.magic, 0x317a7a7566787600);
+	WRITE_ONCE(mail->magic, 0x317a7a7566787600);
 	for (;;) {
 		/* The point is taken here, where no interrupt is in the way. */
 		local_irq_disable();

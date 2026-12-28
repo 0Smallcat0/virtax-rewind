@@ -1,12 +1,16 @@
-"""Finds for each crash the public commit of lwIP that mended it.
+"""Finds for each crash the public commit that mended it.
 
-attribute.py REPOSITORY RELEASE CURRENT FUZZER WORK OUT NAME... reads the
-campaigns WORK/NAME.log and WORK/NAME/crash-*, made with lwIP at RELEASE, and
-runs their inputs with lwIP as it was after later commits. A crash that is
-still there at CURRENT is not public: it stays in WORK/private.txt. The others
-are halved down to the commit that ended them. OUT gets a crash only when that
-commit is one of fixes.txt, which a person chose after reading them, and when
-the release with nothing but that commit's change does not have the crash.
+attribute.py TARGET REPOSITORY COMMITS FUZZER WORK OUT NAME... [-- FLAGS]
+reads the campaigns WORK/NAME.log and WORK/NAME/crash-*, made with the first of
+COMMITS, a file with one of the target's commits on each line, and runs their
+inputs with the target as it was after later ones. TARGET is the directory with
+what the target needs: guest.sh REPOSITORY COMMIT OUTPUT [FIX] builds a guest,
+and fixes.txt names the commits that a person chose after reading them.
+
+A crash that is still there at the last of COMMITS is not public: it stays in
+WORK/private.txt. The others are halved down to the commit that ended them. OUT
+gets a crash only when that commit is one of fixes.txt, and when the first with
+nothing but that commit's change does not have the crash.
 """
 
 import bisect
@@ -17,15 +21,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-here = Path(__file__).parent
-repository, release, current, fuzzer = sys.argv[1:5]
-work, out, names = Path(sys.argv[5]), Path(sys.argv[6]), sys.argv[7:]
+words = sys.argv[1:]
+flags = words[words.index("--") + 1 :] if "--" in words else []
+target, repository, listed, fuzzer, work, out, *names = words[: len(words) - len(flags) - bool(flags)]
+target, work, out = Path(target), Path(work), Path(out)
+commits = Path(listed).read_text().split()
+release = commits[0]
 inputs = work / "inputs"
 guests = work / "guests"
-
-
-def git(*words):
-    return subprocess.run(["git", "-C", repository, *words], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def number(text):
@@ -54,22 +57,22 @@ known = {}
 
 
 def answers(commit, fix=None):
-    """How lwIP at COMMIT ends each input: None, or where and how it crashes."""
+    """How the target at COMMIT ends each input: None, or where and how it crashes."""
     if (commit, fix) in known:
         return known[commit, fix]
     guest = guests / f"{commit}{'-' + fix if fix else ''}"
     built = subprocess.run(
-        ["bash", here / "guest.sh", repository, commit, guest, *([fix] if fix else [])], capture_output=True, text=True
+        ["bash", target / "guest.sh", repository, commit, guest, *([fix] if fix else [])], capture_output=True, text=True
     )
     if built.returncode:
         with (work / "private.txt").open("a") as private:
             print("NOT BUILT", commit, fix, built.stdout, built.stderr, file=private)
         if not fix:
-            sys.exit("lwIP does not build at a commit; the words are with the private results")
+            sys.exit("the target does not build at a commit; the words are with the private results")
         known[commit, fix] = None
         return None
     ran = subprocess.run(
-        ["sudo", fuzzer, "--guest", guest, "--reset", "replay", "--seeds", inputs, "--out", work / "replay"],
+        ["sudo", fuzzer, "--guest", guest, *flags, "--reset", "replay", "--seeds", inputs, "--out", work / "replay"],
         capture_output=True, text=True,
     )  # fmt: skip
     (guests / f"{guest.name}.log").write_text(ran.stdout + ran.stderr)
@@ -94,8 +97,7 @@ for name in names:
             file = f"{name}-{at[1]}"
             shutil.copy(work / name / f"crash-{at[1]}", inputs / file)
             crashes[file] = (name, int(at[1]), float(at[2]))
-reviewed = {line.split()[0]: line.split(maxsplit=1)[1] for line in (here / "fixes.txt").read_text().splitlines()}
-commits = [release, *git("rev-list", "--reverse", "--first-parent", f"{release}..{current}", "--", "src").split()]
+reviewed = {line.split()[0]: line.split(maxsplit=1)[1] for line in (target / "fixes.txt").read_text().splitlines()}
 rows = []
 with (work / "private.txt").open("a") as private:
     for file, (name, execution, seconds) in crashes.items():
