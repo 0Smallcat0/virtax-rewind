@@ -1971,6 +1971,7 @@ impl Vm {
         let started = std::time::Instant::now();
         let chips = arch::save_chips(&self.vm, &self.irqchip)?;
         steps.push((String::from("chips"), started.elapsed().as_micros()));
+        let packing = std::time::Instant::now();
         // The clock is read under one hold of its lock: two holds of it in one
         // expression would wait on each other for ever.
         let (clock_index, clock_setting) = {
@@ -2004,6 +2005,7 @@ impl Vm {
             owed,
         };
         drop(serial);
+        steps.push((String::from("pack_state"), packing.elapsed().as_micros()));
         Ok((state, steps))
     }
 

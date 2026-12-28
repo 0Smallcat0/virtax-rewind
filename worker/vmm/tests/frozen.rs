@@ -409,9 +409,16 @@ async fn a_second_vmm_carries_on_over_the_frozen_layer() {
         .await
         .unwrap()
         .into_inner();
+    let carried = carrying.elapsed();
+    println!("virtax-try: the second vmm carried on from the state in {carried:?}");
     println!(
-        "virtax-try: the second vmm carried on from the state in {:?}",
-        carrying.elapsed()
+        "baseline_ns pause={} save={} freeze={} copy_disk={} resume={} second_start={}",
+        pausing.as_nanos(),
+        saving.as_nanos(),
+        freezing.as_nanos(),
+        copying.as_nanos(),
+        resuming.as_nanos(),
+        carried.as_nanos(),
     );
     assert_eq!(busy.phase(), machine::Phase::Running);
     let after: f64 = field(&second.console.run("cat /proc/uptime", "carried").await, 2)
