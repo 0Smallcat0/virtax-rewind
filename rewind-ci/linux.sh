@@ -58,6 +58,7 @@ times = sorted(int(line.split()[2]) for line in open(sys.argv[1], errors="replac
 print("summary alone goes_on n", len(times), "median", times[len(times) // 2], "p95", times[len(times) * 95 // 100], "max", times[-1])
 PY
 quiet_kernel "$since"
+grep -s . /sys/module/kvm_intel/parameters/enable_apicv /sys/module/kvm_amd/parameters/avic | tee -a "$out/host.txt" || true
 [[ "$rounds" -ge 2000 || "${CPUS:-1}" -gt 1 ]] || exit 0
 
 # Each mutation takes one thing out; the test must then fail, and say so.
@@ -83,7 +84,13 @@ mutate no-devices "$dir/rewind.rs" '/root.rewind(&state.devices)?;/d' 20 0 'tran
 # The disk's threads are joined only after the memory went back.
 mutate late-join "$dir/rewind.rs" 's/^        self\.park_for_rewind()?;/        self.pause();/; s/^\( *times.pages = back.dropped.*\)$/\1 self.park_for_rewind()?;/' 0 40 'pages differ in round'
 mutate no-wall-clock "$dir/arch/x86_64/state.rs" 's/&& !WALL_CLOCK.contains(&msr.index)//' 20 0 'pages differ in round 1:'
-# Only a processor held in an interrupt handler shows this one.
-mutate one-lapic "$dir/arch/x86_64/state.rs" '/^pub fn rewind_processor/,/^}/{/vcpu.set_lapic/,+1d}' 300 0 'lapic\[0xa0\]'
+# Only a processor held in an interrupt handler shows this one, and only where
+# KVM runs the local APIC itself: with APICv or AVIC it takes no note of the
+# interrupts in service (`highest_isr_cache` stays -1) and needs no second time.
+if grep -qs Y /sys/module/kvm_intel/parameters/enable_apicv /sys/module/kvm_amd/parameters/avic; then
+    echo "NOT TRIED one-lapic: the processor runs the local APIC here"
+else
+    mutate one-lapic "$dir/arch/x86_64/state.rs" '/^pub fn rewind_processor/,/^}/{/vcpu.set_lapic/,+1d}' 300 0 'lapic\[0xa0\]'
+fi
 mutate no-disk "$dir/virtio/mod.rs" '/^        self.backend.rewind()?;/d' 20 0 'the disk differs in round 1:'
 exit "$survived"
