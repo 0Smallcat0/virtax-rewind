@@ -76,7 +76,7 @@ fn ran() -> Vec<(String, u64, u64)> {
             let path = task.ok()?.path();
             let name = std::fs::read_to_string(path.join("comm")).ok()?;
             let times = std::fs::read_to_string(path.join("schedstat")).ok()?;
-            let mut times = times.split_whitespace().map(|time| time.parse().ok());
+            let mut times = times.split_whitespace().map(|time| time.parse::<u64>().ok());
             let id = path.file_name()?.to_string_lossy().into_owned();
             Some((
                 format!("{} {id}", name.trim()),
@@ -375,7 +375,7 @@ impl Linux {
         let mut last = start;
         let mut watched = Duration::ZERO;
         let mut late = false;
-        let mut halfway = Vec::new();
+        let mut halfway: Vec<(String, u64, u64)> = Vec::new();
         loop {
             let mail = self.mail(at);
             if mail.errors != 0 {
