@@ -72,5 +72,8 @@ d)
 suite)
     bash rewind-ci/suite.sh
     ;;
+fuzz)
+    bash rewind-ci/fuzz.sh
+    ;;
 *) exit 2 ;;
 esac
