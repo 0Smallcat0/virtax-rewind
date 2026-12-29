@@ -47,13 +47,14 @@ compared() {
 campaign() {
     local name=$1
     shift
-    run "$name" "$((seconds + 600))" "$@" --seconds "$seconds" ${executions:+--executions "$executions"}
+    run "$name" "$((seconds + 600))" "$@" ${exits:+--exits} --seconds "$seconds" ${executions:+--executions "$executions"}
     awk -v name="$name" '/^campaign/ {
         for (i = 2; i <= NF; i++) { split($i, a, "="); v[a[1]] = a[2] }
-        n = split("seed executions seconds per_second edges of corpus back_us run_us clear_us pages copied", keys, " ")
+        n = split("seed executions seconds per_second first_seconds first_per_second edges of corpus back_us run_us faults_us guest_us read_us clear_us choose_us faults exits longest_us pages copied", keys, " ")
         head = "name"; row = name
         for (i = 1; i <= n; i++) { head = head "," keys[i]; row = row "," v[keys[i]] }
         print head; print row
     }' "$private/$name.log" >"$out/$name.csv"
     cat "$out/$name.csv"
+    cp "$private/$name/progress.csv" "$out/progress-$name.csv"
 }

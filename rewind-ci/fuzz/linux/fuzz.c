@@ -304,6 +304,21 @@ static struct console heard = {
 	.index = -1,
 };
 
+/* A character on the serial port is two exits to the host or more, and the
+ * report of a bug is thousands of them. Nobody reads them there. */
+static void __init fuzz_only_hears(void)
+{
+	struct console *console;
+
+	do {
+		console_list_lock();
+		for_each_console(console)
+			if (console != &heard)
+				break;
+		console_list_unlock();
+	} while (console && !unregister_console(console));
+}
+
 static int __init fuzz(void)
 {
 	u64 turn = 0;
@@ -314,6 +329,7 @@ static int __init fuzz(void)
 		return failed;
 	}
 	register_console(&heard);
+	fuzz_only_hears();
 	register_die_notifier(&death);
 	atomic_notifier_chain_register(&panic_notifier_list, &panics);
 	mail = memremap(MAIL, PAGE_SIZE, MEMREMAP_WB);

@@ -49,6 +49,8 @@ if wanted first; then
     fuzz compare --guest "$build/planted" --reset compare --executions 1000
     fuzz compare-lazy --guest "$build/planted" --reset compare-lazy --executions 3000
     fuzz first-rewind --guest "$build/planted" --seconds 90 --until-crash
+    fuzz first-exits --guest "$build/planted" --seconds 10 --exits
+    grep -q '^exits why=' "$out/first-exits.log" || failed="$failed exits"
     fuzz first-lazy --guest "$build/planted" --reset lazy --seconds 60 --until-crash
     fuzz first-start --guest "$build/planted" --reset start --seconds 10
     for guest in planted ring; do

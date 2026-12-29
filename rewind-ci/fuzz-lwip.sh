@@ -6,16 +6,18 @@
 #                 the same runner, the second for no more inputs than the first
 #   seed=1 seconds=600 executions=... before=1 (the point behind a handshake)
 #   longer=...    the seconds of the campaigns after the first
+#   exits=no      do not count and time the exits to KVM, which costs a little
 #   check=1       only build, run the samples and compare rewinds with starts
 set -euo pipefail
 source rewind-ci/fuzz/common.sh
 release=77dcd25a72509eb83f72b033d219b1d40cd8eb95
 current=af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75
-at=release reset=rewind seed=1 seconds=600 executions='' before='' check='' longer=''
+at=release reset=rewind seed=1 seconds=600 executions='' before='' check='' longer='' exits=yes
 for word in ${FILTER#lwip}; do
-    [[ "$word" =~ ^(at|reset|seed|seconds|executions|before|check|longer)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
+    [[ "$word" =~ ^(at|reset|seed|seconds|executions|before|check|longer|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
     declare "$word"
 done
+[[ "$exits" == yes ]] || exits=''
 source rewind-ci/fuzz/sealed.sh
 
 git clone -q --no-checkout https://github.com/lwip-tcpip/lwip.git "$build/lwip"

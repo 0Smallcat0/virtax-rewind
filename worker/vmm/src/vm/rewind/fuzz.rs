@@ -36,9 +36,9 @@ const DEPTH: usize = 16;
 /// Where the report says how many pages of the target's data were written, in
 /// words of 8 bytes.
 const WROTE: usize = 8 + DEPTH + WORDS / 8;
-/// How long to look for the doorbell without sleeping. Most inputs are done
-/// sooner than a sleeping thread wakes.
-const AWAKE: Duration = Duration::from_micros(200);
+/// How long to look for the doorbell without sleeping. A thread that sleeps
+/// wakes late, and most inputs are done sooner than this.
+const AWAKE: Duration = Duration::from_millis(5);
 /// A guest without an operating system boots in milliseconds, Linux in seconds.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
@@ -96,12 +96,14 @@ pub enum Ended {
     Hang,
 }
 
-/// What one input took: to bring the guest back, to run the input until the
-/// doorbell, and to clear a started machine away.
+/// What one input took, in parts that follow each other: to bring the guest
+/// back with the input in its place, to run it until the doorbell, to read the
+/// answer and the counters, and to clear a started machine away.
 #[derive(Debug, Default)]
 pub struct Took {
     pub back: Duration,
     pub run: Duration,
+    pub read: Duration,
     pub clear: Duration,
     /// The parts of a rewind and the pages it gave back.
     pub rewind: Option<Times>,
@@ -442,6 +444,7 @@ impl Rig {
         let took = Took {
             back,
             run,
+            read: began.elapsed().saturating_sub(back + run),
             clear: Duration::ZERO,
             rewind: Some(times),
         };
@@ -462,6 +465,7 @@ impl Rig {
         let took = Took {
             back,
             run,
+            read: began.elapsed().saturating_sub(back + run),
             ..Took::default()
         };
         Ok((ended, took))
@@ -500,11 +504,13 @@ impl Rig {
         let run = began.elapsed().saturating_sub(back);
         let turn = self.point + 1;
         let ended = answer(&started.vm, &self.mail, rang, turn, &mut self.coverage)?;
+        let read = began.elapsed().saturating_sub(back + run);
         let began = Instant::now();
         self.clear(started)?;
         let took = Took {
             back,
             run,
+            read,
             clear: began.elapsed(),
             rewind: None,
         };
@@ -624,6 +630,10 @@ impl Rig {
 
         if rewound != started {
             return Ok(Some(format!("{rewound:?} and {started:?}")));
+        }
+        if rewound == Ended::Hang {
+            // How far it got is the clock's doing.
+            return Ok(None);
         }
         if let Some(at) = first_difference(&counters, &self.coverage) {
             let place = self.places()?.get(at).copied().unwrap_or(0);
