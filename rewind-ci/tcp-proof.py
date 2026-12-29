@@ -286,9 +286,12 @@ def serve_stream(rfile, wfile) -> None:
                 readers.clear()
                 resp = {"ok": True}
             elif op == "bench":
-                # Measure latency (500 PING/PONG RTTs)
+                # Measure latency (20 warm-up + 500 PING/PONG RTTs)
                 host, port = cmd["host"], int(cmd["port"])
                 s = open_tcp(host, port)
+                for _ in range(20):
+                    s.sendall(b"PING\n")
+                    s.recv(128)
                 rtts = []
                 for _ in range(500):
                     t0 = time.perf_counter()

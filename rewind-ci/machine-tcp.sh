@@ -208,7 +208,7 @@ for name in pre_sender burst_1 burst_2 burst_3 burst_4 burst_5 burst_6; do
     ok=$(jq -r ".results.\"$name\".ok" <<<"$batch_reply")
     outc=$(jq -r ".results.\"$name\".outcome" <<<"$batch_reply")
     ms=$(jq -r ".results.\"$name\".ms" <<<"$batch_reply")
-    record 1 public "sender_$name" "$outc" "$ms"
+    record 1 public sender "$outc" "$ms"
     check_under_1s "round 1 public $name" "$ok" "$outc" "$ms"
 done
 
@@ -216,7 +216,9 @@ for name in priv_sender priv_pg; do
     ok=$(jq -r ".results.\"$name\".ok" <<<"$priv_batch_reply")
     outc=$(jq -r ".results.\"$name\".outcome" <<<"$priv_batch_reply")
     ms=$(jq -r ".results.\"$name\".ms" <<<"$priv_batch_reply")
-    record 1 private "$name" "$outc" "$ms"
+    k="sender"
+    [ "$name" = priv_pg ] && k="pg_sender"
+    record 1 private "$k" "$outc" "$ms"
     check_under_1s "round 1 private $name" "$ok" "$outc" "$ms"
 done
 
@@ -224,7 +226,12 @@ done
 for name in pre_blocked pre_pg after_blocked burst_7 burst_8 burst_9 burst_10 burst_11 burst_12; do
     pub_cmd "{\"op\":\"wait_blocked_read\",\"name\":\"$name\",\"t0_ms\":$PUB_T0}"
     ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
-    record 1 public "blocked_$name" "$outc" "$ms"
+    case "$name" in
+        pre_pg) k="pg_blocked_read" ;;
+        after_blocked) k="opened_after_blocked" ;;
+        *) k="blocked_read" ;;
+    esac
+    record 1 public "$k" "$outc" "$ms"
     check_under_1s "round 1 public $name" "$ok" "$outc" "$ms"
     req_ok pub "{\"op\":\"close\",\"name\":\"$name\"}"
 done
@@ -328,10 +335,13 @@ for round in $(seq 2 "$rounds"); do
     fi
 
     # Open fresh connections that move on before the rewind:
-    # 1) public TCP sender, 2) public blocked reader, 3) public PG blocked reader,
-    # 4) private TCP sender, 5) private blocked reader
+    # 1) public TCP sender, 2) public HTTP keep-alive sender, 3) public blocked reader,
+    # 4) public PG blocked reader, 5) private TCP sender, 6) private blocked reader
     req_ok pub "{\"op\":\"open\",\"name\":\"r_send\",\"kind\":\"tcp\",\"host\":\"$PUB_HTTP_IP\",\"port\":$PUB_HTTP_PORT}"
     req_ok pub '{"op":"use","name":"r_send"}'
+
+    req_ok pub "{\"op\":\"open\",\"name\":\"r_http\",\"kind\":\"http\",\"host\":\"$PUB_HTTP_IP\",\"port\":$PUB_HTTP_PORT}"
+    req_ok pub '{"op":"use","name":"r_http"}'
 
     req_ok pub "{\"op\":\"open\",\"name\":\"r_wait\",\"kind\":\"tcp\",\"host\":\"$PUB_HTTP_IP\",\"port\":$PUB_HTTP_PORT}"
     req_ok pub '{"op":"use","name":"r_wait","msg":"WAIT\n"}'
@@ -353,11 +363,14 @@ for round in $(seq 2 "$rounds"); do
 
     vx machine rewind "$M" "$target" >/dev/null || fail "round $round rewind to $expected failed"
 
-    pub_cmd "{\"op\":\"check_reset\",\"name\":\"r_send\",\"t0_ms\":$PUB_T0}"
-    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
+    pub_cmd "{\"op\":\"check_reset_batch\",\"names\":[\"r_send\",\"r_http\"],\"t0_ms\":$PUB_T0}"
+    r_batch="$REPLY"
+    ok=$(jq -r '.results.r_send.ok' <<<"$r_batch"); outc=$(jq -r '.results.r_send.outcome' <<<"$r_batch"); ms=$(jq -r '.results.r_send.ms' <<<"$r_batch")
     record "$round" public sender "$outc" "$ms"
     check_under_1s "round $round public sender" "$ok" "$outc" "$ms"
-    req_ok pub '{"op":"close","name":"r_send"}'
+    ok=$(jq -r '.results.r_http.ok' <<<"$r_batch"); outc=$(jq -r '.results.r_http.outcome' <<<"$r_batch"); ms=$(jq -r '.results.r_http.ms' <<<"$r_batch")
+    record "$round" public http_sender "$outc" "$ms"
+    check_under_1s "round $round public http_sender" "$ok" "$outc" "$ms"
 
     priv_cmd "{\"op\":\"check_reset\",\"name\":\"pr_send\",\"t0_ms\":$PRIV_T0}"
     ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
@@ -435,6 +448,9 @@ for (path, kind), group in sorted(by.items()):
     p95 = vals[max(0, int(len(vals) * 0.95) - 1)]
     worst = vals[-1]
     print(f"{path}, {kind}, {len(group)}, {med:.1f}, {p95:.1f}, {worst:.1f}")
+resets = sorted(float(r["reset_ms"]) for r in rows if r["outcome"] in ("reset", "eof"))
+if resets:
+    print(f"ALL, reset_total, {len(resets)}, {statistics.median(resets):.1f}, {resets[max(0, int(len(resets) * 0.95) - 1)]:.1f}, {resets[-1]:.1f}")
 print("packet_path_before_pub:", sys.argv[2])
 print("packet_path_after_pub:", sys.argv[3])
 print("packet_path_before_priv:", sys.argv[4])
