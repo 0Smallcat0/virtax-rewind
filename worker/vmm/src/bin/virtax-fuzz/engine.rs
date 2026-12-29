@@ -32,15 +32,6 @@ impl Rng {
     }
 }
 
-/// What a run showed that none before it did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum News {
-    Nothing,
-    /// A known edge taken a new number of times.
-    Counts,
-    Edges,
-}
-
 /// The edges seen so far, each with the ranges of counts it was seen with.
 #[derive(Default)]
 pub struct Seen(Vec<u8>);
@@ -60,9 +51,11 @@ fn range(count: u8) -> u8 {
 }
 
 impl Seen {
-    pub fn add(&mut self, counters: &[u8]) -> News {
+    /// Whether a run took an edge none before it did, or a known one a new
+    /// number of times.
+    pub fn add(&mut self, counters: &[u8]) -> bool {
         self.0.resize(self.0.len().max(counters.len()), 0);
-        let mut news = News::Nothing;
+        let mut news = false;
         for (seen, chunk) in self.0.chunks_mut(8).zip(counters.chunks(8)) {
             if chunk.iter().all(|count| *count == 0) {
                 continue;
@@ -70,10 +63,7 @@ impl Seen {
             for (seen, count) in seen.iter_mut().zip(chunk) {
                 let range = range(*count);
                 if range & !*seen != 0 {
-                    news = news.max(match *seen {
-                        0 => News::Edges,
-                        _ => News::Counts,
-                    });
+                    news = true;
                     *seen |= range;
                 }
             }
@@ -280,16 +270,16 @@ mod tests {
     fn an_edge_is_news_once_and_a_new_range_of_its_count_once_more() {
         let mut seen = Seen::default();
         let mut counters = vec![0u8; 20];
-        assert_eq!(seen.add(&counters), News::Nothing);
+        assert!(!seen.add(&counters));
         counters[17] = 1;
-        assert_eq!(seen.add(&counters), News::Edges);
-        assert_eq!(seen.add(&counters), News::Nothing);
+        assert!(seen.add(&counters));
+        assert!(!seen.add(&counters));
         counters[17] = 5;
-        assert_eq!(seen.add(&counters), News::Counts);
+        assert!(seen.add(&counters));
         counters[17] = 7;
-        assert_eq!(seen.add(&counters), News::Nothing);
+        assert!(!seen.add(&counters));
         counters[3] = 9;
-        assert_eq!(seen.add(&counters), News::Edges);
+        assert!(seen.add(&counters));
         assert_eq!(seen.edges(), 2);
     }
 

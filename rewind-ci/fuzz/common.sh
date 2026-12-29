@@ -33,7 +33,8 @@ prepare() {
 }
 # Fails when the kernel complained since the start.
 quiet() {
-    sudo journalctl -k --since "$since" --no-pager | grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' | tee "$out/kernel.log" || true
+    sudo journalctl -k --since "$since" --no-pager >"$RUNNER_TEMP/kernel.txt"
+    grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' "$RUNNER_TEMP/kernel.txt" | tee "$out/kernel.log" || true
     test ! -s "$out/kernel.log"
 }
 

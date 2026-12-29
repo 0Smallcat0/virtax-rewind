@@ -43,8 +43,8 @@ compared() {
     test -z "$failed"
 }
 # again NAME ARGUMENTS: what a campaign kept, each in a machine started for it
-# and with ten seconds, not one, so that slow and endless are told apart. What
-# comes of it is not public.
+# and with ten seconds, not a campaign's one, so that slow and endless are told
+# apart. What comes of it is not public.
 again() {
     local name=$1 kept="$private/again-$1-inputs"
     shift

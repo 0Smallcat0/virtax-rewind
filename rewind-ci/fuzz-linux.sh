@@ -10,8 +10,8 @@
 #   gather=128    ask for the pages written after so many inputs at most
 #   exits=no      do not count and time the exits to KVM, which costs a little
 #   say=1         write what the campaigns said as recordings too (at 6.6 only)
-#   beside=4      so many campaigns at once, of this seed and those after it,
-#                 with exits=no, for a processor's exits are not told apart
+#   beside=4      so many campaigns at once, of this seed and those after it, in
+#                 one way and with exits=no, for whose an exit is cannot be told
 #   check=1       only run the samples and compare rewinds with starts
 set -euo pipefail
 source rewind-ci/fuzz/common.sh
@@ -25,6 +25,7 @@ done
 [[ "$exits" == yes && "$beside" == 1 ]] || exits=''
 source rewind-ci/fuzz/sealed.sh
 
+[[ "$beside" == 1 || "$reset" != *+* ]] || { echo "one way at a time for several campaigns at once"; exit 1; }
 [[ "$of" == squashfs || "$at" == current ]] || { echo "only squashfs has a list of fixes for 6.6"; exit 1; }
 sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools xorriso erofs-utils attr makefs genromfs util-linux-extra >/dev/null
 linux="$build/linux"

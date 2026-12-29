@@ -7,7 +7,7 @@ use anyhow::{Context, ensure};
 use clap::{Parser, ValueEnum};
 use virtax_vmm::vm::rewind::fuzz::{Crash, Ended, Guest, Rig, Took, Way};
 
-use crate::engine::{Corpus, News, Rng, Seen, Shape};
+use crate::engine::{Corpus, Rng, Seen, Shape};
 use crate::exits::{Exits, Sum, is_fault};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -79,7 +79,8 @@ struct Flags {
     /// An input keeps the length of the one it is made from.
     #[arg(long)]
     same_length: bool,
-    /// How long an input may run.
+    /// How long an input may run in a guest that was rewound; in a machine
+    /// started for it five times that.
     #[arg(long, default_value_t = 200)]
     patience_ms: u64,
     /// Over how many inputs at most the pages the guest writes are gathered,
@@ -142,7 +143,6 @@ struct Found {
     /// Whether the input crashes the target from the point as well, at the
     /// same place. Always so when the guest came back to it before.
     real: bool,
-    times: u64,
 }
 
 /// The time spent in each part of an execution, over all of them.
@@ -170,6 +170,8 @@ struct Campaign {
     hung: Seen,
     corpus: Corpus,
     crashes: BTreeMap<Place, Found>,
+    /// How many inputs crashed a target only because of those before them.
+    false_crashes: u64,
     hangs: u64,
     executions: u64,
     began: Instant,
@@ -251,6 +253,7 @@ pub fn main() -> anyhow::Result<()> {
         hung: Seen::default(),
         corpus: Corpus::new(seeds, words, most, shape),
         crashes: BTreeMap::new(),
+        false_crashes: 0,
         hangs: 0,
         executions: 0,
         began: Instant::now(),
@@ -317,13 +320,13 @@ impl Campaign {
             let news = seen.add(self.rig.coverage());
             match ended {
                 Ended::Done => {
-                    if news != News::Nothing && !self.flags.blind {
+                    if news && !self.flags.blind {
                         self.corpus.inputs.push(input);
                     }
                 }
                 Ended::Hang => {
                     self.hangs += 1;
-                    if news != News::Nothing {
+                    if news {
                         self.keep_file("hang", &input)?;
                     }
                 }
@@ -367,8 +370,7 @@ impl Campaign {
 
     fn crashed(&mut self, way: Way, crash: Crash, input: &[u8]) -> anyhow::Result<()> {
         let place = place(&crash);
-        if let Some(found) = self.crashes.get_mut(&place) {
-            found.times += 1;
+        if self.crashes.get(&place).is_some_and(|found| found.real) {
             return Ok(());
         }
         let after = self.began.elapsed();
@@ -379,11 +381,14 @@ impl Campaign {
                 matches!(ended, Ended::Crash(again) if self::place(&again) == place)
             }
         };
+        self.false_crashes += u64::from(!real);
+        if !real && self.crashes.contains_key(&place) {
+            return Ok(());
+        }
         let found = Found {
             execution: self.executions,
             after,
             real,
-            times: 1,
         };
         println!(
             "crash real={real} execution={} seconds={:.3} vector={} error={:#x} rip={:#x} address={:#x} trace={:x?} words={:?} input={}",
@@ -537,8 +542,8 @@ impl Campaign {
             ),
             first_took.as_secs_f64(),
             first_executions as f64 / first_took.as_secs_f64(),
-            false_ones.clone().count(),
-            false_ones.map(|found| found.times).sum::<u64>(),
+            false_ones.count(),
+            self.false_crashes,
             self.hangs,
             self.rewinds,
             self.seen.edges(),
@@ -589,22 +594,23 @@ impl Campaign {
     fn compare(&mut self, way: Way) -> anyhow::Result<()> {
         let mut rng = Rng::new(self.flags.seed);
         let seeds = self.corpus.inputs.len();
-        let mut different = 0;
+        let (mut different, mut kept) = (0, 0u64);
         while !self.over() {
             let input = self.input(&mut rng, seeds);
-            let difference = self.rig.differ(way, &input)?;
+            let compared = self.rig.differ(way, &input)?;
             self.executions += 1;
-            if let Some(difference) = difference {
+            kept += u64::from(compared.kept);
+            if let Some(difference) = compared.difference {
                 different += 1;
                 println!("execution {}: {difference}", self.executions);
                 self.keep_file("differs", &input)?;
             }
-            if self.seen.add(self.rig.coverage()) != News::Nothing {
+            if self.seen.add(self.rig.coverage()) {
                 self.corpus.inputs.push(input);
             }
         }
         println!(
-            "compared way={way:?} executions={} edges={} different={different}",
+            "compared way={way:?} executions={} without_rewind={kept} edges={} different={different}",
             self.executions,
             self.seen.edges()
         );

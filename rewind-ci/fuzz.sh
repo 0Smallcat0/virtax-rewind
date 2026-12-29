@@ -48,6 +48,7 @@ if wanted first; then
     cargo test --locked "${fast[@]}" -p virtax-vmm --bin virtax-fuzz
     fuzz compare --guest "$build/planted" --reset compare --executions 1000
     fuzz compare-lazy --guest "$build/planted" --reset compare-lazy --executions 3000
+    grep -q '^compared .* without_rewind=[1-9]' "$out/compare-lazy.log" || failed="$failed kept"
     fuzz first-rewind --guest "$build/planted" --seconds 90 --until-crash
     fuzz first-exits --guest "$build/planted" --seconds 10 --exits
     grep -q '^exits why=' "$out/first-exits.log" || failed="$failed exits"
@@ -79,6 +80,8 @@ if wanted seeds; then
         if (v["found_execution"] != "none") print v["found_execution"], v["seed"] }' "$out"/planted-rewind-*.log | sort -n | awk 'NR == 1 { print $2 }')
     if [[ -n "$seed" ]]; then
         fuzz "planted-start-end-$seed" --guest "$build/planted" --seed "$seed" --rows 1000 --reset start --seconds 1300 --until-crash
+    else
+        failed="$failed planted"
     fi
 fi
 
@@ -90,7 +93,11 @@ awk '/^campaign/ {
     if (!n++) print head
     print row
 }' "$out"/*.log >"$out/campaigns.csv"
-# Rewinds of both kinds and starts must agree on when a seed finds the bug.
+# A campaign that ran until it finds the bug has to find it, and rewinds of both
+# kinds and starts must agree on when a seed does.
+awk -F, 'NR > 1 && $1 ~ /^(first-(rewind|lazy)|(planted|ring)-(rewind|lazy|start-end)-[0-9]+)$/ && $8 == "none" {
+    print $1 ": found nothing"; bad = 1
+} END { exit bad }' "$out/campaigns.csv" || failed="$failed found"
 awk -F, 'NR > 1 && $2 != "keep" && $3 == "false" && $8 != "none" {
     split($1, a, "-"); key = a[1] " seed " $4
     if (key in at && at[key] != $8) { print key ": found at " at[key] " and " $8; bad = 1 }

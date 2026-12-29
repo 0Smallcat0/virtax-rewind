@@ -112,7 +112,8 @@ impl Kept {
     /// does: what one round writes says little of the next. So the marks are
     /// left to gather over ever more rounds, `most` at last, and a page is kept
     /// that was written in any of them. Clearing the marks costs the guest a
-    /// fault on every page once, whatever the number of rounds.
+    /// fault on every page once, whatever the number of rounds. For a guest that
+    /// gives no memory back itself, as one with a balloon does.
     pub fn varied(self, most: u32) -> Self {
         Self {
             varied: Some(most),
@@ -134,8 +135,10 @@ impl Kept {
     ) -> anyhow::Result<Back> {
         let size = memory.size();
         // Every page kept is in the own layer, so with no more there than those
-        // there is none to give back, and no need to ask for each gap.
-        let only_kept = held == Some(self.pages.len() as u64);
+        // there is none to give back, and no need to ask for each gap. A balloon
+        // may have given back one that is kept, and the number then hides
+        // another that is not.
+        let only_kept = self.varied.is_some() && held == Some(self.pages.len() as u64);
         let told = match self.is_told() {
             true => Some(control.written(region, size)??),
             false => None,
