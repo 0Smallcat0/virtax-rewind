@@ -251,6 +251,23 @@ def serve_stream(rfile, wfile) -> None:
                 s, kind = sockets[name]
                 outcome, ms = check_sender_reset(s, kind == "pg", t0)
                 resp = {"ok": outcome in ("reset", "eof"), "outcome": outcome, "ms": round(ms, 2)}
+            elif op == "check_reset_batch":
+                names = cmd["names"]
+                t0 = float(cmd["t0_ms"])
+                results = {}
+                all_ok = True
+                for name in names:
+                    s, kind = sockets[name]
+                    outcome, ms = check_sender_reset(s, kind == "pg", t0)
+                    ok = outcome in ("reset", "eof")
+                    if not ok:
+                        all_ok = False
+                    results[name] = {"ok": ok, "outcome": outcome, "ms": round(ms, 2)}
+                    try:
+                        sockets.pop(name)[0].close()
+                    except OSError:
+                        pass
+                resp = {"ok": all_ok, "results": results}
             elif op == "close":
                 name = cmd["name"]
                 if name in sockets:

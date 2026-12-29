@@ -165,10 +165,17 @@ pub fn from_machine(ctx: TcContext) -> i32 {
             unsafe { *ptr = fresh };
             return TCX_NEXT;
         }
-        if st.flags & tcp_flow::HAS_M == 0 || seq_gt(p.seq_end, st.m_seq) {
+        let mut advanced = p.is_rst;
+        if st.flags & tcp_flow::HAS_M == 0 {
             st.m_seq = p.seq_end;
+            st.flags |= tcp_flow::HAS_M;
+            if p.advances {
+                advanced = true;
+            }
+        } else if seq_gt(p.seq_end, st.m_seq) {
+            st.m_seq = p.seq_end;
+            advanced = true;
         }
-        st.flags |= tcp_flow::HAS_M;
         if p.has_ack {
             if st.flags & tcp_flow::HAS_M_ACK == 0 || seq_gt(p.ack, st.m_ack) {
                 st.m_ack = p.ack;
@@ -181,7 +188,7 @@ pub fn from_machine(ctx: TcContext) -> i32 {
         if p.is_rst {
             st.flags |= tcp_flow::SAW_RST;
         }
-        if p.advances {
+        if advanced {
             st.moved_ns = now();
         }
         // SAFETY: as above.
@@ -248,14 +255,19 @@ pub fn to_machine(ctx: TcContext) -> i32 {
             unsafe { *ptr = fresh };
             return TCX_NEXT;
         }
+        let mut advanced = p.is_rst;
         if st.flags & tcp_flow::HAS_C == 0 {
             st.c_seq = p.seq_end;
             if st.flags & (tcp_flow::SAW_SYN | tcp_flow::HAS_M_ACK) == 0 {
                 st.first_c_seq = p.seq;
             }
             st.flags |= tcp_flow::HAS_C;
+            if p.advances {
+                advanced = true;
+            }
         } else if seq_gt(p.seq_end, st.c_seq) {
             st.c_seq = p.seq_end;
+            advanced = true;
         }
         if p.has_ack {
             if st.flags & tcp_flow::HAS_C_ACK == 0 || seq_gt(p.ack, st.c_ack) {
@@ -269,7 +281,7 @@ pub fn to_machine(ctx: TcContext) -> i32 {
         if p.is_rst {
             st.flags |= tcp_flow::SAW_RST;
         }
-        if p.advances {
+        if advanced {
             st.moved_ns = now();
         }
         // SAFETY: as above.

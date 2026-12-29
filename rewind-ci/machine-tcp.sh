@@ -198,7 +198,29 @@ PRIV_T0=$(jq -r .t0_ms <<<"$REPLY")
 
 vx machine rewind "$M" "$P1" >/dev/null || fail "rewind 1 to P1 failed"
 
-# Verify blocked readers ended within 1s
+# Verify senders get reset within 1s (run first and batched in Python to avoid shell fork lag)
+pub_cmd "{\"op\":\"check_reset_batch\",\"names\":[\"pre_sender\",\"burst_1\",\"burst_2\",\"burst_3\",\"burst_4\",\"burst_5\",\"burst_6\"],\"t0_ms\":$PUB_T0}"
+batch_reply="$REPLY"
+priv_cmd "{\"op\":\"check_reset_batch\",\"names\":[\"priv_sender\",\"priv_pg\"],\"t0_ms\":$PRIV_T0}"
+priv_batch_reply="$REPLY"
+
+for name in pre_sender burst_1 burst_2 burst_3 burst_4 burst_5 burst_6; do
+    ok=$(jq -r ".results.\"$name\".ok" <<<"$batch_reply")
+    outc=$(jq -r ".results.\"$name\".outcome" <<<"$batch_reply")
+    ms=$(jq -r ".results.\"$name\".ms" <<<"$batch_reply")
+    record 1 public "sender_$name" "$outc" "$ms"
+    check_under_1s "round 1 public $name" "$ok" "$outc" "$ms"
+done
+
+for name in priv_sender priv_pg; do
+    ok=$(jq -r ".results.\"$name\".ok" <<<"$priv_batch_reply")
+    outc=$(jq -r ".results.\"$name\".outcome" <<<"$priv_batch_reply")
+    ms=$(jq -r ".results.\"$name\".ms" <<<"$priv_batch_reply")
+    record 1 private "$name" "$outc" "$ms"
+    check_under_1s "round 1 private $name" "$ok" "$outc" "$ms"
+done
+
+# Verify blocked readers ended within 1s (timestamps captured in background reader threads)
 for name in pre_blocked pre_pg after_blocked burst_7 burst_8 burst_9 burst_10 burst_11 burst_12; do
     pub_cmd "{\"op\":\"wait_blocked_read\",\"name\":\"$name\",\"t0_ms\":$PUB_T0}"
     ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
@@ -207,29 +229,11 @@ for name in pre_blocked pre_pg after_blocked burst_7 burst_8 burst_9 burst_10 bu
     req_ok pub "{\"op\":\"close\",\"name\":\"$name\"}"
 done
 
-# Verify senders get reset within 1s
-for name in pre_sender burst_1 burst_2 burst_3 burst_4 burst_5 burst_6; do
-    pub_cmd "{\"op\":\"check_reset\",\"name\":\"$name\",\"t0_ms\":$PUB_T0}"
-    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
-    record 1 public "sender_$name" "$outc" "$ms"
-    check_under_1s "round 1 public $name" "$ok" "$outc" "$ms"
-    req_ok pub "{\"op\":\"close\",\"name\":\"$name\"}"
-done
-
-# Verify private-net blocked reader & senders reset within 1s
 priv_cmd "{\"op\":\"wait_blocked_read\",\"name\":\"priv_blocked\",\"t0_ms\":$PRIV_T0}"
 ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
 record 1 private blocked_read "$outc" "$ms"
 check_under_1s "round 1 private blocked" "$ok" "$outc" "$ms"
 req_ok priv '{"op":"close","name":"priv_blocked"}'
-
-for name in priv_sender priv_pg; do
-    priv_cmd "{\"op\":\"check_reset\",\"name\":\"$name\",\"t0_ms\":$PRIV_T0}"
-    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
-    record 1 private "$name" "$outc" "$ms"
-    check_under_1s "round 1 private $name" "$ok" "$outc" "$ms"
-    req_ok priv "{\"op\":\"close\",\"name\":\"$name\"}"
-done
 
 # Verify guest sockets for the 12 moved-on burst flows did NOT linger!
 sleep 0.1
@@ -274,7 +278,17 @@ req_ok pub '{"op":"close","name":"new1"}'
 record 1 public new_conn ok 0
 
 echo "== phase 2: same point P1 gone back to a SECOND time (guest sockets from P1 must STILL not linger!)"
+pub_cmd '{"op":"mark_t0"}'; PUB_T0=$(jq -r .t0_ms <<<"$REPLY")
 vx machine rewind "$M" "$P1" >/dev/null || fail "rewind 2 to P1 failed"
+# Note: idle_tcp/idle_http/idle_pg were USED after rewind 1 (so they moved since P1!), so they MUST reset on rewind 2!
+pub_cmd "{\"op\":\"check_reset_batch\",\"names\":[\"idle_tcp\",\"idle_http\",\"idle_pg\"],\"t0_ms\":$PUB_T0}"
+p2_batch="$REPLY"
+for name in idle_tcp idle_http idle_pg; do
+    ok=$(jq -r ".results.\"$name\".ok" <<<"$p2_batch")
+    outc=$(jq -r ".results.\"$name\".outcome" <<<"$p2_batch")
+    ms=$(jq -r ".results.\"$name\".ms" <<<"$p2_batch")
+    check_under_1s "round 1b (same point twice) $name" "$ok" "$outc" "$ms"
+done
 sleep 0.1
 lingering=0
 for p in "${BURST_PORTS[@]}"; do
@@ -284,13 +298,6 @@ done
 [ "$lingering" -eq 0 ] || fail "round 2 (same point twice): $lingering resurrected sockets lingered in guest"
 echo "round 2 (same point twice): 0 lingering resurrected guest sockets"
 inside 'printf "LOOPBACK\n" | nc -w 2 127.0.0.1 8082 | grep -q "^LOOPBACK_OK.*p1$"' || fail "loopback broke after rewind 2"
-# Note: idle_tcp/idle_http/idle_pg were USED after rewind 1 (so they moved since P1!), so they MUST reset on rewind 2!
-for name in idle_tcp idle_http idle_pg; do
-    pub_cmd "{\"op\":\"check_reset\",\"name\":\"$name\",\"t0_ms\":$PUB_T0}"
-    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
-    [ "$ok" = true ] || fail "round 2: $name moved after rewind 1 and should reset: $REPLY"
-    req_ok pub "{\"op\":\"close\",\"name\":\"$name\"}"
-done
 req_ok priv '{"op":"close_all"}'
 req_ok pub '{"op":"close_all"}'
 
@@ -346,6 +353,18 @@ for round in $(seq 2 "$rounds"); do
 
     vx machine rewind "$M" "$target" >/dev/null || fail "round $round rewind to $expected failed"
 
+    pub_cmd "{\"op\":\"check_reset\",\"name\":\"r_send\",\"t0_ms\":$PUB_T0}"
+    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
+    record "$round" public sender "$outc" "$ms"
+    check_under_1s "round $round public sender" "$ok" "$outc" "$ms"
+    req_ok pub '{"op":"close","name":"r_send"}'
+
+    priv_cmd "{\"op\":\"check_reset\",\"name\":\"pr_send\",\"t0_ms\":$PRIV_T0}"
+    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
+    record "$round" private sender "$outc" "$ms"
+    check_under_1s "round $round private sender" "$ok" "$outc" "$ms"
+    req_ok priv '{"op":"close","name":"pr_send"}'
+
     pub_cmd "{\"op\":\"wait_blocked_read\",\"name\":\"r_wait\",\"t0_ms\":$PUB_T0}"
     ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
     record "$round" public blocked_read "$outc" "$ms"
@@ -358,23 +377,11 @@ for round in $(seq 2 "$rounds"); do
     check_under_1s "round $round public pg_blocked_read" "$ok" "$outc" "$ms"
     req_ok pub '{"op":"close","name":"r_pg"}'
 
-    pub_cmd "{\"op\":\"check_reset\",\"name\":\"r_send\",\"t0_ms\":$PUB_T0}"
-    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
-    record "$round" public sender "$outc" "$ms"
-    check_under_1s "round $round public sender" "$ok" "$outc" "$ms"
-    req_ok pub '{"op":"close","name":"r_send"}'
-
     priv_cmd "{\"op\":\"wait_blocked_read\",\"name\":\"pr_wait\",\"t0_ms\":$PRIV_T0}"
     ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
     record "$round" private blocked_read "$outc" "$ms"
     check_under_1s "round $round private blocked_read" "$ok" "$outc" "$ms"
     req_ok priv '{"op":"close","name":"pr_wait"}'
-
-    priv_cmd "{\"op\":\"check_reset\",\"name\":\"pr_send\",\"t0_ms\":$PRIV_T0}"
-    ok=$(jq -r .ok <<<"$REPLY"); outc=$(jq -r .outcome <<<"$REPLY"); ms=$(jq -r .ms <<<"$REPLY")
-    record "$round" private sender "$outc" "$ms"
-    check_under_1s "round $round private sender" "$ok" "$outc" "$ms"
-    req_ok priv '{"op":"close","name":"pr_send"}'
 
     # New connection works at once and sees expected point!
     req_ok pub "{\"op\":\"open\",\"name\":\"r_new\",\"kind\":\"http\",\"host\":\"$PUB_HTTP_IP\",\"port\":$PUB_HTTP_PORT}"
