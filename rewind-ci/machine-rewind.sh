@@ -208,7 +208,7 @@ begins "$LATER" "stopped" kept
 vx machine stop "$M" --wait
 vx machine start "$M" --wait
 begins "$LATER" "started again" kept
-begins "$OTHER" "a point of the machine made from its own" first
-memory | diff "$out/memory-point.txt" - || fail "started from the other machine's point: the memory is not that point's"
+begins "$OTHER" "a point of the machine made from its own" own
+memory | diff "$out/memory-made.txt" - || fail "started from the other machine's point: the memory is not that point's"
 only_our_vmms
 echo PROVED machine-rewind
