@@ -9,6 +9,8 @@ out="$RUNNER_TEMP/results"
 sudo apt-get install -y -q erofs-utils >"$out/apt.log" 2>&1
 # The tests that need /dev/kvm are run as the runner's user too.
 [ ! -e /dev/kvm ] || sudo chmod a+rw /dev/kvm
+# Some tests ask cargo about the whole workspace without the network.
+cargo fetch --locked >"$out/fetch.log" 2>&1
 rc=0
 for round in $(seq "${ROUNDS:-1}"); do
     log="$out/tests-$round.log"

@@ -362,7 +362,7 @@ fn a_machine_that_runs_or_whose_disk_is_not_let_go_is_not_put_anywhere() {
 fn a_point_failed_or_not_ready_and_a_disk_without_a_new_layer_are_refused() {
     let mut state = tree(crate::rules::FOURTEENTH);
     let refusal = refused(&mut state, "m1", "p1", &[]);
-    assert!(refusal.reason.contains("a new live layer for every disk"));
+    assert_eq!(refusal, malformed("a new live layer for every disk"));
     assert_eq!(
         refused(&mut state, "m1", "p9", &[]).detail_type,
         "virtax.machine.NoSuchPoint"
@@ -385,5 +385,5 @@ fn a_point_failed_or_not_ready_and_a_disk_without_a_new_layer_are_refused() {
 fn below_the_fourteenth_rules_nothing_is_put_at_a_point() {
     let mut state = tree(crate::rules::THIRTEENTH);
     let refusal = refused(&mut state, "m1", "p1", &[("d1", "l9")]);
-    assert!(refusal.reason.contains("the change is empty"), "{refusal:?}");
+    assert_eq!(refusal, malformed("the change is empty"));
 }

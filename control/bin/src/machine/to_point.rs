@@ -48,7 +48,8 @@ fn not_now(state: &State, machine: &Placed) -> Option<String> {
             "the machine is on its way from one phase to another",
         ));
     }
-    let taken_now = (state.table::<Points>().in_order())
+    let taken_now = state
+        .taken_order::<Points>()
         .find(|point| point.of == machine.id && !point.ready && point.failed.is_none())?;
     Some(format!(
         "a point of the machine, {}, is not kept yet",
