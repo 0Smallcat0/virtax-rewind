@@ -3340,10 +3340,6 @@ impl Engine {
                     REWIND_WAITS.as_secs()
                 ))),
             })?;
-            // A rewind that was answered stands after a power loss as well.
-            layer
-                .sync()
-                .map_err(|error| NotRewound::Unknown(EngineError::from(error)))?;
         }
         tracing::info!(%volume, %live, extents, took_us = started.elapsed().as_micros(), "a volume is rewound to where its live layer was begun");
         self.shared.tell(Told::Rewound {

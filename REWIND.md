@@ -18,7 +18,7 @@ point is taken, or excluded by what a session accepts.
 | --- | --- | --- | --- |
 | 1 | worker | Looks whether the machine still stands on the point, and holds back every other order for it. | A refusal here has not touched the machine. |
 | 2 | VMM | Pauses the machine, ends what its devices have in hand, disks and nets, and answers whether all of it can go back. | From this answer until step 5 no device reads or writes the memory or the disks. |
-| 3 | storage server | Writes one record to the log of each disk's live layer: from here on the whole disk is read from the layers under it again. It refuses while a queue of the disk still runs, and syncs the log before it answers. | A write from before the rewind is in the log before this record, so it is gone. None can come after it. A disk said to be back is back after a power loss too. |
+| 3 | storage server | Writes one record to the log of each disk's live layer: from here on the whole disk is read from the layers under it again. It refuses while a queue of the disk still runs. | A write from before the rewind is in the log before this record, so it is gone. None can come after it. |
 | 4 | VMM | Memory, devices, interrupt controllers, processors and clocks go back. | An answer from before the rewind was written to the memory before this step, so it is gone too. |
 | 5 | VMM | The machine runs on. | |
 
@@ -26,6 +26,11 @@ A disk goes back by a record and not by a new layer, so the layer the machine
 writes to, the chain under it and what the cluster knows of both stay as they
 are. What was written since the point still takes its room in the pool until the
 layer is cleaned up, as any block that was written over.
+
+The record is as safe as any write of a machine here. It outlives the end of the
+storage server and of the worker's program. A loss of the host's power it
+outlives once it is in the pool, where the storage server takes it in the
+background; before that, the disk may be found as it was before the rewind.
 
 The wait in step 2 is seen to twice. The storage server answers that a queue has
 stopped only when every request it took from it has been answered, and the VMM
