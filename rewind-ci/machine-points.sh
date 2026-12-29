@@ -51,10 +51,10 @@ disks() {
     grep -q ' sectors$' <<<"$all" || { echo "no disk was read" >&2; return 1; }
     echo "$all"
 }
-# Every call starts a psql in the machine: one every 50 ms.
 # How many sectors the guest itself has written to its disks, by its own count,
 # which is in its memory and so goes back with it.
 wrote() { inside 'cat /sys/block/vd*/stat' | awk '{ n += $7 } END { print n }'; }
+# Every call starts a psql in the machine: one every 50 ms.
 coproc RIGHT { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/until-right.py" 50; }
 
 CHECK='dd if=/load bs=1M iflag=direct 2>/dev/null | sha256sum; sha256sum </dev/shm/held; cat /dev/shm/word

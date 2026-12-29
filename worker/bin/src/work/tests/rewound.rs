@@ -229,6 +229,65 @@ async fn a_machine_goes_to_any_point_kept_of_it_an_earlier_or_a_later_one() {
     bench.end().await;
 }
 
+/// A layer the disk passed over on its way back stays while a point kept
+/// stands on it, and leaves the record and the disk's chain once that point is
+/// gone; the machine goes to the points left as before.
+#[tokio::test]
+async fn a_layer_passed_over_leaves_the_record_once_no_point_stands_on_it() {
+    let bench = bench().await;
+    runs(&bench, "m-over").await;
+    for point in ["p-1", "p-2", "p-3"] {
+        captured(&bench, "m-over", point).await;
+    }
+    let root = VolumeName::from("m-over.root");
+    let over = at_the_point(&bench, "p-2").1.expect("a frozen layer");
+    let layer = LayerName::from(over.as_str());
+    let told = (
+        live(&bench, "m-over"),
+        vec![(over.clone(), vec![over.clone()])],
+    );
+    (bench.here.lock().unwrap().passed_over).insert(root.0.clone(), told);
+    (bench.local)
+        .change(|state| {
+            let known = state.layers.get_mut(&layer).expect("the point's layer");
+            known.is = crate::state::LayerIs::Frozen { whole: true };
+        })
+        .unwrap();
+    bench.local.at_the_tenth_rules();
+    rewound(&bench, "m-over", "p-1")
+        .await
+        .expect("it goes back");
+    let has = || (bench.local.state().volumes[&root].frozen).contains(&layer);
+    let out = || {
+        let done = bench.here.lock().unwrap().unchained.clone();
+        done.contains(&(root.0.clone(), vec![over.clone()]))
+    };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(has() && !out(), "a point kept stands on it");
+    (bench.local)
+        .change(|state| {
+            let gone = state
+                .points
+                .remove(&PointId::from("p-2"))
+                .expect("it is kept");
+            for disk in gone.taken.expect("it is taken").disks {
+                state.volumes.remove(&disk.volume);
+            }
+        })
+        .unwrap();
+    let since = Instant::now();
+    while has() || !out() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it is taken out");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for point in ["p-3", "p-1"] {
+        rewound(&bench, "m-over", point)
+            .await
+            .unwrap_or_else(|error| panic!("to {point}: {error:?}"));
+    }
+    bench.end().await;
+}
+
 /// Refused before anything is asked of the vmm or the storage server.
 #[tokio::test]
 async fn a_point_the_machine_does_not_stand_on_is_refused_and_nothing_is_ordered() {

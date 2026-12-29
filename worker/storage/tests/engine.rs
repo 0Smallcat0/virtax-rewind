@@ -10779,6 +10779,142 @@ fn a_volume_goes_back_to_any_point_and_forward_again_and_every_point_stays_whole
     }
 }
 
+/// The layers a volume passed over on its way back to a point are told, each
+/// once it is whole, with those it is still read from. Taken out of the chains
+/// once no point left stands on one of those, they change no read: not of the
+/// volume, after the program starts again or on another worker, and not of any
+/// point still kept, which the volume goes to as before.
+#[test]
+fn a_layer_passed_over_is_taken_out_once_no_point_is_read_from_it() {
+    struct Point {
+        chain: Vec<String>,
+        bytes: Vec<u8>,
+    }
+    let place = Place::small();
+    let size = 16 * MIB;
+    let volume = VolumeName::from("v");
+    let mut model = Model::new(size);
+    let (mut frozen, mut live, mut layers) = (Vec::<String>::new(), String::from("v-0"), 1);
+    let mut on = String::from("worker-0");
+    let record = |frozen: &[String], live: &str, on: &str| {
+        let frozen: Vec<&str> = frozen.iter().map(String::as_str).collect();
+        place.record.put("v", size, &frozen, Some(live), Some(on));
+    };
+    record(&frozen, &live, &on);
+    let mut engine = place.worker(&on);
+    let mut disk = engine.warm(&volume).expect("warm");
+    let mut points: Vec<Point> = Vec::new();
+    let mut seed = 11;
+    let (mut jumps, mut needed, mut out, mut opened) = (0, 0, 0, 0);
+    for round in 0..200u64 {
+        seed = next(seed);
+        let dice = (seed >> 33) % 100;
+        if round % 4 != 0 {
+            scribble(&mut model, &disk, seed, (dice % 40) as usize);
+        }
+        match dice {
+            0..25 => {
+                let next = format!("v-{layers}");
+                layers += 1;
+                engine
+                    .freeze(&volume, LayerName::from(next.as_str()))
+                    .expect("freeze");
+                frozen.push(std::mem::replace(&mut live, next));
+                record(&frozen, &live, &on);
+                points.push(Point {
+                    chain: frozen.clone(),
+                    bytes: model.bytes.clone(),
+                });
+                if points.len() > 4 {
+                    points.remove((seed >> 45) as usize % points.len());
+                }
+            }
+            25..50 => {
+                disk.flush().expect("a flush");
+                settle(&engine);
+                let (told_live, passed) = engine.passed_over(&volume).expect("told");
+                assert_eq!(told_live.as_str(), live);
+                for (layer, read_from) in passed.layers {
+                    let stands = |point: &Point| {
+                        point.chain.iter().any(|name| name == layer.as_str())
+                            && (point.chain.iter().rev())
+                                .find(|name| frozen.contains(name))
+                                .is_some_and(|top| {
+                                    read_from.contains(&LayerName::from(top.as_str()))
+                                })
+                    };
+                    if points.iter().any(stands) {
+                        needed += 1;
+                        continue;
+                    }
+                    frozen.retain(|name| name != layer.as_str());
+                    for point in &mut points {
+                        point.chain.retain(|name| name != layer.as_str());
+                    }
+                    record(&frozen, &live, &on);
+                    let gone = engine
+                        .unchain(&volume, std::slice::from_ref(&layer))
+                        .expect("nothing is read from it");
+                    assert_eq!(gone, vec![layer]);
+                    out += 1;
+                }
+            }
+            50..58 => {
+                disk.flush().expect("a flush");
+                settle(&engine);
+                drop(disk);
+                let _ = engine.stop();
+                if dice % 2 == 0 {
+                    on = format!("worker-{}", 1 + round % 2);
+                    record(&frozen, &live, &on);
+                }
+                engine = place.worker(&on);
+                disk = engine.warm(&volume).expect("warm again");
+                opened += 1;
+            }
+            _ if points.is_empty() => {}
+            _ => {
+                let point = &points[(seed >> 45) as usize % points.len()];
+                let to = point.chain.last().expect("a point has a layer");
+                engine
+                    .rewind(&volume, &LayerName::from(live.as_str()), &point_of(to))
+                    .expect("rewind");
+                model.bytes.clone_from(&point.bytes);
+                jumps += 1;
+            }
+        }
+        model.check(&disk);
+    }
+    println!(
+        "{jumps} rewinds, {out} layers taken out of {layers}, {needed} times one was needed still, {opened} opens"
+    );
+    assert!(jumps > 40 && out > 10 && needed > 5 && opened > 5);
+    let lowest = LayerName::from(frozen.first().expect("a frozen layer").as_str());
+    let (_, passed) = engine.passed_over(&volume).expect("told");
+    if !passed.layers.iter().any(|(layer, _)| *layer == lowest) {
+        engine
+            .unchain(&volume, std::slice::from_ref(&lowest))
+            .expect_err("it is read from, so it stays");
+    }
+    model.check(&disk);
+    disk.flush().expect("a flush");
+    settle(&engine);
+    let fresh = place.worker("worker-9");
+    for (at, point) in points.iter().enumerate() {
+        let name = format!("copy-{at}");
+        let chain: Vec<&str> = point.chain.iter().map(String::as_str).collect();
+        let live = format!("copy-{at}-0");
+        place.record.put(&name, size, &chain, Some(&live), None);
+        let copy = fresh
+            .warm(&VolumeName::from(name.as_str()))
+            .expect("warm a copy of a point");
+        Model {
+            bytes: point.bytes.clone(),
+        }
+        .check(&copy);
+    }
+}
+
 /// Rules 10: a freeze ordered only if written leaves a live layer unwritten
 /// since it was made as it is, told so, with a frozen layer under it or none,
 /// and freezes it as before when it was written. Said by the layer's own log:

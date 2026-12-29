@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use virtax_vmm as vmm;
 
+use super::passed_over::GoingBack;
 use super::{
     After, Cluster, FREEZING, Given, Hand, HeldRegion, Moment, Processes, Refused, TOLD_WARM,
     alter, fresh, lock, phase, refused, waiting,
@@ -385,6 +386,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         id: &MachineId,
         point: &PointId,
     ) -> Result<Rewound, NotBack> {
+        let _going = GoingBack::begun(&self.shared, id);
         let (found, back) = self.can_go_back(id, point)?;
         if self.still.is_none() {
             let still = self.shared.gate.hold(id);
@@ -464,6 +466,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         id: &MachineId,
         point: &PointId,
     ) -> anyhow::Result<()> {
+        let _going = GoingBack::begun(&self.shared, id);
         let state = self.parts.cluster.state();
         if (state.machines.get(id)).is_none_or(|machine| machine.wanted == Phase::Stopped) {
             // It is stopped as it is.

@@ -160,6 +160,13 @@ pub enum Order {
         volume: VolumeName,
         layers: Vec<LayerName>,
     },
+    /// Say which frozen layers of the volume, whole in the pool, no read of
+    /// it comes to since it went back to a point.
+    PassedOver {
+        volume: VolumeName,
+        /// Told again in the answer: only the one asked for last stands.
+        asked: String,
+    },
 }
 
 impl From<Order> for wire::Ordered {
@@ -281,6 +288,10 @@ fn ordered_wire(order: Order, trace: Option<virtax_program::TraceContext>) -> wi
                 volume: volume.0,
                 layers: layers.into_iter().map(|layer| layer.0).collect(),
             }),
+            Order::PassedOver { volume, asked } => O::PassedOver(wire::OrderPassedOver {
+                volume: volume.0,
+                asked,
+            }),
             Order::Delete(segments) => O::Delete(wire::OrderDelete {
                 segments: segments
                     .into_iter()
@@ -368,6 +379,10 @@ impl TryFrom<wire::Ordered> for Order {
             O::Unchain(unchain) => Order::Unchain {
                 volume: unchain.volume.into(),
                 layers: unchain.layers.into_iter().map(LayerName::from).collect(),
+            },
+            O::PassedOver(passed) => Order::PassedOver {
+                volume: passed.volume.into(),
+                asked: passed.asked,
             },
             O::Follow(follow) => Order::Follow {
                 volume: follow.volume.into(),
@@ -501,6 +516,9 @@ pub struct Heard {
     /// it changed anything of it, since it was last ordered. One that failed
     /// any other way, or whose answer never came, may have gone back.
     pub not_rewound: BTreeMap<VolumeName, String>,
+    /// What each volume here passed over on its way back to a point, asked
+    /// since it last went back.
+    pub passed: BTreeMap<VolumeName, PassedLayers>,
     /// How far each layer or point's state ordered pinned is on this worker's
     /// own disk, as the storage server last told it on this link.
     pub pinned: BTreeMap<crate::state::AnyLayer, PinnedHere>,
@@ -644,9 +662,23 @@ impl Heard {
         self.keeps_pins = false;
         self.lets_go = false;
         self.rewinds = false;
+        self.passed.clear();
         self.pinned.clear();
         self.deletes_given_back.clear();
     }
+}
+
+/// The layers of a volume that no read of it comes to, as its storage server
+/// was asked for them.
+#[derive(Debug, Clone)]
+pub struct PassedLayers {
+    /// The asking whose answer this waits for or has.
+    asked: String,
+    pub since: Instant,
+    /// Each layer, with those of the volume from which it is still read.
+    pub told: Option<BTreeMap<LayerName, BTreeSet<LayerName>>>,
+    /// Some may be told later that are not yet.
+    pub more_later: bool,
 }
 
 /// How far something ordered pinned is on this worker's own disk.
@@ -768,7 +800,8 @@ impl Order {
             | Order::LetGo { .. }
             | Order::Follow { .. }
             | Order::TakeOver { .. }
-            | Order::Unchain { .. } => true,
+            | Order::Unchain { .. }
+            | Order::PassedOver { .. } => true,
             Order::Grow { .. }
             | Order::KnownStore { .. }
             | Order::Forget(_)
@@ -804,6 +837,7 @@ impl Order {
             | Order::Unpin { .. }
             | Order::KeepLog { .. }
             | Order::Unchain { .. }
+            | Order::PassedOver { .. }
             | Order::Delete(_) => true,
             Order::Freeze { .. }
             | Order::Rewind { .. }
@@ -1087,6 +1121,20 @@ impl Hearing {
         let mut said = BTreeSet::new();
         self.change(|heard| said = std::mem::take(&mut heard.said_empty));
         for layer in said {
+            register_unless_known(cluster, self, Change::HoldsNothing { layer });
+        }
+    }
+
+    /// Has the record take `layer`, which `volume` passed over and nothing else
+    /// needs, out of every chain: once for each time it was told.
+    pub fn passed_over<C: Cluster>(&self, cluster: &C, volume: &VolumeName, layer: LayerName) {
+        let mut taken = false;
+        self.change(|heard| {
+            let told = (heard.passed.get_mut(volume)).and_then(|passed| passed.told.as_mut());
+            taken = told.is_some_and(|told| told.remove(&layer).is_some());
+        });
+        if taken {
+            tracing::info!(%volume, %layer, "the disk passed over it on its way back to a point, and nothing else is read from it: the record takes it out of every chain");
             register_unless_known(cluster, self, Change::HoldsNothing { layer });
         }
     }
@@ -1428,6 +1476,16 @@ impl Link {
             Order::Rewind { volume, .. } => self.heard.change(|heard| {
                 heard.rewound.remove(volume);
                 heard.not_rewound.remove(volume);
+                heard.passed.remove(volume);
+            }),
+            Order::PassedOver { volume, asked } => self.heard.change(|heard| {
+                let passed = PassedLayers {
+                    asked: asked.clone(),
+                    since: Instant::now(),
+                    told: None,
+                    more_later: false,
+                };
+                heard.passed.insert(volume.clone(), passed);
             }),
             Order::Freeze { .. }
             | Order::Save(_)
@@ -2202,6 +2260,26 @@ async fn hear<C: Cluster>(
                         heard.rewound.insert(volume, rewound.asked);
                     });
                 }
+                T::PassedOver(passed) => {
+                    let volume = VolumeName::from(passed.volume);
+                    heard.answered(|order| {
+                        matches!(order, Order::PassedOver { volume: ordered, asked } if *ordered == volume && *asked == passed.asked)
+                    });
+                    let layers = (passed.layers.into_iter())
+                        .map(|passed| {
+                            let read_from = passed.read_from.into_iter().map(LayerName::from);
+                            (LayerName::from(passed.layer), read_from.collect())
+                        })
+                        .collect();
+                    heard.change(|heard| {
+                        let waits = (heard.passed.get_mut(&volume))
+                            .filter(|known| known.asked == passed.asked);
+                        if let Some(known) = waits {
+                            known.told = Some(layers);
+                            known.more_later = passed.more_later;
+                        }
+                    });
+                }
                 T::Unchained(unchained) => {
                     let volume = VolumeName::from(unchained.volume);
                     let layers: BTreeSet<LayerName> =
@@ -2534,6 +2612,7 @@ fn change(told: wire::told::Told, node: &NodeName) -> Option<Change> {
         | T::Deleting(_)
         | T::Unwritten(_)
         | T::Rewound(_)
+        | T::PassedOver(_)
         | T::Unchained(_)
         | T::Empty(_)
         | T::Waiting(_)

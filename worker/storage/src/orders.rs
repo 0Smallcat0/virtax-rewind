@@ -70,6 +70,10 @@ enum Job {
         volume: VolumeName,
         layers: Vec<LayerName>,
     },
+    PassedOver {
+        volume: VolumeName,
+        asked: String,
+    },
     Save(MemoryLayerName),
     Bring(MemoryLayerName),
     Keep {
@@ -136,6 +140,7 @@ impl Job {
             | Self::Freeze { volume, .. }
             | Self::Rewind { volume, .. }
             | Self::Unchain { volume, .. }
+            | Self::PassedOver { volume, .. }
             | Self::Drop { volume, .. }
             | Self::Grow { volume, .. }
             | Self::Release(volume)
@@ -190,6 +195,12 @@ impl Job {
                             .iter()
                             .map(|layer| layer.as_str().to_owned())
                             .collect(),
+                    })
+                }
+                Self::PassedOver { volume, asked } => {
+                    crate::ordered::Order::PassedOver(crate::OrderPassedOver {
+                        volume: volume.as_str().to_owned(),
+                        asked: asked.clone(),
                     })
                 }
                 Self::Save(layer) => crate::ordered::Order::Save(crate::OrderSave {
@@ -303,6 +314,7 @@ impl Job {
             Self::Freeze { .. } => Some("freeze"),
             Self::Rewind { .. } => Some("rewind"),
             Self::Unchain { .. } => Some("unchain"),
+            Self::PassedOver { .. } => Some("passed_over"),
             Self::Save(_) => Some("save"),
             Self::Bring(_) => Some("bring"),
             Self::Keep { .. } => Some("keep"),
@@ -479,6 +491,7 @@ impl Orders {
                 asked,
             }],
             Order::Unchain { volume, layers } => vec![Job::Unchain { volume, layers }],
+            Order::PassedOver { volume, asked } => vec![Job::PassedOver { volume, asked }],
             Order::Save(layer) => vec![Job::Save(layer)],
             Order::Bring(layers) => layers.into_iter().map(Job::Bring).collect(),
             Order::Keep { point, state, seen } => {
@@ -763,6 +776,15 @@ impl Orders {
                 self.link.tell(Told::Unchained {
                     volume: volume.clone(),
                     layers: layers.clone(),
+                });
+            }
+            Job::PassedOver { volume, asked } => {
+                let (live, passed) = self.engine.passed_over(volume)?;
+                self.link.tell(Told::PassedOver {
+                    volume: volume.clone(),
+                    live,
+                    passed,
+                    asked: asked.clone(),
                 });
             }
             Job::Release(volume) => {

@@ -2409,6 +2409,9 @@ struct Here {
     /// The Rewind orders come: volume, live layer, the layer to go to, and
     /// when.
     rewound: Vec<(String, String, Option<String>, std::time::Instant)>,
+    /// What each volume passed over: its live layer, and each layer with those
+    /// it is still read from.
+    passed_over: BTreeMap<String, (String, Vec<(String, Vec<String>)>)>,
     /// Volumes whose Rewind is refused, with nothing of the disk changed.
     refuses_rewind: BTreeSet<String>,
     /// Volumes whose Rewind fails on the way: the disk may have gone back.
@@ -2757,6 +2760,21 @@ impl FakeStorage {
                     live: rewind.live,
                     to: rewind.to,
                     asked: rewind.asked,
+                }))]
+            }
+            O::PassedOver(asked) => {
+                let here = self.here.lock().unwrap();
+                let (live, layers) = (here.passed_over.get(&asked.volume))
+                    .cloned()
+                    .unwrap_or_default();
+                vec![told(wire::told::Told::PassedOver(wire::TellPassedOver {
+                    volume: asked.volume,
+                    live,
+                    layers: (layers.into_iter())
+                        .map(|(layer, read_from)| wire::PassedLayer { layer, read_from })
+                        .collect(),
+                    more_later: false,
+                    asked: asked.asked,
                 }))]
             }
             O::Unchain(unchain) => {

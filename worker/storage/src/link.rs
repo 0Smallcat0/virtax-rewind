@@ -200,6 +200,7 @@ impl Said {
             | Told::Deleting(_)
             | Told::Unwritten { .. }
             | Told::Rewound { .. }
+            | Told::PassedOver { .. }
             | Told::Unchained { .. } => {}
         }
     }

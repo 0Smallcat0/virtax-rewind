@@ -1145,6 +1145,8 @@ struct Shared<C, P> {
     /// switch is agreed is never started from its disks for want of what was
     /// sent, which a restart loses.
     arriving: Mutex<BTreeSet<MachineId>>,
+    /// The machines on their way back to a point now.
+    going_back: Mutex<BTreeSet<MachineId>>,
     /// The points asked of a run of a machine here that ended before this
     /// worker saw it end, its process gone as after this worker started
     /// again: a capture is of the run it was asked of, so none of them is
@@ -3785,6 +3787,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 arrivals: Mutex::default(),
                 unsettled: Mutex::new(arriving.clone()),
                 arriving: Mutex::new(arriving),
+                going_back: Mutex::default(),
                 untaken: Mutex::new(untaken),
                 ended_unseen: Mutex::default(),
                 named_untaken: Mutex::default(),
@@ -5431,6 +5434,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
         self.drop_removed_not_served(&state);
         self.freeze_what_the_state_froze(&state);
         self.unchain_what_the_state_dropped(&state);
+        self.take_out_what_was_passed_over(&state);
         self.make_disks(&state);
         self.route();
         self.shared
@@ -14585,6 +14589,7 @@ mod guard;
 mod laying;
 mod left_over;
 mod module_calls;
+mod passed_over;
 mod redirect;
 pub(crate) mod rewind;
 pub mod runs;

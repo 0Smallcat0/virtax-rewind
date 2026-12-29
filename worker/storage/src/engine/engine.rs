@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use super::cluster::{
-    AnyLayer, Asking, LayerName, LiveLeft, LocalLayer, MemoryLayerName, PointId, PoolName,
-    RewindTo, Segment, Told, Use, VolumeName,
+    AnyLayer, Asking, LayerName, LiveLeft, LocalLayer, MemoryLayerName, PassedOver, PointId,
+    PoolName, RewindTo, Segment, Told, Use, VolumeName,
 };
 use super::disk::{Chain, Disk};
 use super::extents::{Below, ExtentMap};
@@ -55,6 +55,22 @@ fn below(frozen: &[Arc<Layer>], to: &RewindTo) -> Option<Below> {
         Some(layer) => Below::Layer(layer.tag),
         None => Below::Nothing,
     })
+}
+
+/// The layers of `frozen` that a read comes to which finds nothing in what lies
+/// over them, and is to go on in `below`: each, from the top.
+fn read_through(frozen: &[Arc<Layer>], mut below: Below) -> Vec<Arc<Layer>> {
+    let mut read = Vec::new();
+    for layer in frozen.iter().rev() {
+        match below {
+            Below::Nothing => break,
+            Below::Layer(tag) if tag != layer.tag => continue,
+            Below::Layer(_) | Below::Next => {}
+        }
+        read.push(Arc::clone(layer));
+        below = layer.below();
+    }
+    read
 }
 
 /// Why a volume was not rewound, and what that leaves of it.
@@ -3186,9 +3202,53 @@ impl Engine {
         Layer::new(name.clone(), store, ExtentMap::default(), log)
     }
 
+    /// The frozen layers of `volume`, whole in the pool, that a rewind passed
+    /// over: no read of the volume comes to them. Each with the frozen layers
+    /// from which it is still read, by a point that has one of them as its top
+    /// layer or by what was made from it. None while a rewind they depend on is
+    /// not in the pool itself: this volume opened from there would need them.
+    pub fn passed_over(&self, volume: &VolumeName) -> Result<(LayerName, PassedOver), EngineError> {
+        let disk = self
+            .disk(volume)
+            .ok_or_else(|| EngineError::NotWarm(volume.clone()))?;
+        let chain = disk.chain();
+        let Some(live) = &chain.live else {
+            return Err(EngineError::NoLiveLayer(volume.clone()));
+        };
+        let read = read_through(&chain.frozen, live.below());
+        let passed: Vec<&Arc<Layer>> = (chain.frozen.iter())
+            .filter(|layer| !read.iter().any(|read| read.name == layer.name))
+            .collect();
+        let mut found = PassedOver::default();
+        if passed.is_empty() {
+            return Ok((live.name.clone(), found));
+        }
+        if !live.below_is_kept() || !chain.frozen.iter().all(|layer| layer.below_is_kept()) {
+            found.more_later = true;
+            return Ok((live.name.clone(), found));
+        }
+        for layer in passed {
+            if layer.phase() != Phase::Whole {
+                found.more_later = true;
+                continue;
+            }
+            let read_from = (chain.frozen.iter().enumerate())
+                .filter(|(at, from)| {
+                    read_through(&chain.frozen[..=*at], Below::Layer(from.tag))
+                        .iter()
+                        .any(|read| read.name == layer.name)
+                })
+                .map(|(_, from)| from.name.clone())
+                .collect();
+            found.layers.push((layer.name.clone(), read_from));
+        }
+        Ok((live.name.clone(), found))
+    }
+
     /// Takes `layers` out of `volume`'s chain here, as the record has: each
-    /// a frozen layer, whole in the pool and holding nothing, so that no read
-    /// of the volume changes. A layer the chain does not name (taken out
+    /// a frozen layer, whole in the pool and holding nothing, or one that a
+    /// rewind passed over ([`Engine::passed_over`]), so that no read of the
+    /// volume changes. A layer the chain does not name (taken out
     /// already, or never in it) is taken as done, so that an order given
     /// again after a restart is answered the same. Refused, with nothing
     /// changed, when one the chain names is its live layer, is not whole yet
@@ -3202,6 +3262,19 @@ impl Engine {
         layers: &[LayerName],
     ) -> Result<Vec<LayerName>, EngineError> {
         let mut out = Vec::new();
+        let chain = self.disk(volume).map(|disk| disk.chain());
+        let read = chain.as_ref().and_then(|chain| {
+            let live = chain.live.as_ref()?;
+            Some(read_through(&chain.frozen, live.below()))
+        });
+        // Whole, and no read of the volume changes without it.
+        let spare = |layer: &Arc<Layer>| {
+            let named = |other: &Arc<Layer>| other.name == layer.name;
+            let passed = (chain.as_ref().zip(read.as_ref())).is_some_and(|(chain, read)| {
+                chain.frozen.iter().any(named) && !read.iter().any(named)
+            });
+            layer.phase() == Phase::Whole && (layer.holds_nothing() || passed)
+        };
         // A pinned copy of a named layer is let go of too, once it is known
         // to hold nothing where it is open here.
         let pinned: Vec<LayerName> = layers
@@ -3222,7 +3295,7 @@ impl Engine {
                     ))
                 })?,
             };
-            if layer.phase() != Phase::Whole || !layer.holds_nothing() {
+            if !spare(&layer) {
                 return Err(EngineError::Invalid(format!(
                     "pinned layer {name} is not whole and empty here ({:?}, {} extents): it stays pinned and volume {volume}'s chain is left as it is",
                     layer.phase(),
@@ -3245,7 +3318,7 @@ impl Engine {
                 .iter()
                 .filter(|layer| layers.contains(&layer.name))
             {
-                if layer.phase() != Phase::Whole || !layer.holds_nothing() {
+                if !spare(layer) {
                     return Err(EngineError::Invalid(format!(
                         "layer {} of volume {volume} is not whole and empty here ({:?}, {} extents): it is not taken out of its chain",
                         layer.name,
@@ -3263,14 +3336,14 @@ impl Engine {
                     .cloned()
                     .collect();
                 disk.replace(Chain::new(chain.live.clone(), frozen));
-                tracing::info!(%volume, layers = ?out, "empty frozen layers are taken out of a volume's chain, as the record has");
+                tracing::info!(%volume, layers = ?out, "frozen layers nothing is read from are taken out of a volume's chain, as the record has");
             }
         }
         if self.unfollow_chain(volume, layers) {
             tracing::info!(%volume, ?layers, "a follow naming layers the record took out of the volume's chain is let go of, to be made again from the record");
         }
         if !pinned.is_empty() {
-            tracing::info!(%volume, layers = ?pinned, "pinned copies of empty layers the record took out of the volume's chain are let go of");
+            tracing::info!(%volume, layers = ?pinned, "pinned copies of layers the record took out of the volume's chain are let go of");
             self.unpin(&pinned.into_iter().map(AnyLayer::Disk).collect::<Vec<_>>());
         }
         Ok(out)
@@ -3372,6 +3445,7 @@ impl Engine {
                     REWIND_WAITS.as_secs()
                 ))),
             })?;
+            layer.has_gone_back();
         }
         tracing::info!(%volume, %live, ?to, extents, took_us = started.elapsed().as_micros(), "a volume is rewound");
         Ok(())

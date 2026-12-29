@@ -86,6 +86,9 @@ pub struct Layer {
     kept_given_back_for_room: std::sync::atomic::AtomicU64,
     last_read: std::sync::atomic::AtomicU64,
     written: std::sync::atomic::AtomicU64,
+    /// An end of the log with the record in it that says what is under this
+    /// layer, if that is not the next one: 0 while it is.
+    went_back: std::sync::atomic::AtomicU64,
     spent: [std::sync::atomic::AtomicU64; 4],
     throttled: std::sync::atomic::AtomicBool,
     /// Whether the push waits for the pool to grant the log a segment.
@@ -761,6 +764,10 @@ impl Layer {
         // holds already is no write of this run.
         let opened_at = log.end;
         map.count_in(store.segment_size());
+        let went_back = match map.below() {
+            Below::Next => 0,
+            Below::Layer(_) | Below::Nothing => log.end,
+        };
         Arc::new(Self {
             tag: tag(name.as_str()),
             name,
@@ -777,6 +784,7 @@ impl Layer {
             kept_given_back_for_room: std::sync::atomic::AtomicU64::new(0),
             last_read: std::sync::atomic::AtomicU64::new(now_ms()),
             written: std::sync::atomic::AtomicU64::new(0),
+            went_back: std::sync::atomic::AtomicU64::new(went_back),
             spent: Default::default(),
             throttled: std::sync::atomic::AtomicBool::new(false),
             starved: std::sync::atomic::AtomicBool::new(false),
@@ -1748,6 +1756,30 @@ impl Layer {
 
     pub fn extents(&self) -> usize {
         self.map.read().map(|map| map.len()).unwrap_or(0)
+    }
+
+    /// What a sector the layer does not hold is read from.
+    pub fn below(&self) -> Below {
+        self.map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .below()
+    }
+
+    /// The record of a rewind is in the log, somewhere before its end.
+    pub(super) fn has_gone_back(&self) {
+        let end = self.log().end;
+        self.went_back
+            .store(end, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether what [`Layer::below`] says is in the pool too, so that no
+    /// opening of this layer finds what was under it before.
+    pub(super) fn below_is_kept(&self) -> bool {
+        let log = self.log();
+        log.phase == Phase::Whole
+            || log.phase == Phase::Live
+                && log.pushed >= self.went_back.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Whether the layer's map has no extent at all (no sector written,

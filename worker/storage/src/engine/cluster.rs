@@ -150,6 +150,16 @@ impl Segment {
     }
 }
 
+/// The frozen layers of a volume that no read of it comes to any more.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PassedOver {
+    /// Each, with the frozen layers from which it is still read: a volume
+    /// that has one of those as its top layer of this chain needs it.
+    pub layers: Vec<(LayerName, Vec<LayerName>)>,
+    /// A rewind, or a layer it passed, is not whole in the pool yet.
+    pub more_later: bool,
+}
+
 /// Where a volume is taken back to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RewindTo {
@@ -191,6 +201,13 @@ pub enum Told {
         volume: VolumeName,
         live: LayerName,
         to: RewindTo,
+        asked: String,
+    },
+    /// Which layers of `volume`, writing to `live`, a rewind passed over.
+    PassedOver {
+        volume: VolumeName,
+        live: LayerName,
+        passed: PassedOver,
         asked: String,
     },
     /// Frozen disk layers whole in the pool that hold nothing: no extent at
