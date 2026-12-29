@@ -58,6 +58,29 @@ if wanted first; then
         fuzz "first-keep-$guest" --guest "$build/$guest" --reset keep --seconds 10
         fuzz "first-lazy-$guest" --guest "$build/$guest" --reset lazy --seconds 10
     done
+    # Without the count of the pages there, those written and not yet kept stay
+    # as they are; the comparison has to see that.
+    kept=worker/vmm/src/vm/kept.rs
+    sed -i 's/held == Some(self.pages.len() as u64)/held.is_some()/' "$kept"
+    if git diff --quiet -- "$kept"; then
+        echo "no-count changes nothing"
+        failed="$failed no-count"
+    else
+        sound=$fuzzer
+        fuzzer=$(built)
+        if sudo timeout 600 "$fuzzer" --out "$out/no-count" --guest "$build/planted" --reset compare --executions 100 >"$out/no-count.log" 2>&1 ||
+            ! grep -m1 -E '^execution [0-9]+: ' "$out/no-count.log"; then
+            tail -5 "$out/no-count.log" | cut -c1-600
+            echo "SURVIVED no-count"
+            failed="$failed no-count"
+        else
+            echo "KILLED no-count"
+            sudo chown -R "$USER" "$out/no-count"
+        fi
+        git restore -- "$kept"
+        fuzzer=$sound
+        [[ "$(built)" == "$sound" ]]
+    fi
 fi
 
 # The planted bug, each way with the same seeds. A rewind and a start give the
