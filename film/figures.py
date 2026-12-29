@@ -5,6 +5,8 @@ A kind of run is a directory results/KIND-RUN. The one taken is
   1. what FILM_RUNS names ("rate=123 machine-demo=456"), if it does;
   2. the first that the README links and that has the file asked for;
   3. the one with the highest number, if the README links none.
+The fuzzer's may be called fuzz-film or fuzz-linux, and hold a directory for
+each seed (seed-N); "fuzz=RUN" and "seed=N" choose among them.
 README and results are read in FILM_FROM: film/render.sh puts those of main
 there, and beside them the runs that only this branch has."""
 import csv
@@ -44,14 +46,15 @@ def plain():
 
 
 class Run:
-    def __init__(self, kind, number, path, linked):
+    def __init__(self, kind, number, path, linked, sub=""):
         self.kind, self.number, self.path, self.linked = kind, number, path, linked
+        self.sub = sub and sub + "/"
 
     def file(self, name):
         return os.path.join(self.path, name)
 
     def name(self, name):
-        return f"results/{self.kind}-{self.number}/{name}"
+        return f"results/{self.kind}-{self.number}/{self.sub}{name}"
 
     def rows(self, name, names=None):
         with open(self.file(name), encoding="utf-8", newline="") as file:
@@ -82,6 +85,24 @@ def run(kind, needs):
     else:
         return None
     return Run(kind, number, there[number], number in linked)
+
+
+def fuzz_runs():
+    """The fuzzer's run, as one Run for each directory of it with recordings:
+    its own, or those of its seeds."""
+    there = {}
+    for path in glob.glob(os.path.join(FROM, "results", "fuzz-*")):
+        kind, number = re.fullmatch(r"(.*?)-?(\d*)", os.path.basename(path)).groups()
+        if kind not in ("fuzz-film", "fuzz-linux") or not number:
+            continue
+        for sub in ["", *sorted(os.path.basename(d) for d in glob.glob(os.path.join(path, "seed-*")))]:
+            inside = os.path.join(path, sub) if sub else path
+            if glob.glob(os.path.join(inside, "*.cast")) and os.path.exists(os.path.join(inside, "bugs.csv")):
+                there.setdefault(number, []).append((kind, sub, inside))
+    linked = [n for text in documents() for n in re.findall(r"results/fuzz-(?:film|linux)-(\d+)\b", text) if n in there]
+    number = FORCED.get("fuzz") or (linked or sorted(there, key=int)[-1:] or [None])[0]
+    assert number in there, f"no recordings of the fuzzer's run {number}"
+    return [Run(kind, number, inside, number in linked, sub) for kind, sub, inside in there[number]]
 
 
 def in_readme(words):
@@ -157,13 +178,20 @@ class MachineRate:
         self.took = {way: [float(r["answers_ms"]) for r in rows
                            if r["way"] == way and int(r["written_mib"]) == self.mib] for way in self.ways}
         self.times = len(self.took["rewind"])
+        # The new machine's disk copied before the clock runs: shown as soon as the README has it.
+        self.with_ready = "ready" in self.ways and in_readme(self.words("ready"))
+
+    def words(self, way):
+        return f"{self.median(way)} ({p95(self.took[way]):.1f})"
 
     def note(self, where):
-        for way, words in (("rewind", "vx machine rewind"), ("start", "a machine from the point")):
-            value = f"{statistics.median(self.took[way]):.1f}"
-            shown(where, f"median ms to the right answer, {words}, {self.mib} MiB written", value, self.run,
-                  "machine-rate.csv", f"{value} ({p95(self.took[way]):.1f})")
-        for way in set(self.ways) - {"rewind", "start"}:
+        ways = {"rewind": "vx machine rewind", "start": "a machine from the point"}
+        if self.with_ready:
+            ways["ready"] = "a machine from the point, its disk copied beforehand"
+        for way, words in ways.items():
+            shown(where, f"median ms to the right answer, {words}, {self.mib} MiB written", self.median(way), self.run,
+                  "machine-rate.csv", self.words(way))
+        for way in set(self.ways) - set(ways):
             shown(where, f"NOT SHOWN: a way called {way}", f"{statistics.median(self.took[way]):.1f}", self.run,
                   "machine-rate.csv")
         shown(where, "rounds of each way", self.times, self.run, "machine-rate.csv", f"{self.times} times each")

@@ -11,8 +11,7 @@ import figures
 import replay
 
 HERE = figures.HERE
-# Bugs by the commit that mended them.
-KNOWN_AS = {"be383effaee3": "CVE-2024-26982"}
+KNOWN_AS = replay.KNOWN_AS
 
 
 def marks(take):
@@ -72,6 +71,7 @@ def shop():
     done, place = when("is back at the point", place)
     again, place = when(r"\$\S* curl", place)
     same, _ = when(r"\$\S* vx machine get", place)
+    over = said[-1][0] + 0.5
     held = re.search(r"held still for ([\d.]+) ms", whole)[1]
     right = re.search(r"(\d+) ms from the command", whole)[1]
     took = re.search(r"(\d+) ms for the command", whole)
@@ -82,19 +82,20 @@ def shop():
     rate.note(where)
     command = f"The command took {took[1]} ms, and the machine" if took else "The machine"
     way, captions = slowly([
-        (begin, 5.5, "A shop in one machine of a Virtax server: Postgres and a web server\n"
-                     "behind a public port. curl asks from outside of the server."),
-        (point, 4, "A point is taken while it runs: its memory and its disk at one instant."),
-        (sells, 4, "It goes on selling."),
-        (lost, 5.5, "Somebody deletes the files of the database, and kills it.\nThe shop is broken."),
+        (begin, 5, "A shop in one machine of a Virtax server: Postgres and a web server\n"
+                   "behind a public port. curl asks from outside of the server."),
+        (point, 3.5, "A point is taken while it runs: its memory and its disk at one instant."),
+        (sells, 2.5, "It goes on selling."),
+        (lost, 4.5, "Somebody deletes the files of the database, and kills it.\nThe shop is broken."),
         (back, 2, "One command, for the same machine."),
-        (done, 6.5, f"{command} was held still for {held} ms.\n"
-                    f"{right} ms after the command the shop gave its right answer again."),
-        (again, 4.5, "The same address, with the rows of the point. The shop goes on selling."),
-        (same, 8, "The same machine. Its id, address and public port were never let go.\n"
-                  f"With a small web server, {rate.times} times each: the right answer after {rate.median('rewind')} ms\n"
-                  f"in the median, and after {rate.median('start')} ms from a new machine, as Virtax v0.1.25 does it."),
-    ], said[-1][0] + 0.5)
+        (done, 6, f"{command} was held still for {held} ms.\n"
+                  f"{right} ms after the command the shop gave its right answer again."),
+        (again, 3.5, "The same address, with the rows of the point. The shop goes on selling."),
+        (same, 3.5, "The same machine. Its id, address and public port were never let go."),
+        (over, 7, f"With a small web server, {rate.times} times each: the right answer after {rate.median('rewind')} ms in the\n"
+                  f"median. From a new machine, as Virtax v0.1.25 does it, after {rate.median('start')} ms"
+                  + (f",\nor {rate.median('ready')} ms with the copy of its disk made beforehand." if rate.with_ready else ".")),
+    ], over)
     return {
         "title": "vx machine rewind, on a real server",
         "run": of(run),
@@ -130,8 +131,10 @@ def goes_back():
 def wiped():
     m = marks("wipe")
     begin = m["begin"]
-    way = [[begin, m["images"], 1], [m["fsck"], m["end"], 1]]
-    skipped = m["fsck"] - m["images"]
+    # With the shop before it there is no time left for the two files of the disk.
+    way = [[begin, m["images"], 1], [m["images"], m["images"] + 1, 0]]
+    if not figures.WITH_MACHINE:
+        way[1:] = [[m["fsck"], m["end"], 1]]
     on = lambda name, more=0: m[name] - begin + more
     return {
         "title": "The guest wipes its own disk",
@@ -148,10 +151,10 @@ def wiped():
             [on("rewind"), "The rewind. This one is held to compare every page of the memory\n"
                            "and every sector of the disk with the point; its times leave that out."],
             [on("again"), "The same shell in the same VMM process, and the file is there."],
-            [m["fsck"] - begin - skipped,
+            [m["images"] - begin,
              "The disk at the point and the disk after the rewind.\n"
              "e2fsck replays the journal, as after a power cut, and then finds nothing wrong."],
-        ],
+        ][:6 if figures.WITH_MACHINE else 7],
     }
 
 
@@ -189,14 +192,8 @@ def counters():
 
 
 def found():
-    run, where = figures.run("fuzz-film", "*.cast"), "found"
-    bugs, sides = run.rows("bugs.csv"), {}
-    for row in bugs:
-        side = re.search(r"-(rewind|start)-(\d+)$", row["name"])
-        sides.setdefault((row["execution"], row["fix"]), {})[side[1]] = row
-        seed = side[2]
-    both = [pair for pair in sides.values() if len(pair) == 2]
-    pair = max(both, key=lambda pair: float(pair["start"]["seconds"]))
+    (run, pair), where = replay.bug(), "found"
+    seed = replay.side(pair["rewind"])[1]
     inputs, fix = int(pair["rewind"]["execution"]), pair["rewind"]["fix"][:12]
     soon, late = (float(pair[side]["seconds"]) for side in ("rewind", "start"))
 
@@ -209,27 +206,30 @@ def found():
     quick, slow = said(soon, "rewind"), said(late, "start")
     figures.shown(where, "at input", f"{inputs:,}", run, "bugs.csv", f"{inputs:,}")
     for row in run.rows("campaign.csv"):
-        figures.shown(where, f"{row['name']}: inputs a second; longest input {int(row['longest_us']) / 1e3:.0f} ms; "
-                      f"hangs {row.get('hangs', 'not in the file')}", row["per_second"], run, "campaign.csv")
-    lead, real = 6, max(8, soon + 7)
-    fast = max(1, math.ceil((late - real) / 13))
-    there = lead + real + (late - real) / fast
+        if replay.side(row)[1] == seed:
+            figures.shown(where, f"{row['name']}: inputs a second; longest input {int(row['longest_us']) / 1e3:.0f} ms; "
+                          f"hangs {row.get('hangs', 'not in the file')}", row["per_second"], run, "campaign.csv")
+    # At its own speed, if the quick side is done in 8 s; then 7 s to read of it.
+    lead, first = 6, max(1, math.ceil(soon / 8))
+    real = min(late, max(8, soon + 7 * first))
+    fast = max(first, math.ceil((late - real) / 13))
+    there = lead + real / first + (late - real) / fast
     return {
         "title": "A fuzzer finds a bug of the Linux kernel again",
         "run": of(run),
         "panes": [
             {"name": "rewind in place", "cast": "fuzz-rewind", "clock": 0,
-             "way": [[0, lead, 0], [0, soon, 1], [soon, soon + there + 7 - lead - soon, 0]]},
+             "way": [[0, lead, 0], [0, soon, first], [soon, soon + there + 7 - lead - soon / first, 0]]},
             {"name": "a machine started for each input", "cast": "fuzz-start", "clock": 0,
-             "way": [[0, lead, 0], [0, real, 1], [real, late, fast], [late, late + 7, 0]]},
+             "way": [[0, lead, 0], [0, real, first], [real, late, fast], [late, late + 7, 0]]},
         ],
         "captions": [
             [0, "Each input is a mutated squashfs image that a Linux 6.6 guest mounts and reads.\n"
                 "Then the guest goes back to the point. The two ways ran one after the other\n"
                 f"on one runner, with the same seed ({seed}) and so the same inputs."],
-            [lead + soon, f"Input {inputs:,} crashes the kernel, after {quick}. The bug is public and fixed:\n"
+            [lead + soon / first, f"Input {inputs:,} crashes the kernel, after {quick}. The bug is public and fixed:\n"
                           f"{fix}, \u201c{pair['rewind']['subject']}\u201d."],
-            [lead + real, f"The other way goes on, at {fast} times the speed; its clock is the real one."],
+            [lead + real / first, f"The other way goes on, at {fast} times the speed; its clock is the real one."],
             [there, f"The same input, the same crash: after {slow} against {quick}."
                     + (f"\nThe bug is {KNOWN_AS[fix]}." if fix in KNOWN_AS else "")],
         ],

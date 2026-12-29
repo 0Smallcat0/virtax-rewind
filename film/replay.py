@@ -12,6 +12,8 @@ import figures
 HERE = figures.HERE
 MADE = os.path.join(HERE, "made")
 COLUMNS = 50
+# Bugs by the commit that mended them.
+KNOWN_AS = {"be383effaee3": "CVE-2024-26982"}
 
 
 def write(name, columns, rows, events):
@@ -72,25 +74,49 @@ def counters(rate):
         write(f"rate-{side}", 44 if disk else 41, 12, events)
 
 
+def side(row):
+    """The way and the seed of a campaign, out of its name."""
+    found = re.search(r"-(rewind|start)-(\d+)$", row["name"])
+    return found.groups() if found else (None, None)
+
+
+def bug():
+    """The crash the film shows, as found both ways on one runner, and its run:
+    with a seed that has recordings, the one the README has the times of, or
+    else the bug with a name of its own and the lowest seed."""
+    pairs = {}
+    for at, run in enumerate(figures.fuzz_runs()):
+        for row in run.rows("bugs.csv"):
+            way, seed = side(row)
+            if way and seed == figures.FORCED.get("seed", seed) and os.path.exists(run.file(row["name"] + ".cast")):
+                pair = pairs.setdefault((int(seed), int(row["execution"]), row["fix"], at), (run, {}))[1]
+                pair.setdefault(way, row)
+
+    def rank(key):
+        times = [float(row["seconds"]) for row in pairs[key][1].values()]
+        told = all(any(figures.in_readme(f"{t:.{n}f} s") for n in (0, 1, 2)) for t in times)
+        return not told, key[2][:12] not in KNOWN_AS, key
+    return pairs[min((key for key in pairs if len(pairs[key][1]) == 2), key=rank)]
+
+
 def fuzz():
     """The recordings of the fuzzer's campaigns, their long lines broken
     between words for the narrower picture."""
-    run = figures.run("fuzz-film", "*.cast")
-    for name in os.listdir(run.path):
-        if side := re.search(r"-(rewind|start)-\d+\.cast$", name):
-            events = []
-            for at, _, text in figures.cast(run.file(name))[1]:
-                lines = []
-                for line in text.rstrip().split("\r\n"):
-                    line = re.sub(r"^   ", "", line)
-                    inner = " " * (len(line) - len(line.lstrip()) + 2)
-                    lines += textwrap.wrap(line, COLUMNS, subsequent_indent=inner, drop_whitespace=True,
-                                           initial_indent="") if len(line) > COLUMNS else [line]
-                shown = "\r\n".join(lines)
-                if "CRASH" in shown:
-                    shown = f"\x1b[31m{shown}\x1b[0m"
-                events.append((at, "\r\n" + shown))
-            write(f"fuzz-{side[1]}", COLUMNS, 18, [(0, "\x1b[?25l"), *events])
+    run, pair = bug()
+    for way, row in pair.items():
+        events = []
+        for at, _, text in figures.cast(run.file(row["name"] + ".cast"))[1]:
+            lines = []
+            for line in text.rstrip().split("\r\n"):
+                line = re.sub(r"^   ", "", line)
+                inner = " " * (len(line) - len(line.lstrip()) + 2)
+                lines += textwrap.wrap(line, COLUMNS, subsequent_indent=inner, drop_whitespace=True,
+                                       initial_indent="") if len(line) > COLUMNS else [line]
+            shown = "\r\n".join(lines)
+            if "CRASH" in shown:
+                shown = f"\x1b[31m{shown}\x1b[0m"
+            events.append((at, "\r\n" + shown))
+        write(f"fuzz-{way}", COLUMNS, 18, [(0, "\x1b[?25l"), *events])
 
 
 def demo():
