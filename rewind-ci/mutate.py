@@ -77,8 +77,8 @@ MUTATIONS = {
     ),
     "unknown": (
         "worker/bin/src/work/rewind.rs",
-        "                (error, at == 0 && refused)\n",
-        "                let _ = refused;\n                (error, at == 0)\n",
+        "map_err(|(error, untouched)| (error, at == 0 && untouched))?;\n",
+        "map_err(|(error, _)| (error, at == 0))?;\n",
         "machine-cut",
         "FAILED: the storage server .*, the storage killed, .*: it ran on",
     ),
@@ -127,7 +127,7 @@ MUTATIONS = {
     "across-disks": (
         "worker/storage/src/engine/engine.rs",
         "            let back = [aside.as_slice(), back.as_slice()].concat();\n",
-        "            let back = [&[], back.as_slice()].concat();\n",
+        "            let back = [&aside[..0], back.as_slice()].concat();\n",
         "machine-tree",
         "FAILED: the first machine: (the machine does not answer|the machine is not at b1|the disks are not those of b1)",
     ),
