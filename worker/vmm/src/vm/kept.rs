@@ -122,15 +122,20 @@ impl Kept {
 
     /// Takes the memory back to the point: every page of it that is not the
     /// point's is either copied over or given back. Nothing else may touch
-    /// the memory meanwhile.
+    /// the memory meanwhile. `held`: how many pages the machine's own layer
+    /// has, if that is known.
     pub fn back(
         &mut self,
         control: &Control,
         region: &RegionName,
         memory: &Memory,
         guest: &GuestMemoryMmap,
+        held: Option<u64>,
     ) -> anyhow::Result<Back> {
         let size = memory.size();
+        // Every page kept is in the own layer, so with no more there than those
+        // there is none to give back, and no need to ask for each gap.
+        let only_kept = held == Some(self.pages.len() as u64);
         let told = match self.is_told() {
             true => Some(control.written(region, size)??),
             false => None,
@@ -163,15 +168,18 @@ impl Kept {
             let idle = self.pages.iter().filter(|page| page.idle >= IDLE);
             self.idle.extend(idle.map(|page| page.index));
         }
+        let kept = self.pages.len();
         self.pages.retain(|page| page.idle < IDLE);
-        let mut from = 0;
-        for page in &self.pages {
-            if page.index > from {
-                back.dropped += memory.release(from, page.index - from)?;
+        if !only_kept || self.pages.len() < kept {
+            let mut from = 0;
+            for page in &self.pages {
+                if page.index > from {
+                    back.dropped += memory.release(from, page.index - from)?;
+                }
+                from = page.index + 1;
             }
-            from = page.index + 1;
+            back.dropped += memory.release(from, size.0 / PAGE - from)?;
         }
-        back.dropped += memory.release(from, size.0 / PAGE - from)?;
 
         // From here on the memory is the point's, so the pages learned of are
         // read as they were then.
@@ -184,6 +192,8 @@ impl Kept {
             let at = place(guest, index * PAGE).context("a page of no memory was written")?;
             let mut point = Box::new([0; BYTES]);
             guest.read_slice(&mut point[..], at)?;
+            // Written once, with what it holds, it is in the own layer again.
+            guest.write_slice(&point[..1], at)?;
             self.pages.push(Page {
                 index,
                 at,

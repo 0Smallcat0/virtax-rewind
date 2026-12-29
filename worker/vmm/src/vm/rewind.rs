@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
-use virtax_host_module::{Control, Memory, MemoryLayerName, MemoryName, RegionName};
+use virtax_host_module::{Control, Memory, MemoryLayerName, MemoryName, PAGE, RegionName};
 
 use super::{
     Backing, Built, How, Setup, Shape, Vm, Wanted, arch, comeback, hotplug, kept, lock, memory,
@@ -64,7 +64,9 @@ pub struct Session {
 }
 
 impl Source {
-    fn check(&self, own: &MemoryLayerName) -> anyhow::Result<()> {
+    /// How many pages its own layer has, if it can tell: not when some are
+    /// put away.
+    fn check(&self, own: &MemoryLayerName) -> anyhow::Result<Option<u64>> {
         let rows = self
             .control
             .regions()?
@@ -82,7 +84,7 @@ impl Source {
                 && &row.own == own,
             "memory changed or frozen again since the point"
         );
-        Ok(())
+        Ok((row.away.0 == 0).then_some(row.held.0 / PAGE))
     }
 }
 
@@ -281,12 +283,13 @@ impl Vm {
         let start = Instant::now();
         // The machine has one such register, whichever processor is asked.
         self.with_vcpus(|_, cpus| arch::rewind_wall_clock(cpus[0], &state.processors[0]))?;
-        source.check(&point.own)?;
+        let held = source.check(&point.own)?;
         let back = kept.back(
             &source.control,
             &source.region,
             &source.memory,
             &self.maker.guest,
+            held,
         )?;
         times.pages = back.dropped + back.copied;
         times.copied = back.copied;
