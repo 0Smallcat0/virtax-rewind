@@ -1,12 +1,14 @@
 #!/bin/bash
-# Runs the tests of the packages named in FILTER that need no machine, as
-# "-p virtax-storage"; words after "--" choose among them. ROUNDS times over,
-# each round's failures said.
+# Runs the tests of the packages named in FILTER, as "-p virtax-storage"; words
+# after "--" choose among them, "--ignored" those that need /dev/kvm. ROUNDS
+# times over, each round's failures said.
 set -euo pipefail
 source rewind-ci/tools.sh
 out="$RUNNER_TEMP/results"
 # fsck.erofs, which tests of the VMM read an image with.
 sudo apt-get install -y -q erofs-utils >"$out/apt.log" 2>&1
+# The tests that need /dev/kvm are run as the runner's user too.
+[ ! -e /dev/kvm ] || sudo chmod a+rw /dev/kvm
 rc=0
 for round in $(seq "${ROUNDS:-1}"); do
     log="$out/tests-$round.log"

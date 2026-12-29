@@ -139,12 +139,13 @@ for by in ("points_between", "written_mib"):
         print(*said, sep=", ")
 END
 
-# A new machine from point $1, compared with the point.
+# A new machine from point $1, compared with the point. It has the name of the
+# first one: under another its init would write that name to its disk.
 new_from() {
     local copy new
     copy=$(vx disk copy "$(vx point get "${POINT[$1]}" --json | jq -r '.disks[] | select(.name == "boot") | .disk')" --name "new-$1" --json | id)
     vx disk wait "$copy" >/dev/null
-    new=$(vx machine create "$copy" --point "${POINT[$1]}" --name "new-$1" --net "eth0=$NET" --json | id)
+    new=$(vx machine create "$copy" --point "${POINT[$1]}" --name shop --net "eth0=$NET" --json | id)
     vx machine wait "$new" running >/dev/null
     M=$new is_at "$1" "a new machine from point $1, $2"
     echo "a new machine from point $1, $2: every block, the memory, the rows and the programs are the point's"

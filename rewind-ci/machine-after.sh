@@ -69,7 +69,7 @@ for round in $(seq "$rounds"); do
     data=$(vx disk copy "$(disk_of "$after" data)" --name "new-data-$round" --json | id)
     vx disk wait "$boot" >/dev/null
     vx disk wait "$data" >/dev/null
-    new=$(vx machine create "$boot" --point "$after" --name "new-$round" --net "eth0=$NET" --block "data=$data" --json | id)
+    new=$(vx machine create "$boot" --point "$after" --name after --net "eth0=$NET" --block "data=$data" --json | id)
     vx machine wait "$new" running >/dev/null || fail "round $round: the new machine does not run"
     t4=$(now_ms)
     same "${was[$to]}" "$(M=$new stands "round $round, the new machine")" "round $round: the new machine is not at the point"

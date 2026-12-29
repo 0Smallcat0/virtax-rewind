@@ -139,14 +139,15 @@ taken 6
 go 1 "to the first"
 go 6 "to one taken after all this"
 go 2 "to the second"
-# Machine from point $1.
+# A new machine from point $1. It has the name of the first one: under another its
+# init would write that name to its disk.
 new_from() {
     local boot data new
     boot=$(vx disk copy "$(vx point get "${POINT[$1]}" --json | jq -r '.disks[] | select(.name == "boot") | .disk')" --name "new-boot-$1" --json | id)
     data=$(vx disk copy "$(vx point get "${POINT[$1]}" --json | jq -r '.disks[] | select(.name == "data") | .disk')" --name "new-data-$1" --json | id)
     vx disk wait "$boot" >/dev/null
     vx disk wait "$data" >/dev/null
-    new=$(vx machine create "$boot" --point "${POINT[$1]}" --name "new-$1" --net "eth0=$NET" --block "data=$data" --json | id)
+    new=$(vx machine create "$boot" --point "${POINT[$1]}" --name kept --net "eth0=$NET" --block "data=$data" --json | id)
     vx machine wait "$new" running >/dev/null
     M=$new is_at "$1" "a new machine"
     vx machine stop "$new" --wait >/dev/null
