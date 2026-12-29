@@ -1,0 +1,21 @@
+dc08cf7e71442858368fd5d87044a6e1e925a16b etharp: restore missing etharp_input length check
+d5523bbfd1c4c3aacf6b78888a133d301120fada ip4: Add length check in ip4_input
+b079393117b95beed27e68d2aa11ed25798a5429 ip6: Add length check in ip6_input
+102f8ffb151e146c609d4f315dc78c587cb7ad66 ip4: Verify packet len before reading UDP header
+73d2c4f12872c3f27d910ee09c9c26f28fadee6b ip6: Extract extension header length check to helper
+91036878c158470a5d076c774c543e8872138295 ip6: Add length check for extension options
+3d896ba0a37ff3ce73270ca5e230707fe47f60e3 tcp_in: Add bounds check for next option byte
+3b94c1abb752ae416be47452b9c8c4a62a7eba22 tcp: fix receiving out-of-window segment with TCP_QUEUE_OOSEQ==1
+777e6d40d510a3de4357a268532f6b5bcc039037 tcp: fix Denial-of-Service via FIN-copy after window trimming in tcp_receive()
+6a3a9442077b05e961e6ab42e599255d0c98af8d tcp_in: implement missing seqno cecks in SYN_RCVD state + add unit test
+e98415014aca66ef0daefded8020763b9279a3b2 snmp: bound pbuf-stream copy by the bytes after the pbuf offset
+315de84e79245a0c0f2ae4329ca6602b9f42fb1c netbiosns: fix netbiosns_name_decode reading oob of the receive buffer
+3a3182b05ee4c381fd79f8b184e3fccab23c9ba7 mdns: reject too short SRV records
+ab2f69c7d8980c01cdd67ed4b23ac61118ed0205 mdns: Fix copying of invalid search result domains
+73b45e264293d5aa441fdc3e29f8a598ccfc6499 dhcp: fixed out-of-bounds read if a single DHCP option spans over more than 2 pbufs
+78dca753de578bf3ad0fd594496e3ba03644e2b8 snmp: fix some oid bounds checks with asserts disabled
+0a65e654943c7e91c8f1129513572e99072ef142 nd6: Parse options instead of only using first
+3d1c9bff532779bfdcf6fde3eb9615fb00652e60 nd6: ensure nd6_get_destination_mtu never returns < IP6_MIN_MTU_LENGTH
+d08f4773edd0182b7910fc8f046eed82ffcd67c9 Verify min MTU for IPv6 packet too big
+56b29f8bcfaefe2974dca67bde16cc7c391feaeb ip4_frag/ip6_frag: fix potential NULL-pointer access on memory errors
+8e92e1185f71106fd2fa541fb219c5d04644c742 ip4: fix fragmentation bug when new mtu is set

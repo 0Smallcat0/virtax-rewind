@@ -1,0 +1,44 @@
+#!/bin/bash
+# Times a release by the size of the memory on the module of v0.1.25 and on the
+# one of this tree, then runs proof b on this tree's.
+set -euo pipefail
+out="$RUNNER_TEMP/results"
+since=$(date '+%Y-%m-%d %H:%M:%S')
+
+source rewind-ci/module.sh
+sweep() {
+    sudo timeout 600 "$frozen" --ignored --nocapture --exact a_release_is_timed_by_size_and_by_pages_written >"$out/sweep-$1.log" 2>&1 || {
+        grep -v '^sweep_ns' "$out/sweep-$1.log" | tail -30
+        exit 1
+    }
+    { echo mib,dirty,round,release_ns; grep '^sweep_ns' "$out/sweep-$1.log" | cut -d' ' -f2- | tr ' ' ','; } >"$out/sweep-$1.csv"
+    test "$(wc -l <"$out/sweep-$1.csv")" -eq 1601
+}
+
+frozen=$(cargo test --locked -p virtax-vmm --test frozen --no-run --message-format=json-render-diagnostics | executable frozen)
+cargo test --locked -p virtax-host-module --test memory --no-run --message-format=json-render-diagnostics >"$RUNNER_TEMP/shipped.json"
+shipped=$(module <"$RUNNER_TEMP/shipped.json")
+test -f "$shipped"
+
+sudo systemctl stop 'virtax*'
+grep '^virtax_host ' /proc/modules
+sweep installed
+load "$shipped"
+sweep tree
+python3 - "$out" <<'PY'
+import csv, statistics, sys
+def read(which):
+    times = {}
+    for row in csv.DictReader(open(f"{sys.argv[1]}/sweep-{which}.csv")):
+        times.setdefault((int(row["mib"]), int(row["dirty"])), []).append(int(row["release_ns"]))
+    return times
+before, after = read("installed"), read("tree")
+print("table MiB dirty installed_median_us tree_median_us installed_p95_us tree_p95_us")
+for key in before:
+    p95 = lambda times: sorted(times)[189]
+    print("table", *key, *(round(n / 1000, 1) for n in (statistics.median(before[key]), statistics.median(after[key]), p95(before[key]), p95(after[key]))))
+PY
+sudo timeout 300 "$frozen" --ignored --nocapture --exact release_returns_every_page_to_one_point >"$out/b-tree.log" 2>&1 || { tail -30 "$out/b-tree.log"; exit 1; }
+tail -3 "$out/b-tree.log"
+
+quiet_kernel "$since"

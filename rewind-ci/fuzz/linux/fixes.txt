@@ -1,0 +1,12 @@
+be383effaee3d89034f0828038f95065b518772e Squashfs: check the inode number is not the invalid value of zero
+2dbaa75748ac1dad1e93191783d577e49adbd379 squashfs: squashfs_read_data need to check if the length is 0
+984ed0567f5d4243daf609760b60e7e1aa62fa8f Squashfs: fix variable overflow triggered by sysbot
+c3af7e460a526007e4bed1ce3623274a1a6afe5e Squashfs: sanity check symbolic link size
+4f99357dadbf9c979ad737156ad4c37fadf7c56b Squashfs: check return result of sb_min_blocksize
+8d03bce0dcb2957dfb03e75b13c959a41805953c squashfs: fix memory leak in squashfs_fill_super
+c28b0ca029edf5d0558abcd76cb8c732706cd339 Squashfs: fix uninit-value in squashfs_get_parent
+f5a1b04e5df2e3b165103c6aa7ddd8ef470318b7 Squashfs: add additional inode sanity checking
+8c7aad76751816207fee556d44aa88a710824810 Squashfs: reject negative file sizes in squashfs_read_inode()
+6b847d65f5b0065e02080c61fad93d57d6686383 Squashfs: check metadata block offset is within range
+3d2f0cb66c909ea2312cdef465165bb9a3ba2d84 Squashfs: check block offset is not negative
+c68e0068a236f9a7dfc19720bdf11e5d80a85089 squashfs: Add dictionary size range check to prevent shift-out-of-bounds

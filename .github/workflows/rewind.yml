@@ -1,0 +1,161 @@
+name: Rewind
+on:
+  workflow_dispatch:
+    inputs:
+      proof:
+        type: choice
+        required: true
+        options: [a, b, c, d, linux, jumps, rate, build, tests, suite, fuzz, sdk, machine, machine-rewind, machine-points, machine-tree, machine-across, machine-kept, machine-after, machine-soak, machine-load, machine-held, machine-cut, machine-demo, machine-rate, machine-mutant]
+      mutant:
+        type: string
+        description: Optional checksum of the independent no-release mutation, or for machine-mutant a step of rewind-ci/mutate.py
+      filter:
+        type: string
+        description: Words that choose tests of the module's suite or parts of the fuzzer's proof; for tests, the packages
+      filters:
+        type: string
+        description: Several filters as a JSON list, each for a job of its own; for one, use filter
+        default: '[""]'
+      rounds:
+        type: string
+        default: "1"
+      cpus:
+        type: string
+        description: Processors of the Linux guest
+        default: "1"
+      plain:
+        type: string
+        description: Rewinds of the Linux guest with nothing compared in between
+        default: "500"
+      host:
+        type: choice
+        required: true
+        options: [ubuntu-26.04, ubuntu-24.04]
+      lto:
+        type: choice
+        description: How the programs of a machine proof are linked; fat is as a release is built
+        default: "off"
+        options: ["off", fat]
+permissions:
+  contents: read
+jobs:
+  proof:
+    if: ${{ !startsWith(inputs.proof, 'machine') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        filter: ${{ fromJSON(startsWith(inputs.filters, '[') && inputs.filters || format('[{0}]', toJSON(inputs.filters))) }}
+    runs-on: ${{ inputs.host }}
+    timeout-minutes: ${{ inputs.proof == 'fuzz' && 355 || 60 }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      PROOF: ${{ inputs.proof }}
+      MUTANT: ${{ inputs.mutant }}
+      FILTER: ${{ matrix.filter || inputs.filter }}
+      ROUNDS: ${{ inputs.rounds }}
+      CPUS: ${{ inputs.cpus }}
+      PLAIN: ${{ inputs.plain }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the matching host module
+        id: host
+        run: |
+          mkdir "$RUNNER_TEMP/results"
+          echo "kernel=$(uname -r)" >> "$GITHUB_OUTPUT"
+          { uname -a; lscpu; git rev-parse HEAD; } > "$RUNNER_TEMP/results/host.txt"
+          # The fuzzer needs no cluster: it loads the module of this tree itself.
+          if [[ "$PROOF" != fuzz ]]; then
+            bash rewind-ci/make-room.sh
+            bash rewind-ci/one-server.sh
+            grep '^virtax_host ' /proc/modules
+          fi
+          ls -l /dev/kvm
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug
+          key: rust-${{ inputs.proof == 'tests' && 'tests-' || '' }}${{ inputs.host }}-${{ steps.host.outputs.kernel }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'setup') }}
+      - name: Build and run one proof
+        run: bash rewind-ci/proof.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: proof-${{ inputs.proof }}${{ strategy.job-total > 1 && format('-{0}', strategy.job-index) || '' }}
+          path: ${{ runner.temp }}/results/
+  # This tree's programs and host module, for the proofs on a real cluster.
+  programs:
+    if: ${{ startsWith(inputs.proof, 'machine') }}
+    runs-on: ${{ inputs.host }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      LTO: ${{ inputs.lto }}
+      MUTANT: ${{ inputs.mutant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Take one step out
+        if: inputs.proof == 'machine-mutant'
+        run: python3 rewind-ci/mutate.py "$MUTANT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: programs
+        with:
+          path: programs
+          key: programs-${{ inputs.lto }}-${{ inputs.host }}-${{ hashFiles('Cargo.lock', 'setup', 'rewind-ci/build.sh', '**/Cargo.toml', '**/*.rs', '**/*.zig', '**/*.proto', '**/*.go', '**/*.c', '**/*.h', '!**/tests/**', '!**/*tests.rs') }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.programs.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: release-${{ inputs.lto }}-${{ inputs.host }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'setup') }}
+      - name: Build
+        if: steps.programs.outputs.cache-hit != 'true'
+        run: |
+          bash rewind-ci/make-room.sh
+          bash rewind-ci/build.sh programs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: programs
+          path: programs/
+          retention-days: 7
+  # A cluster of one: the installed release with the programs above in its place.
+  machine:
+    needs: programs
+    runs-on: ${{ inputs.host }}
+    timeout-minutes: 150
+    env:
+      PROOF: ${{ inputs.proof }}
+      ROUNDS: ${{ inputs.rounds }}
+      MUTANT: ${{ inputs.mutant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: programs
+          path: programs
+      - name: Install the release
+        run: |
+          mkdir "$RUNNER_TEMP/results"
+          { uname -a; lscpu; git rev-parse HEAD; cat programs/commit programs/sums; } > "$RUNNER_TEMP/results/host.txt"
+          bash rewind-ci/make-room.sh
+          source rewind-ci/caller.sh
+          POOL=${{ inputs.proof == 'machine-cut' && '60GiB' || '20GiB' }} bash rewind-ci/one-server.sh
+          curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+      - name: Put this tree's programs in its place
+        run: bash rewind-ci/ours.sh programs 2>&1 | tee "$RUNNER_TEMP/results/ours.log"
+        shell: bash
+      - name: Run the proof
+        run: bash "rewind-ci/$PROOF.sh"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: proof-${{ inputs.proof }}
+          path: ${{ runner.temp }}/results/
