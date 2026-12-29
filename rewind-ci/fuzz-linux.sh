@@ -10,17 +10,19 @@
 #   gather=128    ask for the pages written after so many inputs at most
 #   exits=no      do not count and time the exits to KVM, which costs a little
 #   say=1         write what the campaigns said as recordings too (at 6.6 only)
+#   beside=4      so many campaigns at once, of this seed and those after it,
+#                 with exits=no, for a processor's exits are not told apart
 #   check=1       only run the samples and compare rewinds with starts
 set -euo pipefail
 source rewind-ci/fuzz/common.sh
 current=ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7
 release=6.6 checksum=d926a06c63dd8ac7df3f86ee1ffc2ce2a3b81a2d168484e76b5b389aba8e56d0
-of=squashfs at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' gather='' say='' exits=yes
+of=squashfs at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' gather='' say='' exits=yes beside=1
 for word in ${FILTER#linux}; do
-    [[ "$word" =~ ^(of|at|reset|seed|seconds|executions|check|longer|gather|say|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
+    [[ "$word" =~ ^(of|at|reset|seed|seconds|executions|check|longer|gather|say|exits|beside)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
     declare "$word"
 done
-[[ "$exits" == yes ]] || exits=''
+[[ "$exits" == yes && "$beside" == 1 ]] || exits=''
 source rewind-ci/fuzz/sealed.sh
 
 [[ "$of" == squashfs || "$at" == current ]] || { echo "only squashfs has a list of fixes for 6.6"; exit 1; }
@@ -59,16 +61,21 @@ prepare
 machine=(--memory 128 --linux "memmap=4K\$0x200000 loglevel=4 kasan.fault=panic rcupdate.rcu_cpu_stall_suppress=1")
 booted=(--guest "${guests[$at]}" "${machine[@]}")
 samples "$build/samples" "${booted[@]}"
-inputs=("${booted[@]}" --seeds "$build/samples" --same-length --seed "$seed")
+inputs=("${booted[@]}" --seeds "$build/samples" --same-length)
 if [[ -n "$check" ]]; then
-    compared "${inputs[@]}"
+    compared "${inputs[@]}" --seed "$seed"
     seconds=60
 fi
 names=()
 for way in ${reset//+/ }; do
-    name="linux-$at-$way-$seed"
-    names+=("$name")
-    campaign "$name" "${inputs[@]}" --reset "$way"
+    running=()
+    for of_seed in $(seq "$seed" "$((seed + beside - 1))"); do
+        name="linux-$at-$way-$of_seed"
+        names+=("$name")
+        campaign "$name" "${inputs[@]}" --seed "$of_seed" --reset "$way" &
+        running+=("$!")
+    done
+    for one in "${running[@]}"; do wait "$one"; done
     seconds=${longer:-$seconds}
     executions=$(awk -F, 'NR == 2 { print $3 }' "$out/$name.csv")
 done
