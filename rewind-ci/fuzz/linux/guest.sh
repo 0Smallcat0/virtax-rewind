@@ -46,6 +46,11 @@ EOF
         sed -i "/;\$/!s/^static void $frees(/__attribute__((no_sanitize(\"coverage\"))) &/" "$tree/$source"
         test "$(grep -c 'no_sanitize("coverage")' "$tree/$source")" = 1
     fi
+    if [[ "$of" = erofs ]]; then
+        # And so is what it knew of a piece that was compressed.
+        sed -i 's/^static void z_erofs_rcu_callback(/__attribute__((no_sanitize("coverage"))) &/' "$tree/fs/erofs/zdata.c"
+        test "$(grep -c 'no_sanitize("coverage")' "$tree/fs/erofs/zdata.c")" = 1
+    fi
     if [[ "$of" = partitions ]]; then
         # A sum that is wrong ends the reading of a table, and one that is right
         # can be had for any table: they all are, for the fuzzer.
