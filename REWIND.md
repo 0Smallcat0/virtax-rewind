@@ -18,7 +18,7 @@ is. Four programs have a part in it, and
 
 | Step | Who | What | What it makes sure of |
 | --- | --- | --- | --- |
-| 1 | worker | Looks whether the machine's memory and disks still stand on the layers they had at the point, and holds back every other order for it. | A refusal here has not touched the machine. |
+| 1 | worker | Looks whether the machine's memory still stands on the layers it had at the point, and holds back every other order for it. A freeze of a disk that the cluster agreed on, for a copy or a point, is done first. | A refusal here has not touched the machine, and nothing that follows is written into a layer that something else reads. |
 | 2 | VMM | Pauses the machine, ends what its devices have in hand, disks and nets, and answers whether all of it can go back to that point. It keeps the saved state of every point it took. | From this answer until step 5 no device reads or writes the memory or the disks. |
 | 3 | storage server | Writes one record to the log of each disk's live layer. It names the last layer the disk had at the point: from here on the whole disk is read from that layer and those under it, and from none between. It refuses while a queue of the disk still runs. | A write from before the rewind is in the log before this record, so it is gone. None can come after it. |
 | 4 | VMM | Memory, devices, interrupt controllers, processors and clocks go to the point. Of the memory, every page written in a layer after the point's is given back, and where an earlier point is passed on the way to a later one, the later one's layers lie on top again. | An answer from before the rewind was written to the memory before this step, so it is gone too. |
@@ -49,7 +49,9 @@ run on from no other place than the point it is on its way to, whoever asks.
 Every step done twice leaves what it left the first time, so the worker does all
 of them again as soon as it can, and so does the next worker that finds the
 machine that way. Only when the way cannot be finished, as the VMM itself failed
-in step 4 or the storage server refuses for a minute, is the machine ended.
+in step 4 or the storage server refuses for a minute, is the machine ended. A
+point that is removed while the machine is on its way to it is still reached,
+unless the worker's program dies as well before the machine is there.
 Each of its disks may then be at the point or as it was before the rewind, and
 the machine starts again from them.
 
@@ -79,9 +81,10 @@ Refused, each with a sentence of its own and the machine running on:
 - a point of another machine, or one that is not there any more;
 - a point from before the machine last moved, hibernated or started again: the
   memory it runs on no longer lies over the point's;
-- a point whose memory was merged with that of later ones. That is done once 32
-  points lie over one another, and the newest 16 are left out of it. v0.1.25
-  merges them all. A new machine can still be made from a point it was done to;
+- a point whose memory was merged with that of later ones. That begins once a
+  machine's memory has 32 layers, and the machine can always go to the newest 16
+  of its points. v0.1.25 merges those too. A new machine can still be made from
+  every point;
 - another point than the one a machine is on its way to, while it is held still;
 - a machine that is not running;
 - processors, memory, disks or nets that are not those of the point;
