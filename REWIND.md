@@ -51,7 +51,7 @@ before the rewind, and the machine starts again from them.
 | Wall clock | The time it is now, as in a machine started from the point. |
 | Random numbers | New: the generation ID changes, and the guest's kernel seeds itself again. |
 | Frames waiting for the machine | Dropped. They were sent to a machine that is no more. |
-| A TCP connection | The machine has its end as it was at the point. It goes on if the other end has not moved since, and is reset if it has, as with a machine started from the point. |
+| A TCP connection | The machine has its end as it was at the point. One that was idle since goes on. One used since then hangs until it times out, so the caller has to connect again. New ones work at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582425425)). |
 | `vx machine exec` in progress | Ends: its connection over vsock is reset. |
 
 Refused, each with a sentence of its own and the machine running on:

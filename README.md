@@ -90,7 +90,7 @@ works with `vx` alone.
 | Id, name, address, public ports, console, VMM process | The same ones. They are never let go. |
 | Disks, memory, running programs, devices | As at the point. |
 | Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. |
-| Open TCP connections | One goes on if nothing was sent over it since the point. The others are reset. This follows from the memory being the point's. The proofs test it over vsock and not over TCP. |
+| Open TCP connections | One that was idle since the point goes on. One used since then hangs until it times out, so the caller has to connect again. New ones work at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582425425)). The proofs below test vsock and not TCP. |
 | Points | The last one taken of the machine is the one it can go back to, as often as you like. |
 | Whatever cannot go back | Is refused with a sentence that says why, and the machine runs on. |
 
