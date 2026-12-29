@@ -592,6 +592,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             return Ok(());
         }
         let opened = async {
+            // What it said before it started again is not taken for its word:
+            // no vmm asks for the disks of a machine that is held still.
+            for Disk { volume, .. } in disks {
+                self.parts.link.heard.open_only_if_said_here(volume);
+            }
             self.warm(id, disks).await?;
             self.until_heard(
                 TOLD_WARM,

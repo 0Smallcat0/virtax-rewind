@@ -2418,6 +2418,9 @@ struct Here {
     fails_rewind: BTreeSet<String>,
     /// A disk is taken back and nobody is told: the server dies in between.
     dies_after_rewind: bool,
+    /// Started again, it opens no disk by itself: the vmm of a machine held
+    /// still does not ask for them.
+    opens_none_by_itself: bool,
     /// The LetGo orders come: volume, and the layers named with it.
     let_go: Vec<(String, Vec<String>)>,
     /// A LetGo is not answered: a write of the volume is still on its way
@@ -3252,6 +3255,7 @@ impl StorageLink for FakeStorage {
             let mut warm: Vec<String> = here
                 .warmed
                 .iter()
+                .filter(|_| !here.opens_none_by_itself)
                 .filter(|volume| {
                     let warmed = here.warmed.iter().filter(|each| each == volume).count();
                     let dropped = here.dropped.iter().filter(|each| each == volume).count();

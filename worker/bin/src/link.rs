@@ -1171,6 +1171,22 @@ impl Hearing {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Takes `volume` for one the storage server has yet to open unless it
+    /// said on this conversation that it has it: what was warm on the server
+    /// before is not on one started again, until its vmm asks for it, and the
+    /// vmm of a machine held still does not.
+    pub fn open_only_if_said_here(&self, volume: &VolumeName) {
+        let stale =
+            |heard: &Heard| heard.warm.contains(volume) && !heard.said_here.contains(volume);
+        if self.read(stale) {
+            self.change(|heard| {
+                if stale(heard) {
+                    heard.warm.remove(volume);
+                }
+            });
+        }
+    }
+
     pub fn read<T>(&self, look: impl FnOnce(&Heard) -> T) -> T {
         look(&self.heard.lock().expect("what was heard is not poisoned"))
     }

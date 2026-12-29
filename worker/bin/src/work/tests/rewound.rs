@@ -487,6 +487,7 @@ async fn a_storage_server_that_dies_before_it_answers_is_asked_again() {
     captured(&bench, "m-cut", "p").await;
     let vmm = vmm_of(&bench.processes, "m-cut");
     bench.here.lock().unwrap().dies_after_rewind = true;
+    bench.here.lock().unwrap().opens_none_by_itself = true;
     let here = bench.here.clone();
     let dies = async {
         disk_went_back(&here).await;
@@ -529,6 +530,7 @@ async fn a_machine_held_on_its_way_goes_on_by_itself_once_it_can() {
     captured(&bench, "m-held", "p-last").await;
     let vmm = vmm_of(&bench.processes, "m-held");
     bench.here.lock().unwrap().dies_after_rewind = true;
+    bench.here.lock().unwrap().opens_none_by_itself = true;
     match rewound(&bench, "m-held", "p").await {
         Err(NotBack::Held(why)) => assert!(why.contains("held still on its way"), "{why}"),
         other => panic!("not held: {other:?}"),
