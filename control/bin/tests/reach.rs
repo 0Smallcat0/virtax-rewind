@@ -146,6 +146,13 @@ impl Reach for Fake {
         }))
     }
 
+    async fn rewind(
+        &self,
+        _: Request<worker::RewindRequest>,
+    ) -> Result<Response<worker::RewindAnswer>, Status> {
+        Err(Status::unimplemented("rewind"))
+    }
+
     async fn progress(
         &self,
         request: Request<worker::ProgressRequest>,

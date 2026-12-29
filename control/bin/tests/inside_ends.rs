@@ -81,6 +81,13 @@ impl Reach for FarEnd {
         }))
     }
 
+    async fn rewind(
+        &self,
+        _request: Request<worker::RewindRequest>,
+    ) -> Result<Response<worker::RewindAnswer>, Status> {
+        Err(Status::failed_precondition("the machine is not running"))
+    }
+
     async fn progress(
         &self,
         _request: Request<worker::ProgressRequest>,

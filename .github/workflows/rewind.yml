@@ -95,7 +95,7 @@ jobs:
         id: programs
         with:
           path: programs
-          key: programs-${{ inputs.lto }}-${{ inputs.host }}-${{ hashFiles('Cargo.lock', 'setup', 'rewind-ci/build.sh', '**/Cargo.toml', '**/*.rs', '**/*.zig', '**/*.proto', '**/*.go', '**/*.c', '**/*.h') }}
+          key: programs-${{ inputs.lto }}-${{ inputs.host }}-${{ hashFiles('Cargo.lock', 'setup', 'rewind-ci/build.sh', '**/Cargo.toml', '**/*.rs', '**/*.zig', '**/*.proto', '**/*.go', '**/*.c', '**/*.h', '!**/tests/**', '!**/*tests.rs') }}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         if: steps.programs.outputs.cache-hit != 'true'
         with:

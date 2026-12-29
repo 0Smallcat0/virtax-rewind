@@ -21,7 +21,7 @@ for way in rewind start; do
     BOOT=$(vx disk from-image docker.io/library/busybox:1.37 --name "$way-boot" --json | id)
     vx disk wait "$BOOT"
     M[$way]=$(vx machine create "$BOOT" --name "$way" --cpus 2 --memory 512M --net "eth0=$NET" --json -- \
-        sh -c 'mkdir -p /www /m && mount -t tmpfs -o size=300m none /m && echo first >/www/index.html && exec httpd -f -p 8080 -h /www' | id)
+        sh -c 'mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www' | id)
     vx machine wait "${M[$way]}" running
     PORT[$way]=$(vx port allocate "$RANGE" tcp --to "${M[$way]}:eth0:8080" --json | id)
     AT[$way]=$(vx port get "${PORT[$way]}" --json | jq -r '"\(.address) \(.port)"')
@@ -44,7 +44,7 @@ back_start() {
 echo "way,written_mib,round,answers_ms,command_ms,held_still_us,disks_us,memory_us" >"$out/machine-rate.csv"
 once() {
     local way=$1 mib=$2 round=$3 from done
-    vx machine exec "${M[$way]}" -- sh -c "echo wrong >/www/index.html; dd if=/dev/urandom of=/m/more bs=1M count=$mib 2>/dev/null; dd if=/dev/urandom of=/more bs=1M count=$mib 2>/dev/null; sync"
+    vx machine exec "${M[$way]}" -- sh -c "echo wrong >/www/index.html; dd if=/dev/urandom of=/dev/shm/more bs=1M count=$mib 2>/dev/null; dd if=/dev/urandom of=/more bs=1M count=$mib 2>/dev/null; sync"
     # shellcheck disable=SC2086
     right ${AT[$way]} wrong || { echo "FAILED: the change does not show"; exit 1; }
     echo "${AT[$way]} first" >&"${RIGHT[1]}"

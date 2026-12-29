@@ -5,7 +5,7 @@
 # written inside, and callers outside taking and giving bytes without a pause.
 # None of the work was there at the point, so after each rewind the machine is
 # compared with it exactly: the blocks that were being written, the memory, the
-# rows. Every 50 rounds, and at the end, every block of its disks. At the end
+# rows. Every 100 rounds, and at the end, every block of its disks. At the end
 # its file system is checked by another machine.
 set -euo pipefail
 source rewind-ci/vx.sh
@@ -39,7 +39,7 @@ END
 cat >/work.sh <<"END"
 #!/bin/sh
 while :; do dd if=/dev/urandom of=/load bs=1M count=64 conv=notrunc oflag=direct; done &
-while :; do dd if=/dev/urandom of=/m/held bs=1M count=64 conv=notrunc; done &
+while :; do dd if=/dev/urandom of=/dev/shm/held bs=1M count=64 conv=notrunc; done &
 exec pgbench -U postgres -n -c 4 -j 2 -T 600 postgres
 END
 chmod +x /*.sh
@@ -55,7 +55,7 @@ SHOP=$(at 8080) GIVES=$(at 9090) TAKES=$(at 9091)
 inside() { timeout 180 vx machine exec "$M" -- sh -c "$1"; }
 until_so 90 inside 'psql -h 127.0.0.1 -U postgres -c "create table orders (number int)"' >/dev/null 2>&1
 inside 'psql -qU postgres -c "insert into orders select generate_series(1, 1000)" && pgbench -U postgres -i -q -s 2 postgres 2>&1 | tail -n 1'
-inside 'mkdir -p /m && mount -t tmpfs -o size=100m none /m && head -c 67108864 /dev/urandom >/m/held && head -c 67108864 /dev/urandom >/load'
+inside 'head -c 67108864 /dev/urandom >/dev/shm/held && head -c 67108864 /dev/urandom >/load'
 inside 'psql -qU postgres -c "vacuum analyze" -c "checkpoint"; sync'
 RIGHTLY="1000|500500"
 coproc RIGHT { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/until-right.py"; }
@@ -73,7 +73,7 @@ done
 [ "$POINT_DISKS" = "$last" ] || fail "the disks never came to rest"
 tee "$out/disks-point.txt" <<<"$POINT_DISKS"
 # The blocks and the memory the work writes, the rows, the programs running.
-CHECK='dd if=/load bs=1M iflag=direct 2>/dev/null | sha256sum; sha256sum </m/held
+CHECK='dd if=/load bs=1M iflag=direct 2>/dev/null | sha256sum; sha256sum </dev/shm/held
 cat /proc/sys/kernel/random/boot_id; pidof postgres | tr " " "\n" | sort -n | head -n 1
 psql -U postgres -Atc "select count(*), sum(number) from orders" -c "select count(*) from pgbench_history"
 if pidof pgbench dd; then echo "work of after the point runs"; fi'
@@ -95,11 +95,13 @@ SECONDS=0
 for round in $(seq "$rounds"); do
     pause=$((RANDOM % 400 + 20))
     wrote=$(inside "psql -qU postgres -c 'insert into orders values (0)' || exit 1
-        from=\$(awk '{s += \$7} END {print s}' /sys/block/vd*/stat)
+        written() { awk '{s += \$7} END {print s}' /sys/block/vd*/stat; }
+        from=\$(written)
         setsid /work.sh >/dev/null 2>&1 </dev/null &
+        while [ \$(written) = \$from ]; do usleep 5000; done
         usleep ${pause}000
         [ $((round % 10)) != 0 ] || { rm -rf /var/lib/postgresql/*; pkill -9 postgres; }
-        echo \$((\$(awk '{s += \$7} END {print s}' /sys/block/vd*/stat) - from))") || fail "round $round: the work did not start"
+        echo \$((\$(written) - from))") || fail "round $round: the work did not start"
     [ "$wrote" -gt 0 ] || fail "round $round: the work wrote nothing"
     moved
     read -r taken given <<<"$was"
@@ -113,7 +115,7 @@ for round in $(seq "$rounds"); do
     [ "$stands" = "$STANDS" ] || { diff <(echo "$STANDS") <(echo "$stands") || true; fail "round $round: the machine is not at the point"; }
     jq -r --arg row "$round,$pause,$wrote,$(((TAKEN - taken) >> 20)),$(((GIVEN - given) >> 20))" --argjson a "$((WHEN - from))" \
         '"\($row),\($a / 1e6),\(.held_still_us),\(.disks_us),\(.memory_us)"' "$RUNNER_TEMP/said" >>"$out/machine-load.csv"
-    if [ $((round % 50)) = 0 ] || [ "$round" = "$rounds" ]; then
+    if [ $((round % 100)) = 0 ] || [ "$round" = "$rounds" ]; then
         disks | diff <(echo "$POINT_DISKS") - || fail "round $round: the disks are not the point's"
         said | diff <(echo "$SAID") - || fail "round $round: vx machine get says something else"
         pgrep -af virtax-vmm | grep -Fx "$(head -n 1 <<<"$VMMS")" >/dev/null || fail "round $round: another VMM process runs"

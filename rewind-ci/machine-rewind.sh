@@ -21,14 +21,16 @@ AT=$(vx port get "$PORT" --json | jq -r '"\(.address):\(.port)"')
 inside() { timeout 120 vx machine exec "$M" -- sh -c "$1"; }
 answers() { [ "$(outside curl -fsS -m 2 "http://$AT/" 2>/dev/null)" = "$1" ]; }
 until_so 30 answers first
-# Every block of every disk the machine has, read past the guest's cache.
+# Every command in the machine has mounts of its own: /dev/shm is memory they all
+# share. Every block of every disk the machine has, read past the guest's cache.
 disks() { inside 'for d in /sys/block/vd*; do d=${d##*/}; echo "$d $(cat /sys/block/$d/size) $(dd if=/dev/$d bs=1M iflag=direct 2>/dev/null | sha256sum)"; done'; }
-memory() { inside 'sha256sum </m/held; cat /m/word'; }
+memory() { inside 'sha256sum </dev/shm/held; cat /dev/shm/word'; }
 quiet_disks() {
     local last="" now try
     for try in $(seq 20); do
         inside sync
         now=$(disks)
+        echo "at rest? $(inside 'cat /sys/block/vd*/stat' | awk '{s += $7} END {print s}') sectors written so far" >&2
         if [ "$now" = "$last" ]; then echo "$now"; return 0; fi
         last=$now
         sleep 6
@@ -38,10 +40,10 @@ quiet_disks() {
 }
 said() { vx machine get "$M" --json | jq -S .; }
 vmm_of() { pgrep -af virtax-vmm; }
-count() { inside 'cat /m/n'; }
+count() { inside 'cat /dev/shm/n'; }
 
-inside 'mkdir -p /m && mount -t tmpfs -o size=300m none /m && head -c 200000000 /dev/urandom >/m/held && echo point >/m/word'
-inside 'setsid sh -c "n=0; while :; do n=\$((n+1)); echo \$n >/m/n.new; mv /m/n.new /m/n; usleep 100000; done" >/dev/null 2>&1 </dev/null &'
+inside 'head -c 150000000 /dev/urandom >/dev/shm/held && echo point >/dev/shm/word'
+inside 'setsid sh -c "n=0; while :; do n=\$((n+1)); echo \$n >/dev/shm/n.new; mv /dev/shm/n.new /dev/shm/n; usleep 100000; done" >/dev/null 2>&1 </dev/null &'
 sleep 1
 quiet_disks >"$out/disks-point.txt"
 cat "$out/disks-point.txt"
@@ -58,7 +60,7 @@ vmm_of >"$out/vmm-point.txt"
 cat "$out/vmm-point.txt"
 
 echo "== wrecked, then taken back"
-inside 'head -c 200000000 /dev/urandom >/m/held; echo after >/m/word; echo second >/www/index.html; dd if=/dev/urandom of=/more bs=1M count=64 2>/dev/null; sync'
+inside 'head -c 150000000 /dev/urandom >/dev/shm/held; echo after >/dev/shm/word; echo second >/www/index.html; dd if=/dev/urandom of=/more bs=1M count=64 2>/dev/null; sync'
 answers second || fail "the change does not show"
 disks >"$out/disks-changed.txt"
 ! cmp -s "$out/disks-point.txt" "$out/disks-changed.txt" || fail "the disks did not change"
@@ -80,7 +82,7 @@ echo "disks, memory, programs, id, address, port and VMM process are the point's
 
 echo "== again and again"
 for round in $(seq 20); do
-    inside "echo $round >/www/index.html; echo $round >/m/word; sync"
+    inside "echo $round >/www/index.html; echo $round >/dev/shm/word; sync"
     answers "$round" || fail "round $round: the change does not show"
     from=$(now_ms)
     vx machine rewind "$M" "$POINT" >/dev/null
@@ -106,7 +108,7 @@ M2=$(vx machine create "$COPY" --point "$POINT" --name web-2 --net "eth0=$NET" -
 vx machine wait "$M2" running
 OTHER=$(vx machine capture "$M2" --name other --json | id)
 vx point wait "$OTHER"
-inside 'echo kept >/www/index.html; echo kept >/m/word'
+inside 'echo kept >/www/index.html; echo kept >/dev/shm/word'
 refused 'is of the machine' "$OTHER"
 answers kept || fail "a refusal changed the machine"
 LATER=$(vx machine capture "$M" --name later --json | id)
@@ -114,7 +116,7 @@ vx point wait "$LATER"
 inside 'echo later >/www/index.html'
 refused 'no longer stands on the point' "$POINT"
 answers later || fail "a refusal changed the machine"
-[ "$(inside 'cat /m/word')" = kept ] || fail "a refusal changed the memory"
+[ "$(inside 'cat /dev/shm/word')" = kept ] || fail "a refusal changed the memory"
 vx machine rewind "$M" "$LATER"
 until_so 10 answers kept
 vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"

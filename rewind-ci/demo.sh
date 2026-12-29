@@ -12,8 +12,9 @@ set -euo pipefail
 CALL=${CALL:-curl}
 say() { printf '\n\033[1m# %s\033[0m\n' "$*"; sleep "${PACE:-0}"; }
 run() {
-    printf '\033[32m$\033[0m %s\n' "$(sed 's/ -- / -- \\\n    /' <<<"$1")"
+    printf '\033[32m$\033[0m %s\n' "$(sed "s/ -- / -- \\\\\n    /; s/\$CALL/curl/; s/\$AT/$AT/" <<<"$1")"
     sleep "${PACE:-0}"
+    FROM=$(now_ms)
     eval "$1"
 }
 made() { jq -r .id; }
@@ -61,7 +62,7 @@ inside 'psql -qU postgres -c "insert into orders select generate_series(1, 1000)
 until_shop_says "1000 orders"
 
 say "A shop: Postgres and a web server in one machine, behind a public port."
-run 'vx machine get $M'
+run 'vx machine get $M | sed -n 1,10p'
 run '$CALL -s http://$AT/'
 
 say "A point: its memory and its disk at one instant."
@@ -75,14 +76,13 @@ run 'vx machine exec $M -- sh -c "rm -rf /var/lib/postgresql/*; pkill -9 postgre
 run '$CALL -s -m 2 http://$AT/ || true'
 
 say "Back to the point: one command, the same machine."
-from=$(now_ms)
 run 'vx machine rewind $M $POINT'
 until_shop_says "1000 orders"
-echo "$(($(now_ms) - from)) ms from the command to the shop's right answer"
+echo "$(($(now_ms) - FROM)) ms from the command to the shop's right answer"
 run '$CALL -s http://$AT/'
 run 'vx machine exec $M -- psql -qU postgres -c "insert into orders values (1001)"'
 run '$CALL -s http://$AT/'
-run 'vx machine get $M'
+run 'vx machine get $M | sed -n 1,10p'
 
 if [ -z "${KEEP:-}" ]; then
     { vx port release "$PORT"; vx machine remove "$M" --disks all; vx point remove "$POINT"; } >/dev/null 2>&1 || true
