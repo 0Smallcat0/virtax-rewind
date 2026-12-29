@@ -2,6 +2,7 @@
 # them on the path. Sourced by build.sh and tests.sh.
 pinned() { sed -n "s/^$1=//p" setup | head -n 1; }
 fetch() { curl -fsSL --retry 3 "$1" -o "$2" && echo "$3  $2" | sha256sum -c --quiet -; }
+RUNNER_TEMP=${RUNNER_TEMP:-/tmp}
 tools="$RUNNER_TEMP/tools"
 mkdir -p "$tools/bin"
 channel() { sed -n 's/^channel = "\(.*\)"/\1/p' "$1"; }

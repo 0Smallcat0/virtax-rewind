@@ -41,7 +41,7 @@ The machine has 512 MiB and answers with a small web server.
   outside sending and taking bytes ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945)).
 - **A fuzzer inside the VMM** takes its guest back the same way after every input.
   It found bugs of Linux 6.6 squashfs and of lwIP 2.2.1 again that are already
-  fixed upstream. It ran 15.8 and 36.8 times as many inputs a second as with a new
+  fixed upstream. It ran 16.0 and 37.0 times as many inputs a second as with a new
   machine for each one, started without the platform around it
   ([how that was measured](#the-fuzzer)).
 
@@ -81,7 +81,7 @@ gh workflow run rewind.yml -R YOU/virtax-rewind -f proof=machine-demo -f host=ub
 ```
 
 It builds every program of this tree, installs a cluster of one on the runner and
-works with `vx` alone.
+works with `vx` alone. It takes about 18 minutes, most of them the build.
 
 ## What comes back and what stays
 
@@ -137,7 +137,7 @@ others test the VMM or the module by itself.
 | Proof | What it shows | Result |
 | --- | --- | --- |
 | Wrecked and taken back<br>`machine-rewind` | Every block of the disk, files held in memory, the programs, the id, the address and the answer at the port are the point's. Each refusal names its reason. | Right the first time and 20 times after it ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481681428), Xeon 6973P-C) |
-| Under load<br>`machine-load` | Postgres runs pgbench while 64 MiB of disk and 64 MiB of memory are written over. The database's rows, those bytes and the programs are compared each time, and every block of the disk each 100th time. | **1,000 of 1,000**, held still for [27.4 ms in the median, 50.9 at most](results/machine-load-52481720945/machine-load.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945), EPYC 7763) |
+| Under load<br>`machine-load` | Postgres runs pgbench while 64 MiB of disk and of memory are being written over (6 MiB of disk per round in the median). The database's rows, those bytes and the programs are compared each time, and every block of the disk each 100th time. | **1,000 of 1,000**, held still for [27.4 ms in the median, 50.9 at most](results/machine-load-52481720945/machine-load.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945), EPYC 7763) |
 | Slow storage<br>`machine-held` | The storage is slowed to 250 kB/s or stopped, with 8 to 28 reads and writes under way. The rewind waits until they are over, and none lands later. | 20 of 20 ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481725292), Xeon 6975P-C) |
 | A program killed on the way<br>`machine-cut` | The worker or the storage server is killed during a rewind, 12 times at a chosen step and 40 times at any moment. Whenever a machine ran on, its memory and its disks belonged together. | Held in all three runs ([1](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493816780) Xeon 6975P-C, [2](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493812203) EPYC 9V45, [3](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493807459) EPYC 7763) |
 | Each step taken out<br>`machine-mutant` | The proofs above fail when a step of the rewind is missing. | [Eight of eight](#what-happens-without-a-step) |
@@ -179,7 +179,7 @@ runner of its own.
 | An input is | a disk image | the frames that arrive |
 | Inputs a second, with the rewind | 260 | 2,251 |
 | Inputs a second, with a machine started | 18 | 60 |
-| Times as many: median of each seed's own ratio (lowest to highest) | **15.8** (13.9 to 21.8) | **36.8** (35.5 to 45.9) |
+| Times as many: median of each seed's own ratio (lowest to highest) | **16.0** (14.2 to 21.3) | **37.0** (35.5 to 45.6) |
 | Known bugs found again, with the rewind | 4, each by all five seeds | 11, of which 8 by all five seeds |
 | Known bugs found again, with a machine started | 4, one of them by four seeds | 10 |
 | Crashes that came again from a fresh guest, both ways | 20 of 20, 19 of 19 | 46 of 46, 43 of 43 |
@@ -187,7 +187,7 @@ runner of its own.
 
 One of the Linux bugs is [CVE-2024-26982](https://nvd.nist.gov/vuln/detail/CVE-2024-26982).
 With seed 1, on an EPYC 9V74, it came at input 7,166 both ways: after 7.2 s with
-the rewind and after 329.0 s with machines started. That gap is wider than 15.8,
+the rewind and after 329.0 s with machines started. That gap is wider than 16.0,
 because the rate falls during a run, and more with the rewind.
 [FUZZER.md](FUZZER.md) has every bug with its fix, where the time goes, and
 [how much to believe](FUZZER.md#how-much-to-believe).
@@ -202,6 +202,7 @@ because the rate falls during a run, and more with the rewind.
 - **Some machines are refused:** those that boot from firmware, those with room
   for more memory or processors to be plugged in, and those set up to run
   virtual machines of their own.
+- **A machine whose disk was copied since the point** is refused.
 - **Only x86-64.** On other architectures a rewind is refused.
 - **Every server of the cluster has to run this build.** v0.1.25 does not know
   the new record. It must not serve such a disk again, because it would lose what

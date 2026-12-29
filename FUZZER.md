@@ -36,8 +36,10 @@ and are no news.
 
 | Rewinding against starting, each seed on its own runner | Times as many inputs a second |
 | --- | ---: |
-| The whole run | 15.8 (13.9 to 21.8) |
-| The whole run without the hangs | 16.1 (14.2 to 21.0) |
+| The whole run | 16.0 (14.2 to 21.3) |
+| The whole run without the hangs | 16.3 (14.5 to 21.5) |
+
+Each seed's ratio is counted from the `executions` and `seconds` in its `campaign.csv`, and the median is taken of the five.
 
 | One input of the middle seed, µs | Rewind in place | A machine started |
 | --- | ---: | ---: |
@@ -78,7 +80,7 @@ each on a runner of its own (three AMD EPYC, two Intel Xeon), first 20 minutes
 with the rewind, then up to 16,000 seconds with machines started, for no more
 inputs than the rewind had run. The rate falls during a run both ways, and more
 with the rewind. So the first 10 seconds flatter it, and the whole run is the
-one to quote: 15.8 times as many inputs a second.
+one to quote: 16.0 times as many inputs a second.
 
 With seed 1 [CVE-2024-26982](https://nvd.nist.gov/vuln/detail/CVE-2024-26982)
 (`be383effaee3`) is found at input 7,166 both ways: after 7.2 s with the rewind
@@ -109,8 +111,8 @@ it.
 
 | Rewinding against starting, each seed on its own runner | Times as many inputs a second |
 | --- | ---: |
-| The whole run | 36.8 (35.5 to 45.9) |
-| The whole run without the hangs | 36.8 (35.5 to 45.9) |
+| The whole run | 37.0 (35.5 to 45.6) |
+| The whole run without the hangs | 37.0 (35.5 to 45.6) |
 
 | One input of the middle seed, µs | Rewind in place | A machine started |
 | --- | ---: | ---: |
@@ -238,8 +240,14 @@ always rewinding.
 
 ## Run it
 
-Under **Actions → Rewind → Run workflow** choose the proof `fuzz`. Its filters
-say what of: `first` and `seeds` are the planted bug, `lwip` and `linux` the two
+In a fork with Actions enabled:
+
+```sh
+gh workflow run rewind.yml -R YOU/virtax-rewind -f proof=fuzz -f host=ubuntu-26.04 -f filter="linux seed=2 seconds=300"
+```
+
+Or choose the proof `fuzz` under **Actions → Rewind → Run workflow**. Its `filter`
+says what of: `first` and `seeds` are the planted bug, `lwip` and `linux` the two
 targets, with the words explained in [fuzz-lwip.sh](rewind-ci/fuzz-lwip.sh) and
 [fuzz-linux.sh](rewind-ci/fuzz-linux.sh), as in `linux seed=2 seconds=300`. The
 inputs that crash or hang a target are stored encrypted.
