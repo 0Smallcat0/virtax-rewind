@@ -1061,7 +1061,7 @@ struct Held {
     fails_stops: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Did {
     Began {
         nets: Vec<String>,
