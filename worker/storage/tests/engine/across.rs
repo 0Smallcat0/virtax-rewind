@@ -307,6 +307,27 @@ fn a_point_too_far_away_or_not_whole_is_refused_with_the_volume_as_it_was() {
     }
 }
 
+/// Where `read` is as only one of `before` and `point` has it, or as neither:
+/// from which sector, how many, and whose.
+fn stretches(read: &[u8], before: &[u8], point: &[u8]) -> Vec<(usize, usize, &'static str)> {
+    let mut found: Vec<(usize, usize, &str)> = Vec::new();
+    for (sector, read) in read.chunks(512).enumerate() {
+        let of = |bytes: &[u8]| &bytes[sector * 512..(sector + 1) * 512] == read;
+        let whose = match (of(before), of(point)) {
+            (true, true) => continue,
+            (true, false) => "before",
+            (false, true) => "point",
+            (false, false) if read.iter().all(|byte| *byte == 0) => "zeros",
+            (false, false) => "neither",
+        };
+        match found.last_mut() {
+            Some((from, count, of)) if *from + *count == sector && *of == whose => *count += 1,
+            _ => found.push((sector, 1, whose)),
+        }
+    }
+    found
+}
+
 /// A host that loses its power at any moment of such a rewind, with part of
 /// what was copied safe and part not, comes back with the disk as it was
 /// before it or as the point has it, and never with some of each.
@@ -355,7 +376,10 @@ fn a_power_loss_in_the_middle_leaves_the_disk_before_or_at_the_point() {
         match (read == second.model.bytes, read == theirs.bytes) {
             (true, false) => before += 1,
             (false, true) => at_the_point += 1,
-            _ => panic!("round {round}: the disk is neither as before nor at the point"),
+            _ => panic!(
+                "round {round}: the disk is neither as before nor at the point: {:?}",
+                stretches(&read, &second.model.bytes, &theirs.bytes)
+            ),
         }
     }
     println!("{before} times as before, {at_the_point} at the point");
