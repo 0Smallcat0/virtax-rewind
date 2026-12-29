@@ -49,7 +49,12 @@ A machine goes back to the last point taken of it, and to no earlier one. It
 does so while its memory still lies over that point: not once it has moved,
 hibernated or been started again, or its worker's program has. Its processors,
 memory, disks and nets have to be those of the point. A machine that boots from
-firmware, or that has room to be given more memory or processors, is refused.
+firmware, that has room to be given more memory or processors, or that is set up
+to run machines of its own, is refused.
+
+Should the VMM, the worker or the storage server die while a machine goes back,
+the machine is ended and says why. It then starts again from its disks, each of
+them at the point or as it was before.
 
 Every server of a cluster has to run this build before a machine goes back on
 one of them, and none may be given the older release again while there are disks
