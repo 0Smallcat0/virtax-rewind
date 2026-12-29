@@ -69,10 +69,10 @@ for what, key in [
     counted = {way: [float(row[key]) for row in runs[way].values()] for way in ways}
     line(what, [spread(counted[way]) if any(counted[way]) or key != "pages" else "–" for way in ways])
 if ways == ["rewind", "start"]:
-    print("\nRewinding against starting, each seed on its own runner:")
-    for what, key in [("whole run", "per_second"), ("without the hangs", "ended_per_second")]:
+    print("\n| Rewinding against starting, each seed on its own runner | Times as many inputs a second |\n| --- | ---: |")
+    for what, key in [("The whole run", "per_second"), ("The whole run without the hangs", "ended_per_second")]:
         factors = [float(row[key]) / float(runs["start"][seed][key]) for seed, row in runs["rewind"].items()]
-        print(f"{what}: {spread(factors, '{:.1f}'.format)}")
+        line(what, [spread(factors, "{:.1f}".format)])
 
 # The parts of one input are of one seed's run, for medians of many do not add
 # up. The last line has its own clock: the parts can miss some of it.
@@ -104,6 +104,7 @@ print("\n| Fix | Its words |", " | ".join(f"{called[way]}: seeds | after" for wa
 for fix, first in sorted(bugs.items(), key=lambda bug: (-len(bug[1][ways[0]]), statistics.median(bug[1][ways[0]].values() or [1e9]))):
     cells = [f"{len(first[way])} | {spread(first[way].values(), time) if first[way] else ''}" for way in ways]
     print(f"| {fix[:12]} | {subjects[fix]} |", " | ".join(cells), "|")
-print("\nTried again from a fresh guest, the crashes of this table that came again:")
+print("\n| Crashes tried again from a fresh guest | Of this table, came again | All others that did not |\n| --- | ---: | ---: |")
 for way in ways:
-    print(f"{called[way]}: {sum(again[way])} of {len(again[way])}; all others that did not: {sum(int(row['lost']) for row in runs[way].values()) - again[way].count(False)}")
+    others = sum(int(row["lost"]) for row in runs[way].values()) - again[way].count(False)
+    line(called[way], [f"{sum(again[way])} of {len(again[way])}", str(others)])
