@@ -210,11 +210,6 @@ async fn counter() -> anyhow::Result<()> {
     }
     times.sort_unstable();
     println!("{:<10} {:>8.2} ms", "median", ms(times[times.len() / 2]));
-    println!(
-        "counter_ns {side} rounds {} elapsed {}",
-        times.len(),
-        begin.elapsed().as_nanos()
-    );
     linux.end()
 }
 

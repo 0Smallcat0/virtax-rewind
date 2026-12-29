@@ -76,7 +76,6 @@ int main(void)
 		setenv("PS1", "guest# ", 1);
 		setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
 		setenv("HOME", "/tmp", 1);
-		chdir("/");
 		execl("/bin/sh", "sh", "-i", (char *)0);
 		_exit(1);
 	}

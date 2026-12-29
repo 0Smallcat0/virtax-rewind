@@ -1,6 +1,6 @@
-terminals = {"rewind": ("cd $VIRTAX_TRY_OUT; exec ./rewind", 50, 20)}
+terminals = {"rewind": ("cd $VIRTAX_TRY_OUT; exec ./rewind", 30, 12)}
 steps = [
     ("rewind", "start"),
-    ("rewind", "wait", r"counter_ns", 90),
+    ("rewind", "wait", r"median", 90),
     ("rewind", "wait", r"test result", 60),
 ]

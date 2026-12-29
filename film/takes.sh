@@ -29,6 +29,7 @@ END
     chmod +x "$guest/${2:-$1}"
 }
 export VIRTAX_TRY_OUT="$guest"
+grep '^model name' -m1 /proc/cpuinfo
 cargo fmt -- --check >"$out/fmt.txt" 2>&1 || true
 failed=
 for take in film/takes/*.py; do
