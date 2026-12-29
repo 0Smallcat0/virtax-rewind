@@ -23,20 +23,22 @@ goes back:
 | Anything that cannot go back | Refused with a sentence that says why, and the machine runs on |
 
 From the command until a public port gives the point's answer again, the ways
-taking turns on [one hosted runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481717066)
-(Xeon 8573C), 60 times each, asked every 4 ms from outside
-([raw times](results/machine-rate-52481717066/machine-rate.csv)):
+taking turns on [one hosted runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52501846712)
+(Xeon 6975P-C), 60 times each, asked every 4 ms from outside
+([raw times](results/machine-rate-52501846712/machine-rate.csv)):
 
 | Median (95th percentile), ms | 1 MiB written since | 64 MiB written since |
 | --- | ---: | ---: |
-| `vx machine rewind` | **51.7** (62.0) | **63.7** (93.3) |
-| v0.1.25, as documented: copy of the disk, machine from the point, port routed to it | 135.1 (153.4) | 371.6 (441.6) |
-| The same with the copy made before the clock starts | 124.1 (143.7) | 152.3 (333.1) |
+| `vx machine rewind` | **33.7** (43.5) | **50.5** (60.8) |
+| v0.1.25, as documented: copy of the disk, machine from the point, port routed to it | 129.8 (140.2) | 135.7 (150.6) |
+| The same with the copy made before the clock starts | 117.5 (130.1) | 122.1 (138.9) |
 
 Which disk is the point's is looked up before the clock starts too. As much was
-written to memory as to disk. Of the 51.7 ms the command takes 13.9, and in 5.9
-of those the machine is held still: 0.3 for the disk and 3.5 for the memory. The
-rest passes until the web server in the machine has answered.
+written to memory as to disk. Of the 33.7 ms the command takes 11.8, and in 4.2
+of those the machine is held still: 0.3 for the disk and 2.0 for the memory. The
+rest passes until the web server in the machine has answered. It depends on the
+runner: on [a Xeon 8573C](results/machine-rate-52481717066/machine-rate.csv) the
+rewind took 51.7 and 63.7, a machine with its copy made before 124.1 and 152.3.
 
 The [demo](rewind-ci/demo.sh) is a shop on Postgres that loses its database.
 [REWIND.md](REWIND.md#a-machine-on-a-server) has the order of the steps between
