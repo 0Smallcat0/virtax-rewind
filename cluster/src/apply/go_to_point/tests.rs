@@ -74,7 +74,7 @@ fn stopped(state: &mut State, id: &str, disk: &str) {
         shape: Some(shape(disk, 4)),
         phase: Phase::Stopped as i32,
         wanted: Phase::Stopped as i32,
-        ended: Some(Default::default()),
+        ended: Some(proto::placed::Ended::Code(1)),
         ..Default::default()
     });
 }
