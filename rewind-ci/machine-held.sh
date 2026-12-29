@@ -41,6 +41,10 @@ WORK='for n in 0 1 2 3; do
     setsid sh -c "while :; do dd if=/load of=/dev/shm/held bs=1M skip=$((n * 64)) count=64 conv=notrunc iflag=direct; done" >/dev/null 2>&1 </dev/null &
 done; usleep 300000'
 under_way() { inside 'cat /sys/block/vd*/inflight' | awk '{s += $1 + $2} END {print s + 0}'; }
+held_up() {
+    held=$(under_way)
+    [ "$held" -ge 4 ] && sleep 0.3 && held=$(under_way) && [ "$held" -ge 4 ]
+}
 stands() {
     [ "$(inside 'sha256sum </dev/shm/held; sha256sum </load')" = "$MEMORY" ] || fail "$1: the memory is not the point's"
     disks_stand || fail "$1: the disks are not the point's"
@@ -50,8 +54,9 @@ for how in slow stopped; do
         inside "$WORK"
         if [ "$how" = slow ]; then
             slow 1000000
-            sleep 1
-            held=$(under_way)
+            # The storage server takes writes into its own memory until its
+            # room for them is full. From then on they wait for the disk.
+            until_so 60 held_up || fail "$how $round: nothing is held up"
         else
             # Asked for before the server is stopped, counted after: what is
             # under way then can not come to its end.

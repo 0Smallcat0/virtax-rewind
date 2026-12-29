@@ -27,6 +27,8 @@ memory() { inside 'sha256sum </dev/shm/held; cat /dev/shm/word'; }
 said() { vx machine get "$M" --json | jq -S .; }
 vmm_of() { pgrep -af virtax-vmm; }
 count() { inside 'cat /dev/shm/n'; }
+# How often the machine was given new random numbers, as its kernel logged it.
+given() { inside 'dmesg | grep -c "random bytes given" || true'; }
 
 inside 'head -c 150000000 /dev/urandom >/dev/shm/held && echo point >/dev/shm/word'
 inside 'setsid sh -c "n=0; while :; do n=\$((n+1)); echo \$n >/dev/shm/n.new; mv /dev/shm/n.new /dev/shm/n; usleep 100000; done" >/dev/null 2>&1 </dev/null &'
@@ -37,6 +39,7 @@ cat "$out/inside-point.txt"
 at_rest || fail "no point to compare with"
 echo "$POINT_DISKS" >"$out/disks-point.txt"
 FROM=$(count)
+GIVEN=$(given)
 POINT=$(vx machine capture "$M" --name before --json | id)
 vx point wait "$POINT"
 TO=$(count)
@@ -77,6 +80,10 @@ disks_stand || fail "the disks are not the point's after 21 rewinds"
 
 echo "== the clock, and what a new start would have"
 inside 'date +%s' | { read -r at; d=$(($(date +%s) - at)); echo "the guest's clock is $d s behind"; [ "${d#-}" -le 2 ]; } || fail "the clock is not right"
+
+again=$(given)
+echo "new random numbers: $GIVEN times at the point, $again times after the last rewind to it"
+[ "$again" = $((GIVEN + 1)) ] || fail "the machine is not given new random numbers"
 
 echo "== refused, and nothing changed"
 refused() {

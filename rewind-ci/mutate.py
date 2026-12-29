@@ -36,12 +36,12 @@ MUTATIONS = {
         "machine-rewind",
         "FAILED: (the machine does not answer|the port does not answer)",
     ),
-    "clock": (
+    "random": (
         VMM,
         "        self.tell_gone_back(boot)?;\n        Ok(times)\n",
         "        let _ = boot;\n        Ok(times)\n",
         "machine-rewind",
-        "FAILED: the clock is not right",
+        "FAILED: the machine is not given new random numbers",
     ),
     "late": (
         "worker/storage/src/vhost/queue.rs",
