@@ -109,17 +109,25 @@ answers later || fail "a refusal changed the machine"
 [ "$(inside 'cat /dev/shm/word')" = kept ] || fail "a refusal changed the memory"
 
 echo "== the running machine's disk is copied, and the machine is asked back at once"
+# The worker is stopped for a moment, so that it hears of the copy and of the
+# rewind at the same time: it must not take back what the copy is to read.
+trap 'sudo systemctl kill -s CONT virtax-worker || true; node_logs "$out"' EXIT
 copies=() hashes=() went=0
-for round in 1 2 3 4 5; do
+for round in $(seq 10); do
     LATER=$(vx machine capture "$M" --name "later-$round" --json | id)
     vx point wait "$LATER"
     inside 'head -c 32000000 /dev/urandom >/blob; sync'
     hashes+=("$(inside 'sha256sum </blob')")
-    copies+=("$(vx disk copy "$BOOT" --name "copy-$round" --json | id)")
-    if said=$(vx machine rewind "$M" "$LATER" 2>&1); then went=$((went + 1)); fi
-    echo "$said"
+    sudo systemctl kill -s STOP virtax-worker
+    copies+=("$(timeout 20 vx disk copy "$BOOT" --name "copy-$round" --json | id)")
+    vx machine rewind "$M" "$LATER" >"$RUNNER_TEMP/said" 2>&1 &
+    asked=$!
+    sleep 0.5
+    sudo systemctl kill -s CONT virtax-worker
+    if wait "$asked"; then went=$((went + 1)); fi
+    cat "$RUNNER_TEMP/said"
 done
-for round in 1 2 3 4 5; do
+for round in $(seq 10); do
     vx disk wait "${copies[round - 1]}"
     C=$(vx machine create "${copies[round - 1]}" --name "copied-$round" --cpus 1 --memory 256M --net "eth0=$NET" --json -- sleep infinity | id)
     vx machine wait "$C" running || fail "the copy $round is not the disk as it was copied: no machine runs from it"
@@ -127,8 +135,8 @@ for round in 1 2 3 4 5; do
     [ "$got" = "${hashes[round - 1]}" ] || fail "the copy $round is not the disk as it was copied: $got"
     vx machine stop "$C" --wait
 done
-echo "each of 5 copies is the disk as it was copied"
-[ "$went" = 0 ] || fail "$went of 5 rewinds were not refused, though a copy reads what the disk is written to"
+echo "each of 10 copies is the disk as it was copied"
+[ "$went" = 0 ] || fail "$went of 10 rewinds were not refused, though a copy reads what the disk is written to"
 refused 'has been frozen since the point' "$LATER"
 answers later || fail "a refusal changed the machine"
 LATER=$(vx machine capture "$M" --name latest --json | id)

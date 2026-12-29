@@ -76,7 +76,7 @@ MUTATIONS = {
         "                let went = match caught_up(&*self.parts.cluster, at).await {\n",
         "                let _ = at;\n                let went = match true {\n",
         "machine-rewind",
-        "FAILED: (the copy . is not the disk as it was copied|. of 5 rewinds were not refused)",
+        "FAILED: (the copy [0-9]+ is not the disk as it was copied|[0-9]+ of 10 rewinds were not refused)",
     ),
 }
 
