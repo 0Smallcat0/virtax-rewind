@@ -55,7 +55,7 @@ int main(void)
 	mount("tmp", "/tmp", "tmpfs", 0, 0);
 	mkdir("/dev/pts", 0755);
 	must(mount("pts", "/dev/pts", "devpts", 0, "ptmxmode=0666"), "guest: /dev/pts");
-	must(mount("/dev/vdc", "/mnt", "ext4", 0, 0), "guest: /mnt");
+	must(mount("/dev/vdc", "/mnt", "ext4", MS_NOATIME, 0), "guest: /mnt");
 	for (int i = 0; i < 3; i++) {
 		int module = open(modules[i], O_RDONLY | O_CLOEXEC);
 

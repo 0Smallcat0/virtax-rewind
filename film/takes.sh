@@ -13,7 +13,7 @@ gcc -Wall -Werror -static -O2 -o "$tree/init" film/shell.c -lutil
 mkfs.ext4 -q -F -d "$tree" "$guest/shell.ext4" 64M
 notes=$(mktemp -d)
 echo "written before the point" >"$notes/notes.txt"
-mkfs.ext4 -q -F -d "$notes" "$guest/notes.ext4" 64M
+mkfs.ext4 -q -F -E lazy_itable_init=0,lazy_journal_init=0 -d "$notes" "$guest/notes.ext4" 64M
 ours
 rig=$(vmm_tests)
 at=vm::rewind::linux_tests::film
@@ -30,6 +30,7 @@ END
 }
 export VIRTAX_TRY_OUT="$guest"
 grep '^model name' -m1 /proc/cpuinfo
+rustup component add rustfmt >/dev/null 2>&1 || true
 cargo fmt -- --check >"$out/fmt.txt" 2>&1 || true
 failed=
 for take in film/takes/*.py; do
