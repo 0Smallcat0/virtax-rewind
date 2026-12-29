@@ -137,7 +137,7 @@ others test the VMM or the module by itself.
 
 | Proof | What it shows | Result |
 | --- | --- | --- |
-| Wrecked and taken back<br>`machine-rewind` | Every block of the disk, files held in memory, the programs, the id, the address and the answer at the port are the point's. Each refusal names its reason. | Right the first time and 20 times after it ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52579791326), EPYC 9V45) |
+| Wrecked and taken back<br>`machine-rewind` | Every block of the disk, files held in memory, the programs, the id, the address and the answer at the port are the point's. Each refusal names its reason. | Right the first time and 20 times after it ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52597167572), EPYC 9V45) |
 | Any point it has<br>`machine-points` | A shop on Postgres has five points and jumps from one to another, earlier and later. The checks are the same, with the database's rows. A new machine from each point is right afterwards. | **200 of 200**, the right answer after [130 ms in the median](results/machine-points-52582724337/machine-points.txt), however many points lie between ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582724337), EPYC 9V74) |
 | Under load<br>`machine-load` | Postgres runs pgbench while 64 MiB of disk and of memory are being written over (6 MiB of disk per round in the median). The database's rows, those bytes and the programs are compared each time, and every block of the disk each 100th time. | **1,000 of 1,000**, held still for [27.4 ms in the median, 50.9 at most](results/machine-load-52481720945/machine-load.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945), EPYC 7763) |
 | Slow storage<br>`machine-held` | The storage is slowed to 250 kB/s, its reads alone or its writes too, or it is stopped, with 10 to 27 reads and writes under way. The rewind waits until they are over, and none lands later. | 30 of 30 ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52585529011), EPYC 9V74) |
@@ -168,7 +168,7 @@ runs the proof that should notice.
 | [the VMM's note that a rewind has begun](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580585910) | the machine ran on |
 | [the rule that a disk without an answer may have gone back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580592664) | the machine ran on |
 | the right point, for [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580553300) or [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580558559) | the disks are not the earlier point's; the port does not answer |
-| [the freeze agreed on for a copy of the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52579797300) | no rewind after a copy |
+| [the freeze agreed on for a copy of the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52597172537) | a copy of the disk has not the file written before it |
 | [the point in the log's checkpoints](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580599145) or [the cleaning of passed over layers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580605053) | the disks are not what they were; the room does not come back |
 
 ## The fuzzer
