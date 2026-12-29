@@ -81,12 +81,12 @@ def shop():
         figures.shown(where, "ms for the command", took[1], run, "demo-1.cast", f"{took[1]} ms for the command")
     rate.note(where)
     command = f"The command took {took[1]} ms, and the machine" if took else "The machine"
+    # The command is to be on the picture within the first 15 seconds, as it is in the README's first lines.
     way, captions = slowly([
-        (begin, 5, "A shop in one machine of a Virtax server: Postgres and a web server\n"
-                   "behind a public port. curl asks from outside of the server."),
-        (point, 3.5, "A point is taken while it runs: its memory and its disk at one instant."),
+        (begin, 4, "A shop in one machine of a Virtax server. curl asks from outside."),
+        (point, 3, "A point is taken while it runs: its memory and its disk at one instant."),
         (sells, 2.5, "It goes on selling."),
-        (lost, 4.5, "Somebody deletes the files of the database, and kills it.\nThe shop is broken."),
+        (lost, 3.5, "Somebody deletes the files of the database, and kills it.\nThe shop is broken."),
         (back, 2, "One command, for the same machine."),
         (done, 6, f"{command} was held still for {held} ms.\n"
                   f"{right} ms after the command the shop gave its right answer again."),
