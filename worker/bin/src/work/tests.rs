@@ -471,6 +471,7 @@ mod redirect;
 mod refused;
 mod regions;
 mod restarted;
+mod rewound;
 mod runs;
 mod services;
 mod shown;
@@ -1042,6 +1043,8 @@ struct Held {
     built: Option<vmm::AsBuilt>,
     /// How many times its machine's state was saved.
     saves: usize,
+    /// The point its last save was for, which its machine can go back to.
+    point: Option<String>,
     /// The shares its machine's processors were told to run, in order.
     throttles: Vec<f64>,
     /// Whether it refuses to let its machine's processors run freely again.
@@ -1065,6 +1068,12 @@ enum Did {
     Saved(Vec<String>),
     /// The machine let the device go late, its unplug answered NotGivenUp.
     LetGoLate(String),
+    /// The machine was asked back to the point it was last saved for, or only
+    /// whether it can.
+    AskedBack {
+        only_check: bool,
+        since: std::time::Instant,
+    },
     Resized {
         cpus: u32,
         memory: u64,
@@ -1770,14 +1779,48 @@ impl Vmm for FakeVmm {
         }))
     }
 
-    async fn rewind(&self, _: Request<vmm::RewindRequest>) -> Result<Response<vmm::Busy>, Status> {
-        Err(Status::failed_precondition("no point was taken of it"))
+    /// Refuses to check for a machine whose name says "no-check", and fails
+    /// to go back for one whose name says "no-memory".
+    async fn rewind(
+        &self,
+        request: Request<vmm::RewindRequest>,
+    ) -> Result<Response<vmm::Busy>, Status> {
+        let vmm::RewindRequest { point, only_check } = request.into_inner();
+        {
+            let mut held = self.0.lock().unwrap();
+            held.did.push(Did::AskedBack {
+                only_check,
+                since: std::time::Instant::now(),
+            });
+            let Some((machine, phase)) = &held.holding else {
+                return Err(Status::failed_precondition("this vmm has no machine"));
+            };
+            if *phase != i32::from(machine::Phase::Paused) {
+                return Err(Status::failed_precondition("the machine is not paused"));
+            }
+            if held.point.as_ref() != Some(&point) {
+                return Err(Status::failed_precondition("no such point was taken of it"));
+            }
+            if only_check && machine.id.contains("no-check") {
+                return Err(Status::failed_precondition(
+                    "a device of it does not go back",
+                ));
+            }
+            if !only_check && machine.id.contains("no-memory") {
+                return Err(Status::data_loss("its memory did not go back"));
+            }
+        }
+        self.busy()
     }
 
-    async fn save(&self, _: Request<vmm::SaveRequest>) -> Result<Response<vmm::Saved>, Status> {
+    async fn save(
+        &self,
+        request: Request<vmm::SaveRequest>,
+    ) -> Result<Response<vmm::Saved>, Status> {
         {
             let mut held = self.0.lock().unwrap();
             held.saves += 1;
+            held.point = request.into_inner().point;
             let devices = held.holding.as_ref().map(|(machine, _)| {
                 machine
                     .blocks
@@ -2311,6 +2354,12 @@ struct Here {
     unchained: Vec<(String, Vec<String>)>,
     /// Says it takes LetGo.
     lets_go: bool,
+    /// Says it takes a disk back to where its live layer was begun.
+    rewinds: bool,
+    /// The Rewind orders come: volume, live layer, and when.
+    rewound: Vec<(String, String, std::time::Instant)>,
+    /// Volumes whose Rewind is refused.
+    refuses_rewind: BTreeSet<String>,
     /// The LetGo orders come: volume, and the layers named with it.
     let_go: Vec<(String, Vec<String>)>,
     /// A LetGo is not answered: a write of the volume is still on its way
@@ -2617,6 +2666,22 @@ impl FakeStorage {
                 }))]
             }
             O::Rewind(rewind) => {
+                let mut here = self.here.lock().unwrap();
+                here.rewound.push((
+                    rewind.volume.clone(),
+                    rewind.live.clone(),
+                    std::time::Instant::now(),
+                ));
+                if here.refuses_rewind.contains(&rewind.volume) {
+                    return vec![told(wire::told::Told::Failed(wire::TellFailed {
+                        order: Some(wire::Ordered {
+                            order: Some(O::Rewind(rewind)),
+                            trace: None,
+                        }),
+                        why: String::from("one of its queues still runs"),
+                        ..Default::default()
+                    }))];
+                }
                 vec![told(wire::told::Told::Rewound(wire::TellRewound {
                     volume: rewind.volume,
                     live: rewind.live,
@@ -3045,6 +3110,7 @@ impl StorageLink for FakeStorage {
                 .map_err(|_| Status::internal("the fake storage server cannot talk"))?;
         }
         let lets_go = storage.here.lock().unwrap().lets_go;
+        let rewinds = storage.here.lock().unwrap().rewinds;
         if !storage.here.lock().unwrap().never_sized {
             saying
                 .send(told(wire::told::Told::Sizes(wire::TellSizes {
@@ -3055,7 +3121,7 @@ impl StorageLink for FakeStorage {
                     answers_known_store: false,
                     keeps_pins: false,
                     lets_go,
-                    rewinds: false,
+                    rewinds,
                 })))
                 .await
                 .map_err(|_| Status::internal("the fake storage server cannot talk"))?;
@@ -7067,6 +7133,8 @@ struct Bench {
     memory: FakeMemory,
     here: Arc<Mutex<Here>>,
     kept: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    /// Where what others ask the worker about a machine goes.
+    asking: tokio::sync::mpsc::Sender<crate::peers::Asking>,
     stop: CancellationToken,
     working: tokio::task::JoinHandle<anyhow::Result<()>>,
 }
@@ -7138,6 +7206,9 @@ impl Bench {
         })
         .unwrap()
         .with_silences(silences);
+        let (peers, asked) = crate::peers::peers();
+        let asking = peers.asking();
+        let worker = worker.answering(asked);
         let runs = crate::work::runs::Runs::default();
         let worker = worker.with_runs(runs.clone()).unwrap();
         let shared = Arc::clone(&worker.shared);
@@ -7151,6 +7222,7 @@ impl Bench {
             memory,
             here,
             kept,
+            asking,
             stop,
             working,
         }
