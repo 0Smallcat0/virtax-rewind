@@ -25,6 +25,15 @@ until_so() {
         sleep 0.2
     done
 }
+# Fails unless every VMM on the host runs this tree's program.
+only_our_vmms() {
+    local pid ours
+    ours=$(sha256sum <programs/virtax-vmm)
+    for pid in $(pgrep -x virtax-vmm); do
+        [ "$(sudo cat "/proc/$pid/exe" | sha256sum)" = "$ours" ] || { echo "the VMM $pid is not this tree's"; return 1; }
+        echo "the VMM $pid is this tree's"
+    done
+}
 # Everything that says what a node did, for the results.
 node_logs() {
     local out=$1

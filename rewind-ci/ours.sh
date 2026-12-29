@@ -12,6 +12,13 @@ source rewind-ci/module.sh
 mapfile -t units < <(systemctl list-units --plain --no-legend --state=active 'virtax*' | awk '{print $1}')
 echo "units: ${units[*]}"
 sudo systemctl stop 'virtax*'
+# A worker leaves its VMMs running when it stops, and takes up the spare ones as
+# it starts: those of the release would run the first machines.
+if pgrep -x virtax-vmm >/dev/null; then
+    sudo pkill -x virtax-vmm
+    for _ in $(seq 100); do pgrep -x virtax-vmm >/dev/null || break; sleep 0.1; done
+    ! pgrep -x virtax-vmm || { echo "the release's spare VMMs do not end"; exit 1; }
+fi
 load "$from/virtax_host.ko"
 for part in "${parts[@]}"; do
     at=$(command -v "$part" || echo "/usr/local/bin/$part")

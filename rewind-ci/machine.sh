@@ -36,5 +36,5 @@ until_so 30 answers first
 echo "the machine from the point answers with the point's page"
 vx machine get "$M"
 vx point get "$POINT"
-sudo sha256sum "$(sudo readlink /proc/"$(pgrep -o virtax-vmm)"/exe)"
+only_our_vmms
 echo PROVED machine
