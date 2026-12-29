@@ -19,8 +19,9 @@ timed create vx machine wait "$M" running
 vx machine exec "$M" -- uname -a
 PORT=$(vx port allocate "$RANGE" tcp --to "$M:eth0:8080" --json | id)
 AT=$(vx port get "$PORT" --json | jq -r '"\(.address):\(.port)"')
-answers() { [ "$(curl -fsS -m 2 "http://$AT/" 2>&1)" = "$1" ]; }
-until_so 30 answers first
+echo "the public port is $AT"
+answers() { [ "$(outside curl -fsS -m 2 "http://$AT/" 2>&1)" = "$1" ]; }
+until_so 30 answers first || { outside curl -v -m 3 "http://$AT/"; exit 1; }
 echo "the public port $AT answers"
 POINT=$(vx machine capture "$M" --name before --json | id)
 timed point vx point wait "$POINT"

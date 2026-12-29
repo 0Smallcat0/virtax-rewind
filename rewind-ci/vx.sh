@@ -1,9 +1,11 @@
 # Sourced: vx against the cluster one-server.sh made, and what the proofs on
 # real machines share.
-ADDR=$(ip route get 1.1.1.1 | sed -n 's/.* src \([^ ]*\).*/\1/p')
+ADDR=198.51.100.1
 export PATH=$HOME/.local/bin:$PATH VIRTAX_API=$ADDR
 VIRTAX_API_KEY=$(cat ~/one/.virtax-state/api-key)
 export VIRTAX_API_KEY
+# Runs a command as somebody outside: at the other end of the host's card.
+outside() { sudo ip netns exec caller sudo -u "$USER" "$@"; }
 id() { jq -r .id; }
 now_ms() { echo $(($(date +%s%N) / 1000000)); }
 # timed WORDS COMMAND...: runs the command and says how long it took.
