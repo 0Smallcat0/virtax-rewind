@@ -88,6 +88,8 @@ def bug():
     for at, run in enumerate(figures.fuzz_runs()):
         for row in run.rows("bugs.csv"):
             way, seed = side(row)
+            if row.get("again") == "no":  # not once more in a machine started for it
+                continue
             if way and seed == figures.FORCED.get("seed", seed) and os.path.exists(run.file(row["name"] + ".cast")):
                 pair = pairs.setdefault((int(seed), int(row["execution"]), row["fix"], at), (run, {}))[1]
                 pair.setdefault(way, row)

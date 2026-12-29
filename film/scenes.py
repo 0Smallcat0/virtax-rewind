@@ -144,7 +144,8 @@ def wiped():
             {"name": "host", "cast": "wipe-host", "way": way},
         ],
         "captions": [
-            [0, "A file on the guest's disk, and the number of the shell's process."],
+            [0, ("The same step in the VMM alone.\n" if figures.WITH_MACHINE else "")
+             + "A file on the guest's disk, and the number of the shell's process."],
             [on("point"), "The point is taken while the guest runs. The hash is of its whole disk."],
             [on("wipe"), "The guest writes zeros over the disk it has mounted."],
             [on("gone"), "The file is gone, and the disk has another hash."],
