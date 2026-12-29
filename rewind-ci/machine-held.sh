@@ -18,19 +18,9 @@ vx disk wait "$BOOT"
 M=$(vx machine create "$BOOT" --name web-1 --cpus 2 --memory 512M --net "eth0=$NET" --json -- sleep 1000000 | id)
 vx machine wait "$M" running
 inside() { timeout 180 vx machine exec "$M" -- sh -c "$1"; }
-disks() { inside 'for d in /sys/block/vd*; do d=${d##*/}; echo "$d $(cat /sys/block/$d/size) $(dd if=/dev/$d bs=1M iflag=direct 2>/dev/null | sha256sum)"; done'; }
 inside 'head -c 67108864 /dev/urandom >/dev/shm/held && head -c 268435456 /dev/urandom >/load; sync'
-last=""
-for _ in $(seq 20); do
-    inside sync
-    POINT_DISKS=$(disks)
-    [ "$POINT_DISKS" != "$last" ] || break
-    last=$POINT_DISKS
-    sleep 6
-done
-[ "$POINT_DISKS" = "$last" ] || fail "the disks never came to rest"
-echo "$POINT_DISKS"
-MEMORY=$(inside 'sha256sum </dev/shm/held')
+MEMORY=$(inside 'sha256sum </dev/shm/held; sha256sum </load')
+at_rest || fail "no point to compare with"
 POINT=$(vx machine capture "$M" --name before --json | id)
 vx point wait "$POINT"
 
@@ -47,8 +37,8 @@ WORK='for n in 0 1 2 3; do
 done; usleep 300000'
 under_way() { inside 'cat /sys/block/vd*/inflight' | awk '{s += $1 + $2} END {print s + 0}'; }
 stands() {
-    [ "$(inside 'sha256sum </dev/shm/held')" = "$MEMORY" ] || fail "$1: the memory is not the point's"
-    disks | diff <(echo "$POINT_DISKS") - || fail "$1: the disks are not the point's"
+    [ "$(inside 'sha256sum </dev/shm/held; sha256sum </load')" = "$MEMORY" ] || fail "$1: the memory is not the point's"
+    disks_stand || fail "$1: the disks are not the point's"
 }
 for how in slow stopped; do
     for round in $(seq "$rounds"); do

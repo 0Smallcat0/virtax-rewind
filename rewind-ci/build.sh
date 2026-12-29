@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds this tree's programs and host module, to stand in for an installed
-# release's (ours.sh), into $1. The toolchains are those setup pins.
+# Builds this tree's programs, host module and guest's init, to stand in for an
+# installed release's (ours.sh), into $1. The toolchains are those setup pins.
 # LTO=fat builds them as release/build does; without it they are optimized
 # but linked faster.
 set -euo pipefail
@@ -23,6 +23,9 @@ for program in "${programs[@]}"; do
     install -m 0755 "target/release/$program" "$into/$program"
 done
 strip --strip-debug "${programs[@]/#/$into/}"
+# The guest's init, in the container the release builds it in.
+guest/init/try/assets "$into/guest" | tail -n 1 >"$into/library"
+echo "init built at $SECONDS s"
 uname -r >"$into/kernel"
 git rev-parse HEAD >"$into/commit"
-(cd "$into" && sha256sum "${programs[@]}" virtax_host.ko | tee sums)
+(cd "$into" && find guest -type f -print0 | sort -z | xargs -0 sha256sum "${programs[@]}" virtax_host.ko library | tee sums)

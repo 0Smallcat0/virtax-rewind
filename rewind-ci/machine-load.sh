@@ -5,8 +5,8 @@
 # written inside, and callers outside taking and giving bytes without a pause.
 # None of the work was there at the point, so after each rewind the machine is
 # compared with it exactly: the blocks that were being written, the memory, the
-# rows. Every 100 rounds, and at the end, every block of its disks. At the end
-# its file system is checked by another machine.
+# rows. After the first round, every 100 rounds and at the end, every block of
+# its disks. At the end its file system is checked by another machine.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -61,17 +61,6 @@ RIGHTLY="1000|500500"
 coproc RIGHT { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/until-right.py"; }
 right() { echo "$SHOP $1" >&"${RIGHT[1]}"; read -r WHEN <&"${RIGHT[0]}"; [ "$WHEN" != none ]; }
 right "$RIGHTLY" || fail "the shop does not answer"
-disks() { inside 'for d in /sys/block/vd*; do d=${d##*/}; echo "$d $(cat /sys/block/$d/size) $(dd if=/dev/$d bs=1M iflag=direct 2>/dev/null | sha256sum)"; done'; }
-last=""
-for _ in $(seq 20); do
-    inside sync
-    POINT_DISKS=$(disks)
-    [ "$POINT_DISKS" != "$last" ] || break
-    last=$POINT_DISKS
-    sleep 6
-done
-[ "$POINT_DISKS" = "$last" ] || fail "the disks never came to rest"
-tee "$out/disks-point.txt" <<<"$POINT_DISKS"
 # The blocks and the memory the work writes, the rows, the programs running.
 CHECK='dd if=/load bs=1M iflag=direct 2>/dev/null | sha256sum; sha256sum </dev/shm/held
 cat /proc/sys/kernel/random/boot_id; pidof postgres | tr " " "\n" | sort -n | head -n 1
@@ -79,6 +68,11 @@ psql -U postgres -Atc "select count(*), sum(number) from orders" -c "select coun
 if pidof pgbench dd; then echo "work of after the point runs"; fi'
 STANDS=$(inside "$CHECK")
 tee "$out/stands.txt" <<<"$STANDS"
+# After the first check, which leaves its own marks: when a file was first read,
+# what the database noted of its rows.
+inside 'psql -qU postgres -c checkpoint'
+at_rest || fail "no point to compare with"
+echo "$POINT_DISKS" >"$out/disks-point.txt"
 POINT=$(vx machine capture "$M" --name before --json | id)
 vx point wait "$POINT"
 said() { vx machine get "$M" --json | jq -S .; }
@@ -115,8 +109,8 @@ for round in $(seq "$rounds"); do
     [ "$stands" = "$STANDS" ] || { diff <(echo "$STANDS") <(echo "$stands") || true; fail "round $round: the machine is not at the point"; }
     jq -r --arg row "$round,$pause,$wrote,$(((TAKEN - taken) >> 20)),$(((GIVEN - given) >> 20))" --argjson a "$((WHEN - from))" \
         '"\($row),\($a / 1e6),\(.held_still_us),\(.disks_us),\(.memory_us)"' "$RUNNER_TEMP/said" >>"$out/machine-load.csv"
-    if [ $((round % 100)) = 0 ] || [ "$round" = "$rounds" ]; then
-        disks | diff <(echo "$POINT_DISKS") - || fail "round $round: the disks are not the point's"
+    if [ "$round" = 1 ] || [ $((round % 100)) = 0 ] || [ "$round" = "$rounds" ]; then
+        disks_stand || fail "round $round: the disks are not the point's"
         said | diff <(echo "$SAID") - || fail "round $round: vx machine get says something else"
         pgrep -af virtax-vmm | grep -Fx "$(head -n 1 <<<"$VMMS")" >/dev/null || fail "round $round: another VMM process runs"
         echo "round $round after $SECONDS s: every block of the disks is the point's"

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Puts this tree's programs and host module (build.sh, in $1) in the place of
-# those of the release one-server.sh installed. PARTS names the programs, all
-# of them when it is not set. The cluster, its state, units, configuration and
-# guest stay as the installer made them.
+# Puts this tree's programs, host module and guest's init (build.sh, in $1) in
+# the place of those of the release one-server.sh installed. PARTS names the
+# programs, all of them when it is not set. The cluster, its state, units and
+# configuration and the guest's kernel stay as the installer made them.
 set -euo pipefail
 from=$(realpath "$1")
 read -ra parts <<<"${PARTS:-virtax-vmm virtax-worker virtax-control virtax-ingress vx}"
@@ -37,5 +37,12 @@ for part in "${parts[@]}"; do
     echo "$at was $(sha256sum <"$at" | cut -c1-16), is $(sha256sum <"$from/$part" | cut -c1-16)"
     sudo install -m 0755 "$from/$part" "$at"
 done
+guest=/usr/share/virtax/guest
+library=$(cat "$from/library")
+echo "init was $(sudo grep VIRTAX_GUEST_LIBRARY "$guest/manifest" | cut -d = -f 2 | cut -c1-16), is ${library:0:16}"
+sudo install -m 0755 "$from/guest/init/root" "$guest/assets/init/root"
+sudo install -m 0755 "$from"/guest/init/lib/* "$guest/assets/init/lib/"
+sudo install -m 0644 "$from/guest/init/$library" "$guest/assets/init/$library"
+sudo sed -i "s/^VIRTAX_GUEST_LIBRARY=.*/VIRTAX_GUEST_LIBRARY=$library/" "$guest/manifest"
 sudo systemctl start "${units[@]}"
 for unit in "${units[@]}"; do systemctl is-active --quiet "$unit" || { journalctl -u "$unit" -n 40 --no-pager; exit 1; }; done

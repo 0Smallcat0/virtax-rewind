@@ -8,6 +8,58 @@ that goes back in place does need them: it has them already, with later values.
 point, and what came after it is removed first. *Cannot be*: refused when the
 point is taken, or excluded by what a session accepts.
 
+## A machine on a server
+
+`vx machine rewind MACHINE POINT` takes a machine back that was made with
+`vx machine create`. Four programs have a part in it, and
+[the worker](worker/bin/src/work/rewind.rs) keeps their order:
+
+| Step | Who | What | What it makes sure of |
+| --- | --- | --- | --- |
+| 1 | worker | Looks whether the machine still stands on the point, and holds back every other order for it. | A refusal here has not touched the machine. |
+| 2 | VMM | Pauses the machine, ends what its devices have in hand, disks and nets, and answers whether all of it can go back. | From this answer until step 5 no device reads or writes the memory or the disks. |
+| 3 | storage server | Writes one record to the log of each disk's live layer: from here on the whole disk is read from the layers under it again. It refuses while a queue of the disk still runs. | A write from before the rewind is in the log before this record, so it is gone. None can come after it. |
+| 4 | VMM | Memory, devices, interrupt controllers, processors and clocks go back. | An answer from before the rewind was written to the memory before this step, so it is gone too. |
+| 5 | VMM | The machine runs on. | |
+
+A disk goes back by a record and not by a new layer, so the layer the machine
+writes to, the chain under it and what the cluster knows of both stay as they
+are. What was written since the point still takes its room in the pool until the
+layer is cleaned up, as any block that was written over.
+
+If something fails before step 3, the machine runs on as it was. If something
+fails between the first disk and the end of step 4, the machine is ended and
+says why: its memory would not be the memory of its disks.
+
+| Of the machine | After a rewind |
+| --- | --- |
+| Id, name, addresses, ports, disks, points, console, VMM process | The same. None of them is made anew. |
+| Memory, processors, devices, disks | As at the point. |
+| Wall clock | The time it is now, as in a machine started from the point. |
+| Random numbers | New: the generation ID changes, and the guest's kernel seeds itself again. |
+| Frames waiting for the machine | Dropped. They were sent to a machine that is no more. |
+| A TCP connection | The machine has its end as it was at the point. It goes on if the other end has not moved since, and is reset if it has, as with a machine started from the point. |
+| `vx machine exec` in progress | Ends: its connection over vsock is reset. |
+
+Refused, each with a sentence of its own and the machine running on:
+
+- a point of another machine, or one that is not there;
+- a point that is not the last one taken of the machine;
+- any point once the machine has moved, hibernated or started again, or the
+  worker's program has: the memory the machine runs on no longer lies over the
+  point's;
+- a machine that is not running;
+- processors, memory, disks or nets that are not those of the point;
+- a machine that boots from firmware, or has room for memory or processors to
+  be plugged in;
+- a storage server of a build that does not know the record.
+
+The storage server of v0.1.25 does not know the record either. It takes it for
+the end of the log, so a server on which a machine went back must not be given
+the older release again while that machine's disks are on it.
+
+The rest of this file is about the VMM: what goes back in step 4, and how.
+
 ## Machine
 
 | What | How |

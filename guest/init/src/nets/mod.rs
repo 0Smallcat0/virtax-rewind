@@ -928,6 +928,9 @@ impl Known {
         settle_rules(&mut netlink, &rules).map_err(Unset::Rules)
     }
 
+    /// Writes the name servers of every net to resolv.conf. One that says so
+    /// already is left as it is: a machine told the same again, as one that
+    /// goes back to a point is, has nothing written to its disk.
     pub fn name_servers(&self, root: &Path) -> io::Result<()> {
         let mut servers: Vec<&str> = Vec::new();
         for server in self.set.values().flat_map(|net| net.servers.iter()) {
@@ -943,10 +946,15 @@ impl Known {
             writeln!(text, "nameserver {server}")?;
         }
         let etc = root.join("etc");
+        let at = etc.join("resolv.conf");
+        let is_file = std::fs::symlink_metadata(&at).is_ok_and(|found| found.is_file());
+        if is_file && std::fs::read(&at).is_ok_and(|found| found == text) {
+            return Ok(());
+        }
         std::fs::create_dir_all(&etc)?;
         let staged = etc.join(".resolv.conf.virtax");
         std::fs::write(&staged, text)?;
-        std::fs::rename(staged, etc.join("resolv.conf"))
+        std::fs::rename(staged, at)
     }
 }
 
@@ -1167,6 +1175,34 @@ mod tests {
         known.name_servers(root.path()).unwrap();
         let written = std::fs::read_to_string(root.path().join("etc/resolv.conf")).unwrap();
         assert_eq!(written, "nameserver 1.1.1.1\nnameserver 9.9.9.9\n");
+    }
+
+    #[test]
+    fn name_servers_told_again_are_not_written_again() {
+        use std::os::unix::fs::MetadataExt;
+        let root = tempfile::tempdir().unwrap();
+        let at = root.path().join("etc/resolv.conf");
+        let mut known = known();
+        known.set.insert("a".into(), wanted("a", "10.64.0.2"));
+        known.name_servers(root.path()).unwrap();
+        let first = std::fs::metadata(&at).unwrap();
+        known.name_servers(root.path()).unwrap();
+        let again = std::fs::metadata(&at).unwrap();
+        assert_eq!(
+            (first.ino(), first.ctime(), first.ctime_nsec()),
+            (again.ino(), again.ctime(), again.ctime_nsec())
+        );
+        std::fs::write(&at, "nameserver 9.9.9.9\n").unwrap();
+        known.name_servers(root.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&at).unwrap(),
+            "nameserver 1.1.1.1\n"
+        );
+        // A link that leads to the same words is not the machine's own file.
+        std::fs::rename(&at, root.path().join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", &at).unwrap();
+        known.name_servers(root.path()).unwrap();
+        assert!(std::fs::symlink_metadata(&at).unwrap().is_file());
     }
 
     fn settings(address: &str) -> NetSettings {
