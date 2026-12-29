@@ -1,4 +1,5 @@
-"""Takes one step out of a machine's rewind, in the source, before it is built:
+"""Takes one step out of a machine's rewind, in the source, before it is built
+(where two programs each see to a step by themselves, it is taken out of both):
 the proof named with it must then fail, and in the words given here. Without a
 name, prints the table and checks that each step stands in the source once.
 `--proof` and `--words` say what belongs to a name."""
@@ -6,7 +7,7 @@ import pathlib
 import sys
 
 VMM = "worker/vmm/src/vm/rewind.rs"
-# name: file, what is replaced (it must stand there exactly once), by what, the proof, its words
+# name: file, what is replaced (it must stand there exactly once), by what (and so on), the proof, its words
 MUTATIONS = {
     "disk": (
         "worker/storage/src/engine/engine.rs",
@@ -47,30 +48,34 @@ MUTATIONS = {
         "worker/storage/src/vhost/queue.rs",
         "        while *in_flight > 0 {\n",
         "        while false && *in_flight > 0 {\n",
+        "worker/vmm/src/vm/virtio/vhost_user.rs",
+        "                if used == next {\n",
+        "                if true || used == next {\n",
         "machine-held",
-        "FAILED: .*: the (disks|memory) (are|is) not the point's",
+        "FAILED: .*: (the (disks|memory) (are|is) not the point's|the machine does not answer)",
     ),
 }
 
 
-def once(name):
-    path, old, _, _, _ = MUTATIONS[name]
-    text = pathlib.Path(path).read_text(encoding="utf-8")
-    if text.count(old) != 1:
-        sys.exit(f"{path} has {text.count(old)} times what {name} takes out")
-    return text
+def changed(name):
+    """What each file is once the step is taken out."""
+    *edits, _, _ = MUTATIONS[name]
+    for path, old, new in zip(edits[::3], edits[1::3], edits[2::3]):
+        text = pathlib.Path(path).read_text(encoding="utf-8")
+        if text.count(old) != 1:
+            sys.exit(f"{path} has {text.count(old)} times what {name} takes out")
+        yield path, text.replace(old, new)
 
 
 if len(sys.argv) == 1:
-    for name, (path, _, _, proof, words) in MUTATIONS.items():
-        once(name)
-        print(f"{name}: {path}; {proof} must say /{words}/")
+    for name, (*_, proof, words) in MUTATIONS.items():
+        paths = ", ".join(path for path, _ in changed(name))
+        print(f"{name}: {paths}; {proof} must say /{words}/")
 elif sys.argv[1] == "--proof":
-    print(MUTATIONS[sys.argv[2]][3])
+    print(MUTATIONS[sys.argv[2]][-2])
 elif sys.argv[1] == "--words":
-    print(MUTATIONS[sys.argv[2]][4])
+    print(MUTATIONS[sys.argv[2]][-1])
 else:
-    path, old, new, _, _ = MUTATIONS[sys.argv[1]]
-    text = once(sys.argv[1])
-    pathlib.Path(path).write_text(text.replace(old, new), encoding="utf-8", newline="\n")
-    print(f"{path}: {sys.argv[1]} is taken out")
+    for path, text in list(changed(sys.argv[1])):
+        pathlib.Path(path).write_text(text, encoding="utf-8", newline="\n")
+        print(f"{path}: {sys.argv[1]} is taken out")

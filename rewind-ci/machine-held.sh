@@ -50,7 +50,8 @@ under_way() {
 }
 held_up() { under_way && sleep 0.3 && under_way; }
 stands() {
-    [ "$(inside 'sha256sum </dev/shm/held; sha256sum </load')" = "$MEMORY" ] || fail "$1: the memory is not the point's"
+    now=$(inside 'sha256sum </dev/shm/held; sha256sum </load') || fail "$1: the machine does not answer"
+    [ "$now" = "$MEMORY" ] || fail "$1: the memory is not the point's"
     disks_stand || fail "$1: the disks are not the point's"
 }
 for how in slow stopped; do
