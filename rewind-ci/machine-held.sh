@@ -43,11 +43,12 @@ WORK='rm /dev/shm/held; for n in 0 1 2 3; do
     setsid sh -c "while :; do dd if=/dev/urandom of=/load bs=1M seek=$((n * 64)) count=64 conv=notrunc oflag=direct; done" >/dev/null 2>&1 </dev/null &
     setsid sh -c "while :; do dd if=/reads of=/dev/null bs=4M skip=$((n * 16)) count=16 iflag=direct; done" >/dev/null 2>&1 </dev/null &
 done; usleep 300000'
-under_way() { inside 'cat /sys/block/vd*/inflight' | awk '{s += $1 + $2} END {print s + 0}'; }
-held_up() {
-    held=$(under_way)
-    [ "$held" -ge 4 ] && sleep 0.3 && held=$(under_way) && [ "$held" -ge 4 ]
+count() { awk '{r += $1; w += $2} END {print r + 0, w + 0}' "$@"; }
+under_way() {
+    read -r reads writes < <(inside 'cat /sys/block/vd*/inflight' | count)
+    [ "${reads:-0}" -ge 2 ] && [ "${writes:-0}" -ge 2 ]
 }
+held_up() { under_way && sleep 0.3 && under_way; }
 stands() {
     [ "$(inside 'sha256sum </dev/shm/held; sha256sum </load')" = "$MEMORY" ] || fail "$1: the memory is not the point's"
     disks_stand || fail "$1: the disks are not the point's"
@@ -58,10 +59,10 @@ for how in slow stopped; do
         if [ "$how" = slow ]; then
             # What the host has in its cache needs no disk.
             echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
-            slow 1000000
+            slow 250000
             # The storage server takes writes into its own memory until its
             # room for them is full. From then on they wait for the disk.
-            until_so 60 held_up || fail "$how $round: nothing is held up"
+            until_so 90 held_up || fail "$how $round: held up are only ${reads:-0} reads, ${writes:-0} writes"
         else
             # Asked for before the server is stopped, counted after: what is
             # under way then can not come to its end.
@@ -70,9 +71,9 @@ for how in slow stopped; do
             until_so 10 grep -q ready "$RUNNER_TEMP/inflight"
             sudo kill -STOP "$STORAGE"
             wait "$counts" || fail "$how $round: the guest does not count"
-            held=$(awk '{s += $1 + $2} END {print s + 0}' "$RUNNER_TEMP/inflight")
+            read -r reads writes < <(tail -n +2 "$RUNNER_TEMP/inflight" | count)
         fi
-        [ "$held" -gt 0 ] || fail "$how $round: nothing was under way"
+        [ $((reads + writes)) -gt 0 ] || fail "$how $round: nothing was under way"
         from=$(now_ms)
         vx machine rewind "$M" "$POINT" >"$RUNNER_TEMP/said" 2>&1 &
         asked=$!
@@ -86,7 +87,7 @@ for how in slow stopped; do
         sleep 1
         stands "$how $round, a second later"
         [ "$waits" = yes ] || fail "$how $round: the rewind did not wait for what was under way"
-        echo "$how $round: $held requests under way, back after $took ms, every block and the memory are the point's"
+        echo "$how $round: $reads reads and $writes writes under way, back after $took ms, every block and the memory are the point's"
     done
 done
 only_our_vmms

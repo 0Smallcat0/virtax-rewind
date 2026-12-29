@@ -3312,7 +3312,6 @@ impl Engine {
                         ))
                     }
                 })?;
-            layer.write_back();
         }
         tracing::info!(%volume, %live, extents, took_us = started.elapsed().as_micros(), "a volume is rewound to where its live layer was begun");
         self.shared.tell(Told::Rewound {
