@@ -111,7 +111,20 @@ machine on a server shares.
 
 ## Inside the VMM
 
-The rest of this file is about step 4: what goes back in the VMM, and how.
+The rest of this file is about step 4: what goes back in the VMM, and how. Without
+a server around it, a 512 MiB Linux guest that goes back and writes some pages,
+again and again, does so many rounds in a second
+([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481712607),
+AMD EPYC 9V74, [raw times](results/rate-52481712607/rate.csv)):
+
+| Rounds in a second | 16 pages | 512 pages | 8,192 pages |
+| --- | ---: | ---: | ---: |
+| Rewind, until the pages are written | 910 | 409 | 83 |
+| A machine started from the point, the same | 39 | 28 | 8 |
+| Rewind, until the disk has answered as well | 641 | 353 | 78 |
+| A machine started from the point, the same | 35 | 26 | 8 |
+
+[SESSION.md](SESSION.md) has the times and how they were taken.
 
 ## Machine
 
