@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Context;
 
 use super::bus::{Device, Shared, lock, read_le, write_le};
+use super::rewind::Disks;
 use super::virtio::{Ending, Label};
 use crate::proto::saved;
 
@@ -36,7 +37,7 @@ pub trait Function: Send {
     fn quiesce(&mut self) -> anyhow::Result<()>;
     /// Whether a point a used function goes back to may be taken now, its
     /// queues held.
-    fn check_point(&self) -> anyhow::Result<()> {
+    fn check_point(&self, _disks: Disks) -> anyhow::Result<()> {
         anyhow::bail!("{} cannot go back to a point", self.label().shown())
     }
     /// Keeps what the machine writes on the function's backend from now on.
@@ -567,7 +568,7 @@ impl Root {
     }
 
     /// Whether a point may be taken of the functions as they are, held.
-    pub fn check_point(&self) -> anyhow::Result<()> {
+    pub fn check_point(&self, disks: Disks) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.held == 0 && self.owed == 0,
             "PCI slot change in progress"
@@ -575,7 +576,21 @@ impl Root {
         self.functions
             .iter()
             .flatten()
-            .try_for_each(|function| function.check_point())
+            .try_for_each(|function| function.check_point(disks))
+    }
+
+    /// Whether the functions are those of `devices`, each in its slot.
+    pub fn is_as(&self, devices: &[saved::Device]) -> bool {
+        self.functions.iter().flatten().count() == devices.len()
+            && devices.iter().all(|device| {
+                self.functions
+                    .get(device.slot as usize)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|function| {
+                        let label = function.label();
+                        label.kind == device.kind() && label.name == device.name
+                    })
+            })
     }
 
     /// Has every disk keep its writes: before the machine first runs.

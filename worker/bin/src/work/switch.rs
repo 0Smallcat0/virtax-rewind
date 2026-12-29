@@ -500,7 +500,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
         let state = running
             .orders
-            .save(vmm::SaveRequest {})
+            .save(vmm::SaveRequest { point: None })
             .await
             .map_err(refused("save"))?
             .into_inner();
@@ -925,7 +925,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
         let saved = running
             .orders
-            .save(vmm::SaveRequest {})
+            .save(vmm::SaveRequest { point: None })
             .await
             .map_err(refused("save"))?
             .into_inner();

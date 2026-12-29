@@ -1770,6 +1770,10 @@ impl Vmm for FakeVmm {
         }))
     }
 
+    async fn rewind(&self, _: Request<vmm::RewindRequest>) -> Result<Response<vmm::Busy>, Status> {
+        Err(Status::failed_precondition("no point was taken of it"))
+    }
+
     async fn save(&self, _: Request<vmm::SaveRequest>) -> Result<Response<vmm::Saved>, Status> {
         {
             let mut held = self.0.lock().unwrap();
@@ -2612,6 +2616,12 @@ impl FakeStorage {
                     ..Default::default()
                 }))]
             }
+            O::Rewind(rewind) => {
+                vec![told(wire::told::Told::Rewound(wire::TellRewound {
+                    volume: rewind.volume,
+                    live: rewind.live,
+                }))]
+            }
             O::Unchain(unchain) => {
                 self.here
                     .lock()
@@ -3045,6 +3055,7 @@ impl StorageLink for FakeStorage {
                     answers_known_store: false,
                     keeps_pins: false,
                     lets_go,
+                    rewinds: false,
                 })))
                 .await
                 .map_err(|_| Status::internal("the fake storage server cannot talk"))?;

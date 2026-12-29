@@ -110,10 +110,13 @@ impl Backend for Vsock {
     }
 
     fn rewind(&mut self) -> anyhow::Result<()> {
-        let point = self
-            .point
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("the vsock device has no point"))?;
+        // A machine whose connections are kept by no one is told to drop its
+        // own, as one started from a point is.
+        let Some(point) = &self.point else {
+            lock(&self.shared.connections).reset();
+            self.shared.listened.store(false, Ordering::Relaxed);
+            return Ok(());
+        };
         lock(&self.shared.connections).go_back(&point.connections);
         self.shared
             .listened

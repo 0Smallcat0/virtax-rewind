@@ -1,5 +1,9 @@
-//! A local, single-owner VM. The owner must also serialize module control
-//! operations on its region. There is no cluster or storage-server API here.
+//! A machine that has run goes back to a point of its own, in the vmm that
+//! runs it. [`Session`] is a local, single-owner VM whose disks are kept here;
+//! its owner must also serialize module control operations on its region. A
+//! worker's machine ([`Back`]) goes back with the disks its storage server
+//! puts back: the worker holds the machine, has both done and lets it run.
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
@@ -44,7 +48,6 @@ struct Source {
 struct Point {
     state: saved::State,
     clocks: arch::Still,
-    own: MemoryLayerName,
     /// What the machine was told on its registers and had not read, which a
     /// saved state leaves out.
     hotplug: hotplug::Noted,
@@ -56,7 +59,8 @@ struct Point {
 pub struct Session {
     vm: Vm,
     source: Source,
-    point: Option<Point>,
+    /// With the layer the memory's writes since the point are in.
+    point: Option<(Point, MemoryLayerName)>,
     kept: kept::Kept,
     failed: bool,
 }
@@ -102,7 +106,7 @@ impl Session {
         let built = Built::boot(setup)?;
         {
             let mut root = lock(&built.root);
-            root.check_point()?;
+            root.check_point(Disks::Here)?;
             root.keep_writes()?;
         }
         let memory::Giver::Release(memory) = built.giver.as_ref() else {
@@ -166,7 +170,7 @@ impl Session {
         );
         self.failed = true;
         self.vm.park_for_rewind()?;
-        let fit = lock(&self.vm.root).check_point();
+        let fit = lock(&self.vm.root).check_point(Disks::Here);
         if let Err(refused) = fit {
             let clocks = lock(&self.vm.still).take().context("clock not held")?;
             self.vm.continue_from(&clocks)?;
@@ -183,13 +187,13 @@ impl Session {
         let hotplug = self.vm.hotplug.noted();
         let presence = self.vm.presence.noted();
         self.vm.continue_from(&clocks)?;
-        self.point = Some(Point {
+        let point = Point {
             state,
             clocks,
-            own,
             hotplug,
             presence,
-        });
+        };
+        self.point = Some((point, own));
         self.failed = false;
         Ok(())
     }
@@ -208,11 +212,11 @@ impl Session {
         verify: impl FnOnce(&Vm, &Point) -> anyhow::Result<()>,
     ) -> anyhow::Result<Times> {
         ensure!(!self.failed, "a failed session cannot resume");
-        let point = self.point.as_ref().context("capture a point first")?;
+        let (point, own) = self.point.as_ref().context("capture a point first")?;
         self.failed = true;
         let times = self
             .vm
-            .rewind(&self.source, point, &mut self.kept, mode, verify)?;
+            .rewind(&self.source, point, own, &mut self.kept, mode, verify)?;
         self.failed = false;
         Ok(times)
     }
@@ -261,6 +265,7 @@ impl Vm {
         &mut self,
         source: &Source,
         point: &Point,
+        own: &MemoryLayerName,
         kept: &mut kept::Kept,
         mode: Mode,
         verify: impl FnOnce(&Vm, &Point) -> anyhow::Result<()>,
@@ -273,22 +278,56 @@ impl Vm {
             *self.paused.borrow() && lock(&self.still).is_some(),
             "CPU not parked"
         );
+        self.put_back(point, &source.out, &mut times, || {
+            source.check(own)?;
+            let back = kept.back(
+                &source.control,
+                &source.region,
+                &source.memory,
+                &self.maker.guest,
+            )?;
+            source.check(own)?;
+            Ok(back)
+        })?;
+        verify(self, point)?;
+        let start = Instant::now();
+        if mode == Mode::Fresh {
+            self.tell_gone_back(&source.boot)?;
+        }
+        let clocks = lock(&self.still)
+            .take()
+            .context("restored clocks missing")?;
+        self.continue_from(&clocks)?;
+        times.resume = start.elapsed();
+        Ok(times)
+    }
+
+    /// Tells a machine that went back that it did, as one started from a point
+    /// is told: it takes new random numbers and puts its hour right.
+    fn tell_gone_back(&self, boot: &Boot) -> anyhow::Result<()> {
+        let guest = &self.maker.guest;
+        comeback::carried(guest)?;
+        arch::tell(&self.vm, &self.hotplug, boot, comeback::known(guest)?)
+    }
+
+    /// Puts the held machine back as it was at `point`, `memory` its memory;
+    /// it stays held, its clocks those to run on from.
+    fn put_back(
+        &self,
+        point: &Point,
+        out: &serial::Output,
+        times: &mut Times,
+        memory: impl FnOnce() -> anyhow::Result<kept::Back>,
+    ) -> anyhow::Result<()> {
         let state = &point.state;
         let legacy = state.legacy.as_ref().context("missing legacy state")?;
         let chips = state.chips.as_ref().context("missing IRQ chips")?;
         let start = Instant::now();
         // The machine has one such register, whichever processor is asked.
         self.with_vcpus(|_, cpus| arch::rewind_wall_clock(cpus[0], &state.processors[0]))?;
-        source.check(&point.own)?;
-        let back = kept.back(
-            &source.control,
-            &source.region,
-            &source.memory,
-            &self.maker.guest,
-        )?;
+        let back = memory()?;
         times.pages = back.dropped + back.copied;
         times.copied = back.copied;
-        source.check(&point.own)?;
         times.memory = start.elapsed();
 
         let start = Instant::now();
@@ -305,7 +344,7 @@ impl Vm {
         *lock(&self.serial) = serial::Port::restore(
             legacy.serial.as_ref().context("missing UART")?,
             raise(&self.vm),
-            source.out.clone(),
+            out.clone(),
         )?;
         arch::restore_chips(&self.vm, &self.irqchip, chips)?;
         lock(&self.clock).set_index(u8::try_from(legacy.clock_index)?);
@@ -322,23 +361,164 @@ impl Vm {
         })?;
         *lock(&self.still) = Some(clocks);
         times.processors = start.elapsed();
-        verify(self, point)?;
-        let start = Instant::now();
-        if mode == Mode::Fresh {
-            let guest = &self.maker.guest;
-            comeback::carried(guest)?;
-            arch::tell(
-                &self.vm,
-                &self.hotplug,
-                &source.boot,
-                comeback::known(guest)?,
-            )?;
+        Ok(())
+    }
+}
+
+/// Who puts a machine's disks back.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Disks {
+    /// The disks themselves, in this process.
+    Here,
+    /// Their storage server, at the word of the worker that has the machine
+    /// go back: nothing of a disk is here but its queues.
+    Served,
+}
+
+/// The last point taken of a worker's machine, by its name, and what
+/// speaks against going back to it.
+struct Aim {
+    name: String,
+    point: Result<Point, String>,
+}
+
+/// What a worker's machine goes back with.
+pub struct Back {
+    giver: Arc<memory::Giver>,
+    out: serial::Output,
+    aim: Mutex<Option<Aim>>,
+}
+
+impl Back {
+    pub(super) fn of(giver: Arc<memory::Giver>, out: serial::Output) -> Self {
+        Self {
+            giver,
+            out,
+            aim: Mutex::new(None),
         }
+    }
+
+    fn aim(&self) -> std::sync::MutexGuard<'_, Option<Aim>> {
+        self.aim.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn memory(&self) -> anyhow::Result<&Memory> {
+        match self.giver.as_ref() {
+            memory::Giver::Release(memory) => Ok(memory),
+            memory::Giver::Punch(_) => {
+                anyhow::bail!("its memory is not the host module's")
+            }
+        }
+    }
+}
+
+impl Vm {
+    /// Has the held machine, whose `state` was just taken, go back to what it
+    /// is now when asked for `name`, in place of any point before. A machine
+    /// that cannot is captured all the same: why is said when it is asked.
+    /// Its memory's layer is frozen by the worker before the machine runs.
+    pub fn keep_point(&self, name: &str, state: &saved::State) {
+        let point = self
+            .point_now(state)
+            .map_err(|error| format!("{error:#}"))
+            .inspect_err(
+                |why| tracing::info!(point = %name, %why, "the machine cannot go back to this point"),
+            );
+        *self.back.aim() = Some(Aim {
+            name: name.to_owned(),
+            point,
+        });
+    }
+
+    /// Lets go of the point: the machine's memory is about to be frozen again
+    /// or taken elsewhere, so what it wrote since the point is no longer all
+    /// in its own layer.
+    pub fn forget_point(&self) {
+        *self.back.aim() = None;
+    }
+
+    fn point_now(&self, state: &saved::State) -> anyhow::Result<Point> {
+        self.held_whole()?;
+        self.back.memory()?;
+        ensure!(
+            state.processors.len() == self.processors.vcpus().len(),
+            "it has room for more processors than it runs"
+        );
         let clocks = lock(&self.still)
-            .take()
-            .context("restored clocks missing")?;
-        self.continue_from(&clocks)?;
-        times.resume = start.elapsed();
+            .clone()
+            .context("its clocks are not held, as a machine's that boots by firmware")?;
+        Ok(Point {
+            state: state.clone(),
+            clocks,
+            hotplug: self.hotplug.noted(),
+            presence: self.presence.noted(),
+        })
+    }
+
+    /// Has nothing of the paused machine on its way any more, and says
+    /// whether each of its devices is one that goes back.
+    fn held_whole(&self) -> anyhow::Result<()> {
+        ensure!(*self.paused.borrow(), "it is not held");
+        ensure!(
+            self.processors.settled(),
+            "one of its processors is in the midst of what it asked of a device"
+        );
+        let (fit, ending) = {
+            let mut root = lock(&self.root);
+            root.quiesce()?;
+            (root.check_point(Disks::Served), root.ending())
+        };
+        ending.end();
+        fit
+    }
+
+    /// Whether the paused machine can go back to the point of `name`. Nothing
+    /// of the machine changes, and once this answers none of its devices
+    /// reads or writes its memory or its disks until it is resumed: what a
+    /// queue had taken up is done, and answered in memory.
+    pub fn check_rewind(&self, name: &str) -> anyhow::Result<()> {
+        let aim = self.back.aim();
+        let point = Self::aimed(aim.as_ref(), name)?;
+        self.held_whole()?;
+        ensure!(
+            lock(&self.root).is_as(&point.state.devices),
+            "its devices are not those it had at the point"
+        );
+        let present: Vec<u32> = (0u32..)
+            .zip(self.processors.present())
+            .filter_map(|(id, present)| present.then_some(id))
+            .collect();
+        ensure!(
+            present == point.state.present,
+            "its processors are not those it had at the point"
+        );
+        Ok(())
+    }
+
+    fn aimed<'a>(aim: Option<&'a Aim>, name: &str) -> anyhow::Result<&'a Point> {
+        let aim = aim.context("no point was taken of it since it last started or moved")?;
+        ensure!(
+            aim.name == name,
+            "another point was taken of it since, and it goes back only to the last"
+        );
+        aim.point
+            .as_ref()
+            .map_err(|why| anyhow::anyhow!("it cannot go back to this point: {why}"))
+    }
+
+    /// Takes the paused machine back to the point of `name`, its disks aside,
+    /// and leaves it paused. A machine this fails on is part of the point and
+    /// part not, and must not run again.
+    pub fn go_back(&self, name: &str, boot: &Boot) -> anyhow::Result<Times> {
+        let aim = self.back.aim();
+        let point = Self::aimed(aim.as_ref(), name)?;
+        let memory = self.back.memory()?;
+        let mut times = Times::default();
+        self.put_back(point, &self.back.out, &mut times, || {
+            let dropped = memory.release(0, memory.size().0 / virtax_host_module::PAGE)?;
+            Ok(kept::Back { dropped, copied: 0 })
+        })?;
+        self.tell_gone_back(boot)?;
         Ok(times)
     }
 }

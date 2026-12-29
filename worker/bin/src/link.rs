@@ -58,6 +58,12 @@ pub enum Order {
         live: LayerName,
         if_written: bool,
     },
+    /// Take the volume back to what it held as its live layer `live` was
+    /// begun: only while none of its queues runs.
+    Rewind {
+        volume: VolumeName,
+        live: LayerName,
+    },
     Save(MemoryLayerName),
     Bring(Vec<MemoryLayerName>),
     Keep {
@@ -187,6 +193,10 @@ fn ordered_wire(order: Order, trace: Option<virtax_program::TraceContext>) -> wi
                 live: live.0,
                 if_written,
             }),
+            Order::Rewind { volume, live } => O::Rewind(wire::OrderRewind {
+                volume: volume.0,
+                live: live.0,
+            }),
             Order::Save(layer) => O::Save(wire::OrderSave { layer: layer.0 }),
             Order::Bring(layers) => O::Bring(wire::OrderBring {
                 layers: layers.into_iter().map(|layer| layer.0).collect(),
@@ -315,6 +325,10 @@ impl TryFrom<wire::Ordered> for Order {
                 volume: freeze.volume.into(),
                 live: freeze.live.into(),
                 if_written: freeze.if_written,
+            },
+            O::Rewind(rewind) => Order::Rewind {
+                volume: rewind.volume.into(),
+                live: rewind.live.into(),
             },
             O::Save(save) => Order::Save(save.layer.into()),
             O::Bring(bring) => Order::Bring(bring.layers.into_iter().map(Into::into).collect()),
@@ -463,6 +477,12 @@ pub struct Heard {
     /// Whether the storage server said it takes LetGo: one of a build before
     /// would refuse it as an order of no kind.
     pub lets_go: bool,
+    /// Whether the storage server said it takes Rewind: one of a build before
+    /// would refuse it as an order of no kind.
+    pub rewinds: bool,
+    /// The live layer each volume was last told rewound in, since it was last
+    /// ordered.
+    pub rewound: BTreeMap<VolumeName, LayerName>,
     /// How far each layer or point's state ordered pinned is on this worker's
     /// own disk, as the storage server last told it on this link.
     pub pinned: BTreeMap<crate::state::AnyLayer, PinnedHere>,
@@ -605,6 +625,7 @@ impl Heard {
         self.keeps_logs = false;
         self.keeps_pins = false;
         self.lets_go = false;
+        self.rewinds = false;
         self.pinned.clear();
         self.deletes_given_back.clear();
     }
@@ -717,6 +738,7 @@ impl Order {
             Order::Warm(_)
             | Order::WarmHeld(_)
             | Order::Freeze { .. }
+            | Order::Rewind { .. }
             | Order::Save(_)
             | Order::Bring(_)
             | Order::Keep { .. }
@@ -744,7 +766,8 @@ impl Order {
     /// Whether the order may be given again while the storage server may
     /// still be carrying it out: what it does a second time changes nothing.
     /// A save or a bring writes a layer of memory again, and a freeze makes
-    /// another layer, so those are given once only.
+    /// another layer, so those are given once only; and a rewind once its
+    /// machine runs again would take what it wrote since.
     pub fn is_repeatable(&self) -> bool {
         match self {
             Order::Warm(_)
@@ -765,6 +788,7 @@ impl Order {
             | Order::Unchain { .. }
             | Order::Delete(_) => true,
             Order::Freeze { .. }
+            | Order::Rewind { .. }
             | Order::Save(_)
             | Order::Bring(_)
             | Order::Grow { .. }
@@ -1383,6 +1407,9 @@ impl Link {
                 heard.fetched.remove(point);
                 heard.seen.remove(point);
             }),
+            Order::Rewind { volume, .. } => self.heard.change(|heard| {
+                heard.rewound.remove(volume);
+            }),
             Order::Freeze { .. }
             | Order::Save(_)
             | Order::Bring(_)
@@ -1976,6 +2003,7 @@ async fn hear<C: Cluster>(
                         heard.keeps_logs = sizes.keeps_logs;
                         heard.keeps_pins = sizes.keeps_pins;
                         heard.lets_go = sizes.lets_go;
+                        heard.rewinds = sizes.rewinds;
                         heard.deletes_given_back = sizes
                             .pools
                             .iter()
@@ -2135,6 +2163,19 @@ async fn hear<C: Cluster>(
                         };
                         heard.unwritten.remove(&volume);
                         heard.frozen.insert(volume, live);
+                    });
+                }
+                T::Rewound(rewound) => {
+                    let (volume, live) = (
+                        VolumeName::from(rewound.volume),
+                        LayerName::from(rewound.live),
+                    );
+                    tracing::info!(%volume, %live, "told rewound: the disk is what it was as its live layer was begun");
+                    heard.answered(|order| {
+                        matches!(order, Order::Rewind { volume: ordered, live: layer } if *ordered == volume && *layer == live)
+                    });
+                    heard.change(|heard| {
+                        heard.rewound.insert(volume, live);
                     });
                 }
                 T::Unchained(unchained) => {
@@ -2468,6 +2509,7 @@ fn change(told: wire::told::Told, node: &NodeName) -> Option<Change> {
         | T::Deleted(_)
         | T::Deleting(_)
         | T::Unwritten(_)
+        | T::Rewound(_)
         | T::Unchained(_)
         | T::Empty(_)
         | T::Waiting(_)

@@ -11763,7 +11763,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let still = async {
             let saved = running
                 .orders
-                .save(vmm::SaveRequest {})
+                .save(vmm::SaveRequest {
+                    // Only a point its caller keeps can be gone back to.
+                    point: (held_for == HeldFor::Point && *kept == Kept::ForCallers)
+                        .then(|| point.0.clone()),
+                })
                 .await
                 .map_err(refused("save"))?
                 .into_inner();
@@ -12355,18 +12359,22 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let since = Instant::now();
         loop {
             let left = STATE_AGAIN.saturating_sub(since.elapsed());
-            let why =
-                match tokio::time::timeout(left, running.orders.save(vmm::SaveRequest {})).await {
-                    Ok(Ok(saved)) if !saved.get_ref().bytes.is_empty() => {
-                        return Ok(Saved(saved.into_inner().bytes));
-                    }
-                    Ok(Ok(_)) => "its vmm gave it empty".to_owned(),
-                    Ok(Err(status)) => format!("its vmm did not give it: {}", status.message()),
-                    Err(_) => format!(
-                        "its vmm did not give it within {} seconds",
-                        STATE_AGAIN.as_secs()
-                    ),
-                };
+            let why = match tokio::time::timeout(
+                left,
+                running.orders.save(vmm::SaveRequest { point: None }),
+            )
+            .await
+            {
+                Ok(Ok(saved)) if !saved.get_ref().bytes.is_empty() => {
+                    return Ok(Saved(saved.into_inner().bytes));
+                }
+                Ok(Ok(_)) => "its vmm gave it empty".to_owned(),
+                Ok(Err(status)) => format!("its vmm did not give it: {}", status.message()),
+                Err(_) => format!(
+                    "its vmm did not give it within {} seconds",
+                    STATE_AGAIN.as_secs()
+                ),
+            };
             if since.elapsed() + ASKING >= STATE_AGAIN {
                 bail!(why);
             }

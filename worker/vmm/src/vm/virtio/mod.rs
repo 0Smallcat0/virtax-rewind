@@ -27,6 +27,7 @@ use vmm_sys_util::eventfd::{EFD_NONBLOCK, EventFd};
 use super::bus::{read_le, write_le};
 use super::interrupts::{Msix, Routes};
 use super::pci::{self, Config, Function, Identity};
+use super::rewind::Disks;
 use crate::proto::saved;
 
 pub const VERSION_1: u64 = 1 << 32;
@@ -1146,9 +1147,14 @@ impl Transport {
     /// Whether a point may be taken with the device as it is, its queues
     /// held: one that is broken, or that waits for its host side, is refused,
     /// for what it waits on is not in a saved state.
-    fn check_point(&self) -> anyhow::Result<()> {
+    fn check_point(&self, disks: Disks) -> anyhow::Result<()> {
         let name = &self.label.name;
         match self.label.kind {
+            // A worker's machine: its storage server has what its disks hold,
+            // vhost-net has nothing of a net but its rings' positions, and
+            // its assets only ever gain files, none of which it writes.
+            saved::Kind::Block | saved::Kind::Net | saved::Kind::Assets
+                if disks == Disks::Served => {}
             saved::Kind::Block => anyhow::ensure!(
                 self.backend.immutable_block(),
                 "the block {name} needs an immutable backing for a rewind"
@@ -1277,8 +1283,8 @@ fn vendor(kind: u8, offset: u64, size: u64, multiplier: Option<u32>) -> Vec<u8> 
 }
 
 impl Function for Transport {
-    fn check_point(&self) -> anyhow::Result<()> {
-        Self::check_point(self)
+    fn check_point(&self, disks: Disks) -> anyhow::Result<()> {
+        Self::check_point(self, disks)
     }
 
     fn keep_writes(&mut self) -> anyhow::Result<()> {

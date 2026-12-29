@@ -525,7 +525,7 @@ impl Worker {
             let saved = held
                 .vmm
                 .orders
-                .save(vmm::SaveRequest {})
+                .save(vmm::SaveRequest { point: None })
                 .await
                 .map_err(status("save"))?
                 .into_inner();
