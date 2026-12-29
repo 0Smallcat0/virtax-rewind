@@ -52,7 +52,14 @@ under_way() {
     read -r reads writes < <(inside 'cat /sys/block/vd*/inflight' | count)
     [ "${reads:-0}" -ge 2 ] && { [ "$how" = reads ] || [ "${writes:-0}" -ge 2 ]; }
 }
-held_up() { under_way && sleep 0.3 && under_way; }
+# Under way and hardly moving: what the host still has in its cache is read as
+# fast as ever, with the disk as slow as it is.
+sectors_read() { inside 'cat /sys/block/vd*/stat' | awk '{n += $3} END {print n + 0}'; }
+held_up() {
+    local before after
+    under_way && before=$(sectors_read) && sleep 0.5 && after=$(sectors_read) && under_way &&
+        [ $((after - before)) -lt 1024 ]
+}
 stands() {
     now=$(inside 'sha256sum </dev/shm/held; sha256sum </load') || fail "$1: the machine does not answer"
     [ "$now" = "$MEMORY" ] || fail "$1: the memory is not the point's"
