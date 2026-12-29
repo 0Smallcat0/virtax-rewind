@@ -25,10 +25,15 @@ POINT=$(vx machine capture "$M" --name before --json | id)
 vx point wait "$POINT"
 
 STORAGE=$(systemctl show -p MainPID --value virtax-storage)
-IFS=, read -r -a on <<<"$(findmnt -no SOURCE,MAJ:MIN -T /var/lib | awk '{print $1 "," $2}')"
-WHOLE=/dev/$(lsblk -no PKNAME "${on[0]}" | head -n 1)
-echo "the storage server is $STORAGE, on ${on[0]} of $WHOLE"
-slow() { sudo systemctl set-property --runtime virtax-storage.service "IOWriteBandwidthMax=${1:+$WHOLE $1}"; }
+POOL=/var/lib/virtax/pool.img
+LIMITS=/sys/fs/cgroup$(systemctl show -p ControlGroup --value virtax-storage)/io.max
+echo "the storage server is $STORAGE, its pool on $(findmnt -no SOURCE,MAJ:MIN -T "$POOL")"
+# slow [BYTES]: what it may read and write in a second of the disk its pool is on.
+slow() {
+    sudo systemctl set-property --runtime virtax-storage.service \
+        "IOWriteBandwidthMax=${1:+$POOL $1}" "IOReadBandwidthMax=${1:+$POOL $1}"
+    [ -z "${1:-}" ] || grep "wbps=$1" "$LIMITS" || fail "the disk is not slow: $(cat "$LIMITS")"
+}
 # Direct writes from several programs at once over a file the point has, and
 # reads into memory the point has: late ones of either would show.
 WORK='for n in 0 1 2 3; do
@@ -44,7 +49,7 @@ for how in slow stopped; do
     for round in $(seq "$rounds"); do
         inside "$WORK"
         if [ "$how" = slow ]; then
-            slow 4M
+            slow 1000000
             sleep 1
             held=$(under_way)
         else
@@ -62,12 +67,15 @@ for how in slow stopped; do
         vx machine rewind "$M" "$POINT" >"$RUNNER_TEMP/said" 2>&1 &
         asked=$!
         sleep 1.5
+        waits=no
+        ! kill -0 "$asked" 2>/dev/null || waits=yes
         if [ "$how" = slow ]; then slow; else sudo kill -CONT "$STORAGE"; fi
         if ! wait "$asked"; then cat "$RUNNER_TEMP/said"; fail "$how $round: the rewind"; fi
         took=$(($(now_ms) - from))
         stands "$how $round"
         sleep 1
         stands "$how $round, a second later"
+        [ "$waits" = yes ] || fail "$how $round: the rewind did not wait for what was under way"
         echo "$how $round: $held requests under way, back after $took ms, every block and the memory are the point's"
     done
 done

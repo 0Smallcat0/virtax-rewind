@@ -86,7 +86,7 @@ The rest of this file is about the VMM: what goes back in step 4, and how.
 | Registers and FIFO | Put back. |
 | Its interrupt | A raise by irqfd reaches the IOAPIC some time later, by way of a work queue, and could land after the rewind. A session raises the line by a call that is done when it returns. |
 | Output already sent | Stays sent. A log cannot be taken back. |
-| Input | Cannot be: a session has none. |
+| Input | A bare session has none. Of a machine on a server, what was typed since the point and not read yet is gone with the FIFO. |
 
 ## A virtio device
 
@@ -104,7 +104,9 @@ The rest of this file is about the VMM: what goes back in step 4, and how.
 | `notify` (kicks) | Emptied. A request that was on a ring at the point needs no kick: a queue looks at its ring once when it starts. |
 | MSI-X table, masks, enable | Put back. The irqfd routes follow, and a route KVM does not take fails the rewind. |
 | MSI-X pending bits | Raised and undelivered: forgotten, then the point's bits. |
-| Memory and tap devices, assets, vhost-user | Cannot be. |
+| Nets | Only on a server. A net has nothing but the positions of its rings; the frames that wait on its tap are dropped. |
+| Assets | Only on a server. The machine writes none of these files, and files are only ever added to them. |
+| Memory devices, vhost-user | Cannot be. |
 
 ## A disk
 
