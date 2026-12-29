@@ -1,12 +1,12 @@
-//! A rewind to a point the machine no longer stands on, or never did: it is
-//! stopped, its record is put at the point, and it starts from there. It stays
-//! the machine it is, with its id, its addresses and its ports, but it runs in
-//! a new vmm, as after a stop and a start.
+//! A rewind to a point the machine cannot go to in place: it is stopped, its
+//! record is put at the point, and it starts from there. It stays the machine
+//! it is, with its id, its addresses and its ports, but it runs in a new vmm,
+//! as after a stop and a start.
 
 use std::time::{Duration, Instant};
 
 use tonic::Status;
-use virtax_cluster::apply::{go_to_point_refused, rests};
+use virtax_cluster::apply::{go_to_point_refused, may_be_put_at, rests};
 use virtax_cluster::proto::go_to_point::NewLive;
 use virtax_cluster::proto::{GoToPoint, Placed, StopMachine, Wanted, change::Change};
 use virtax_cluster::state::{Machines, Points, State};
@@ -27,13 +27,15 @@ const LET_GO: Duration = Duration::from_secs(60);
 const STARTED: Duration = Duration::from_secs(120);
 
 /// Whether the worker of `machine` may take it to `point` in place, as far as
-/// the cluster's record tells: it runs, the point is its own, and it has as
-/// many processors and as much memory as it had there.
+/// the cluster's record tells: it runs, it has as many processors and as much
+/// memory as the point, and the point is its own or of a machine begun from the
+/// same one.
 pub(super) fn may_go_in_place(state: &State, machine: &Placed, point: &str) -> bool {
     let size = |shape: Option<&Shape>| shape.map(|shape| (shape.cpus, shape.memory));
     let runs = machine.phase() == Phase::Running && machine.wanted() == Phase::Running;
     runs && (state.table::<Points>().get(&String::from(point))).is_none_or(|point| {
-        point.of == machine.id && size(point.shape.as_ref()) == size(machine.shape.as_ref())
+        size(point.shape.as_ref()) == size(machine.shape.as_ref())
+            && (point.of == machine.id || may_be_put_at(state, &machine.id, &point.id))
     })
 }
 

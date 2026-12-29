@@ -1,14 +1,14 @@
 #!/bin/bash
-# A machine goes to points it does not stand on in its worker's memory: one of
-# another machine that began from a point of it, one of before it was
-# hibernated, paused or stopped, and one whose memory was merged with that of
-# later ones. It is started from the point then. Each time every block of its
-# disks, its memory and its programs are the point's, and it is still the
-# machine it was, with its id, its address and its public port. After that it
-# goes back in place again. A point of a machine it has nothing in common with
-# is refused, and nothing changes. Then ROUNDS times any of the points, for any
-# of the two machines, and at last with a program of the server killed on the
-# way: the same command, given again, takes the machine there.
+# A machine goes to points that are not the last it came from: one of another
+# machine that began from a point of it, in place and in the same VMM process,
+# and one of before it was hibernated, paused or stopped, or whose memory was
+# merged with that of later ones, from which it is started. Each time every
+# block of its disks, its memory and its programs are the point's, and it is
+# still the machine it was, with its id, its address and its public port. After
+# that it goes back in place again. A point of a machine it has nothing in
+# common with is refused, and nothing changes. Then ROUNDS times any of the
+# points, for any of the two machines, and at last with a program of the server
+# killed on the way: the same command, given again, takes the machine there.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -108,7 +108,8 @@ echo "round,to,started,command_ms,did_not_run_us" >"$out/machine-tree.csv"
 # go POINT STARTED WHEN: STARTED is true when the machine has to be started from
 # the point, false when it goes in place, and any when it may be either.
 go() {
-    local from ms started
+    local from ms started vmms
+    vmms=$(pgrep -x virtax-vmm | sort -n)
     from=$(now_ms)
     vx machine rewind "$M" "${POINT[$1]}" --json >"$RUNNER_TEMP/said" 2>"$RUNNER_TEMP/words" ||
         { cat "$RUNNER_TEMP/said" "$RUNNER_TEMP/words"; fail "$3: no rewind to $1"; }
@@ -116,8 +117,10 @@ go() {
     started=$(jq -r .started "$RUNNER_TEMP/said")
     [ "$2" = any ] || [ "$started" = "$2" ] || {
         sudo journalctl -u virtax-control --no-pager -o cat --since -20s | grep 'does not stand on' || true
+        sudo journalctl -u virtax-worker --no-pager -o cat --since -20s | grep 'to the point in place' || true
         fail "$3: started is $started"
     }
+    [ "$started" = true ] || [ "$(pgrep -x virtax-vmm | sort -n)" = "$vmms" ] || fail "$3: in place, and a VMM process changed"
     is_at "$1" "$3"
     echo "${ROUND:-0},$1,$started,$ms,$(jq -r .held_still_us "$RUNNER_TEMP/said")" >>"$out/machine-tree.csv"
     [ -n "${ROUND:-}" ] || echo "$3: at $1 after $ms ms, started: $started; every block, the memory, the programs, the id, the address and the port"
@@ -141,21 +144,21 @@ taken b1 3
 work b-runs-on
 seen b-now
 
-echo "== to a point another machine of its tree took, and in place from there"
+echo "== in place to a point another machine of its tree took, and back"
 M=$A
 work over
-go b1 true "the first machine"
+go b1 false "the first machine"
 M=$B is_at b-now "the second machine, meanwhile"
 work over
-go a2 true "back to its own later point"
+go a2 false "back to its own later point"
 taken a3 4
 work over
 go a3 false "to a point taken since"
 work over
-go a2 any "to the one before"
-go a3 any "and to the later one"
+go a2 false "to the one before"
+go a3 false "and to the later one"
 M=$B
-go a2 true "the second machine, to a later point of the first"
+go a2 false "the second machine, to a later point of the first"
 taken b2 5
 work over
 go b2 false "the second machine, in place"
@@ -256,10 +259,10 @@ whole() {
 }
 again() { vx machine rewind "$M" "${POINT[$1]}" >"$RUNNER_TEMP/words" 2>&1; }
 to=b1
-for n in $(seq 4); do
+for n in $(seq 6); do
     for unit in worker storage control; do
         work "over-$n-$unit"
-        at=$((RANDOM % 900))
+        at=$((RANDOM % (n % 2 ? 250 : 900)))
         vx machine rewind "$M" "${POINT[$to]}" >"$RUNNER_TEMP/first" 2>&1 &
         first=$!
         sleep "$(printf '0.%03d' "$at")"

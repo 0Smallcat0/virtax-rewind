@@ -41,14 +41,17 @@ fn points() -> State {
 }
 
 #[test]
-fn only_a_running_machine_of_the_size_it_had_goes_to_its_own_point_in_place() {
+fn only_a_running_machine_of_the_size_it_had_goes_to_a_point_in_place() {
     let state = points();
     assert!(may_go_in_place(&state, &runs(), "p1"));
     assert!(
         may_go_in_place(&state, &runs(), "p9"),
         "its worker says that there is no such point"
     );
-    assert!(!may_go_in_place(&state, &runs(), "p2"), "another machine's");
+    assert!(
+        !may_go_in_place(&state, &runs(), "p2"),
+        "of a machine it has nothing in common with"
+    );
     assert!(!may_go_in_place(&state, &runs(), "p4"), "of another size");
     for phase in [Phase::Stopped, Phase::Paused, Phase::Hibernated] {
         let rests = Placed {

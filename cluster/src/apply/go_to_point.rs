@@ -64,6 +64,12 @@ pub fn go_to_point_refused(state: &State, machine: &str, point: &str) -> Option<
         .err()
 }
 
+/// Whether nothing but the room on the workers may keep the machine `machine`
+/// from being put at `point`: then its worker may take it there in place too.
+pub fn may_be_put_at(state: &State, machine: &str, point: &str) -> bool {
+    checked(state, machine, point).is_ok()
+}
+
 /// The shape `machine` has once it is at `point`, its own devices and the
 /// point's size, and what a worker needs for it.
 fn needs_there(
