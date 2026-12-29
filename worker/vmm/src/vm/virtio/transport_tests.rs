@@ -85,6 +85,10 @@ impl Backend for Taking {
     fn read_config(&self, _offset: u64, data: &mut [u8]) {
         data.fill(0);
     }
+    /// As a net takes the hardware address it was saved with.
+    fn adopt(&mut self, saved: &[u8]) -> bool {
+        saved.iter().any(|byte| *byte != 0)
+    }
     fn activate(&mut self, _activation: Activation) -> anyhow::Result<()> {
         self.activated.fetch_add(1, Ordering::SeqCst);
         anyhow::ensure!(
@@ -1338,6 +1342,25 @@ fn a_device_starts_only_with_features_it_offers_and_its_state_holds_no_other() {
         1,
         "a reset lets its driver start it with what it offers"
     );
+}
+
+/// A machine made from a point of another one has the net of that machine, its
+/// hardware address with it, where its own is another: it goes back to the
+/// points taken of it all the same.
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_device_that_took_over_what_it_was_saved_with_goes_back_to_its_points() {
+    let activated = Arc::new(AtomicUsize::new(0));
+    let mut device = transport(&activated);
+    started(&mut device, 0x1000);
+    let mut saved = device.save().expect("saved");
+    saved.device_config = vec![2, 0, 0, 0, 0, 1];
+    let mut made = transport(&activated);
+    made.restore(&saved).expect("its state is carried on");
+    assert!(made.stale, "it was saved with another address");
+    made.quiesce().expect("its queues stop");
+    made.check_point(Disks::Served)
+        .expect("a point may be taken of it, and gone back to");
 }
 
 /// What a driver asks for is fixed once FEATURES_OK is set: a write of it

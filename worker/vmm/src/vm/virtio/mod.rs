@@ -1147,7 +1147,9 @@ impl Transport {
 
     /// Whether a point may be taken with the device as it is, its queues
     /// held: one that is broken, or that waits for its host side, is refused,
-    /// for what it waits on is not in a saved state.
+    /// for what it waits on is not in a saved state. One that took over what
+    /// the state it started from has, as the hardware address of the net of
+    /// the machine a point was taken of, runs with that, and a point has it.
     fn check_point(&self, disks: Disks) -> anyhow::Result<()> {
         let name = &self.label.name;
         match self.label.kind {
@@ -1164,7 +1166,7 @@ impl Transport {
             _ => anyhow::bail!("the device {name} is of a kind no rewind puts back"),
         }
         anyhow::ensure!(
-            (!self.lost || disks == Disks::ServedOnTheWay) && !self.unjoined && !self.stale,
+            (!self.lost || disks == Disks::ServedOnTheWay) && !self.unjoined,
             "the device {name} is without its host side"
         );
         anyhow::ensure!(

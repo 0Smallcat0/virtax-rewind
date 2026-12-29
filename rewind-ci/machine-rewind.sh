@@ -97,8 +97,35 @@ COPY=$(vx disk copy "$(vx point get "$POINT" --json | jq -r '.disks[] | select(.
 vx disk wait "$COPY"
 M2=$(vx machine create "$COPY" --point "$POINT" --name web-2 --net "eth0=$NET" --json | id)
 vx machine wait "$M2" running
-OTHER=$(vx machine capture "$M2" --name other --json | id)
+
+echo "== a machine made from a point goes back to its own"
+FIRST=$M M=$M2
+FIRST_AT=$AT FIRST_DISKS=$POINT_DISKS
+PORT=$(vx port allocate "$RANGE" tcp --to "$M:eth0:8080" --json | id)
+AT=$(vx port get "$PORT" --json | jq -r '"\(.address):\(.port)"')
+until_so 30 answers first || fail "the port of the machine made from a point does not answer"
+inside 'echo own >/www/index.html; echo own >/dev/shm/word; head -c 50000000 /dev/urandom >/dev/shm/held; sync'
+memory >"$out/memory-made.txt"
+inside 'ip addr show eth0; cat /proc/sys/kernel/random/boot_id; pidof httpd' >"$out/inside-made.txt"
+at_rest || fail "no point of the machine made from a point to compare with"
+OTHER=$(vx machine capture "$M" --name other --json | id)
 vx point wait "$OTHER"
+said >"$out/machine-made.json"
+vmm_of >"$out/vmm-made.txt"
+for round in $(seq 5); do
+    inside "echo $round >/www/index.html; echo $round >/dev/shm/word; head -c 50000000 /dev/urandom >/dev/shm/held; head -c 32000000 /dev/urandom >/blob; sync"
+    answers "$round" || fail "made from a point, round $round: the change does not show"
+    vx machine rewind "$M" "$OTHER" || fail "the machine made from a point does not go back to its own"
+    until_so 10 answers own || fail "made from a point, round $round: the port does not answer"
+    memory | diff "$out/memory-made.txt" - || fail "made from a point, round $round: the memory is not the point's"
+done
+inside 'ip addr show eth0; cat /proc/sys/kernel/random/boot_id; pidof httpd' | diff "$out/inside-made.txt" - || fail "made from a point: the inside is not the point's"
+disks_stand || fail "made from a point: the disks are not the point's"
+said | diff "$out/machine-made.json" - || fail "made from a point: vx machine get says something else"
+vmm_of | diff "$out/vmm-made.txt" - || fail "made from a point: another VMM process runs"
+echo "5 times its own point, in the same VMM process"
+M=$FIRST AT=$FIRST_AT POINT_DISKS=$FIRST_DISKS
+
 inside 'echo kept >/www/index.html; echo kept >/dev/shm/word'
 LATER=$(vx machine capture "$M" --name later --json | id)
 vx point wait "$LATER"
