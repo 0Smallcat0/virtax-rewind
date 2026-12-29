@@ -31,9 +31,9 @@ The wait in step 2 is seen to twice. The storage server answers that a queue has
 stopped only when every request it took from it has been answered, and the VMM
 then looks for itself whether they have been.
 
-If something fails before step 3, the machine runs on as it was. If something
-fails between the first disk and the end of step 4, the machine is ended and
-says why: its memory would not be the memory of its disks.
+A refusal before step 3 leaves the machine running as it was. Not covered yet:
+the storage server or the worker's program dying between the first disk and the
+end of step 4. The memory may then not be the memory of the disks.
 
 | Of the machine | After a rewind |
 | --- | --- |
