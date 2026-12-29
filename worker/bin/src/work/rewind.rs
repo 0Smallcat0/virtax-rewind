@@ -539,7 +539,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         }
         if let Err(status) = orders.rewind(asked(point, &back, true)).await {
             let why = status.message().to_owned();
-            return Err(self.runs_on(id, point, why).await);
+            return Err(match self.runs_on(id, point, why).await {
+                // It cannot go there as it is, whenever it is asked.
+                NotBack::Refused(why) if status.code() == tonic::Code::FailedPrecondition => {
+                    NotBack::Elsewhere(why)
+                }
+                other => other,
+            });
         }
         let disks = Instant::now();
         let gone = match self.disks_back(&back).await {

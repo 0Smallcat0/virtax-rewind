@@ -89,6 +89,20 @@ MUTATIONS = {
         "machine-rewind",
         "FAILED: (no rewind after a copy|the copy . is not the disk as it was copied)",
     ),
+    "tree-disks": (
+        "cluster/src/apply/go_to_point.rs",
+        "            .and_then(|disk| volume(state, &disk.disk))\n        else {\n",
+        "            .and_then(|_| volume(state, &block.disk))\n        else {\n",
+        "machine-tree",
+        "FAILED: the first machine: (no rewind to b1|the machine is not at b1|the disks are not those of b1)",
+    ),
+    "tree-kin": (
+        "cluster/src/apply/go_to_point.rs",
+        "    let mut akin = point.of == id;\n",
+        "    let mut akin = point.of == id || !point.of.is_empty();\n",
+        "machine-tree",
+        "FAILED: it was not refused",
+    ),
     "checkpoint": (
         "worker/storage/src/engine/layer.rs",
         "        snapshot.below,\n        &snapshot.extents,\n",

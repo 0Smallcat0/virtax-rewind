@@ -100,8 +100,6 @@ vx machine wait "$M2" running
 OTHER=$(vx machine capture "$M2" --name other --json | id)
 vx point wait "$OTHER"
 inside 'echo kept >/www/index.html; echo kept >/dev/shm/word'
-refused 'is of the machine' "$OTHER"
-answers kept || fail "a refusal changed the machine"
 LATER=$(vx machine capture "$M" --name later --json | id)
 vx point wait "$LATER"
 inside 'sha256sum </dev/shm/held' >"$out/memory-later.txt"
@@ -159,10 +157,19 @@ done
 until_so 30 vx machine rewind "$M" "$LATER" || fail "no rewind once the disk is out"
 until_so 10 answers kept
 vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"
+
+echo "== started from a point: it is stopped, has started again, and one its copy took"
+begins() {
+    vx machine rewind "$M" "$1" --json | jq -e .started >/dev/null || fail "$2: it was not started from the point"
+    until_so 30 answers "$3" || fail "$2: the port does not answer"
+}
 vx machine stop "$M" --wait
-refused 'not running' "$LATER"
+begins "$LATER" "stopped" kept
+{ cat "$out/memory-later.txt"; echo kept; } | diff - <(memory) || fail "started from the later point: the memory is not its own"
+vx machine stop "$M" --wait
 vx machine start "$M" --wait
-refused 'no longer stands on the point' "$LATER"
-until_so 30 answers first
+begins "$LATER" "started again" kept
+begins "$OTHER" "a point of the machine made from its own" first
+memory | diff "$out/memory-point.txt" - || fail "started from the other machine's point: the memory is not that point's"
 only_our_vmms
 echo PROVED machine-rewind
