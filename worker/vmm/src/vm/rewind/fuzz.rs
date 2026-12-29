@@ -848,6 +848,20 @@ fn answer(
                 words: String::from_utf8_lossy(said).into_owned(),
             }))
         }
-        other => bail!("the doorbell rang with the status {other}"),
+        other => {
+            // What it says and what it was told, now and when it had time to
+            // say more: a ring that was not its own is told from one that was.
+            let look = || {
+                let said = (0..8).map(word).collect::<Result<Vec<_>, _>>()?;
+                let told = guest.read_obj::<u64>(GuestAddress(mail.order))?;
+                anyhow::Ok(format!("{said:x?} of {told}"))
+            };
+            let now = look()?;
+            std::thread::sleep(Duration::from_secs(1));
+            bail!(
+                "the doorbell rang with the status {other} in turn {turn}: {now}, a second later {}",
+                look()?
+            )
+        }
     }
 }

@@ -341,7 +341,17 @@ impl Campaign {
             let choosing = Instant::now();
             let input = self.input(&mut rng, seeds);
             self.spent.choose += choosing.elapsed();
-            let (ended, took) = self.rig.run(way, &input)?;
+            let ran = self.rig.run(way, &input);
+            if let Err(error) = &ran {
+                self.keep_file("lost", &input)?;
+                println!(
+                    "lost execution={} hangs={} seconds={:.3} {error:#}",
+                    self.executions,
+                    self.hangs,
+                    self.began.elapsed().as_secs_f64()
+                );
+            }
+            let (ended, took) = ran?;
             let judging = Instant::now();
             self.executions += 1;
             self.count(&took, &ended)?;
