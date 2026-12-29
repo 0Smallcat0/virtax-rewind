@@ -54,6 +54,7 @@ int main(int count, char **names) {
     for (int i = 1; i < count; i++) {
         pthread_t readers[READERS];
         unsigned long long pieces;
+        const char *name = strrchr(names[i], '/') ? strrchr(names[i], '/') + 1 : names[i];
         disk = open(names[i], O_RDONLY | O_DIRECT);
         if (disk < 0 || ioctl(disk, BLKGETSIZE64, &size)) {
             perror(names[i]);
@@ -70,9 +71,9 @@ int main(int count, char **names) {
                 return 1;
         for (int r = 0; r < READERS; r++)
             pthread_join(readers[r], NULL);
-        printf("%s of %llu sectors\n", names[i], size / 512);
+        printf("%s of %llu sectors\n", name, size / 512);
         for (unsigned long long n = 0; n < pieces; n++) {
-            printf("%s %llu ", names[i], n);
+            printf("%s %llu ", name, n);
             if (empty[n]) {
                 puts("nothing");
                 continue;

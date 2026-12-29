@@ -5,7 +5,7 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, jumps, rate, build, tests, suite, fuzz, machine, machine-rewind, machine-load, machine-held, machine-cut, machine-demo, machine-rate, machine-mutant]
+        options: [a, b, c, d, linux, jumps, rate, build, tests, suite, fuzz, machine, machine-rewind, machine-points, machine-load, machine-held, machine-cut, machine-demo, machine-rate, machine-mutant]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation, or for machine-mutant a step of rewind-ci/mutate.py
@@ -128,7 +128,7 @@ jobs:
   machine:
     needs: programs
     runs-on: ${{ inputs.host }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       PROOF: ${{ inputs.proof }}
       ROUNDS: ${{ inputs.rounds }}
