@@ -197,6 +197,21 @@ def test_capture(control: str) -> None:
         assert [one.name for one in ready.disks] == ["boot"]
 
 
+def test_rewind(control: str) -> None:
+    with virtax.Client(control, proof="vk_test") as client:
+        machine = made(client)
+        first, last = client.machine.capture(machine), client.machine.capture(machine)
+        for point in (first, last, first.id):
+            went = client.machine.rewind(machine, point)
+            assert went.machine.id == machine.id and went.machine.phase == "running"
+            assert went.held_still == timedelta(microseconds=11_500)
+            assert (went.disks, went.memory) == (timedelta(milliseconds=2), timedelta(milliseconds=3))
+        other = client.machine.capture(made(client))
+        with pytest.raises(virtax.Conflict) as refused:
+            client.machine.rewind(machine, other)
+        assert refused.value.failure == virtax.NotRewound(machine=machine.id, point=other.id, left="untouched")
+
+
 def test_console(control: str) -> None:
     with virtax.Client(control, proof="vk_test") as client:
         machine = made(client)

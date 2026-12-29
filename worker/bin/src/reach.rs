@@ -62,6 +62,23 @@ fn not_moving(machine: &str) -> Status {
     )
 }
 
+fn not_rewound(
+    asked: &crate::proto::RewindRequest,
+    left: virtax_machine::proto::not_rewound::Left,
+    why: String,
+) -> Status {
+    virtax_program::failure(
+        tonic::Code::FailedPrecondition,
+        why,
+        "virtax.machine.NotRewound",
+        &virtax_machine::proto::NotRewound {
+            machine: asked.machine.clone(),
+            point: asked.point.clone(),
+            left: left.into(),
+        },
+    )
+}
+
 fn no_such_machine(machine: &str) -> Status {
     virtax_program::failure(
         tonic::Code::NotFound,
@@ -189,11 +206,14 @@ impl Reach for Reached {
         request: Request<crate::proto::RewindRequest>,
     ) -> Result<Response<crate::proto::RewindAnswer>, Status> {
         use crate::work::rewind::NotBack;
+        use virtax_machine::proto::not_rewound::Left;
         let request = request.into_inner();
         let machine = MachineId::from(request.machine.as_str());
         if self.socket_now(&machine).is_none() {
-            return Err(Status::failed_precondition(
-                "the machine is not running on its worker now",
+            return Err(not_rewound(
+                &request,
+                Left::Untouched,
+                "the machine is not running on its worker now".to_owned(),
             ));
         }
         let (back, went) = tokio::sync::oneshot::channel();
@@ -215,9 +235,10 @@ impl Reach for Reached {
                 disks_us: rewound.disks_us,
                 memory_us: rewound.memory_us,
             })),
-            Err(NotBack::Refused(why)) => Err(Status::failed_precondition(why)),
-            Err(NotBack::Ended(why)) => Err(Status::data_loss(why)),
-            Err(NotBack::Paused(why) | NotBack::Held(why)) => Err(Status::aborted(why)),
+            Err(NotBack::Refused(why)) => Err(not_rewound(&request, Left::Untouched, why)),
+            Err(NotBack::Held(why)) => Err(not_rewound(&request, Left::Held, why)),
+            Err(NotBack::Paused(why)) => Err(not_rewound(&request, Left::Paused, why)),
+            Err(NotBack::Ended(why)) => Err(not_rewound(&request, Left::Ended, why)),
         }
     }
 

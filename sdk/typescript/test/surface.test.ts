@@ -93,6 +93,19 @@ test("machines: listed, pausing and resuming, restarting, watched, egress by rul
   expect(await client.machine.moving(machine)[Symbol.asyncIterator]().next().then(() => undefined, (error: VirtaxError) => error.failure)).toEqual({ class: "conflict", code: "not-moving", machine: machine.id, message: "the machine is not moving" });
 });
 
+test("a rewind takes a machine to any of its points, and a refused one says the machine is untouched", async () => {
+  const machine = await aMachine();
+  const [first, last] = [await client.machine.capture(machine), await client.machine.capture(machine)];
+  for (const point of [first, last, first.id]) {
+    const went = await client.machine.rewind(machine, point);
+    expect(went).toMatchObject({ heldStill: 11.5, disks: 2, memory: 3 });
+    expect([went.machine.id, went.machine.phase]).toEqual([machine.id, "running"]);
+  }
+  const other = await client.machine.capture(await aMachine());
+  const refused = await client.machine.rewind(machine, other).then(() => undefined, (error: VirtaxError) => error.failure);
+  expect(refused).toEqual({ class: "conflict", code: "not-rewound", machine: machine.id, point: other.id, left: "untouched", message: "the point is of another machine" });
+});
+
 test("points: listed, described, removed", async () => {
   const machine = await aMachine();
   const point = await client.machine.capture(machine, { name: "p" });

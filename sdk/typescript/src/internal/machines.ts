@@ -26,6 +26,7 @@ import type {
   OciMachine,
   Phase,
   Process,
+  Rewound,
   Shape,
   UsesService,
   Wanted,
@@ -655,6 +656,16 @@ export class Machines$ implements Machines {
     const taken = pointOut(await this.wire.unary("Machine", "Capture", { machine: inward("machine", ref(machine)), ...describing(options) }));
     if (!waiting?.wait) return taken;
     return new Points$(this.wire).ready(taken, waiting.signal !== undefined ? { signal: waiting.signal } : {});
+  }
+
+  async rewind(machine: Ref<Machine>, point: Ref<Point>): Promise<Rewound> {
+    const went = await this.wire.unary("Machine", "Rewind", { machine: inward("machine", ref(machine)), point: inward("point", ref(point)) });
+    return {
+      machine: this.out(went["machine"]),
+      heldStill: Number(went["held_still_us"] ?? 0) / 1000,
+      disks: Number(went["disks_us"] ?? 0) / 1000,
+      memory: Number(went["memory_us"] ?? 0) / 1000,
+    };
   }
 
   move(machine: any, options?: any): Promise<any>;

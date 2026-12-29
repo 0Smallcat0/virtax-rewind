@@ -473,14 +473,16 @@ impl MachineHandle {
         }
     }
 
-    /// Takes the running machine back, in place, to the last point taken of it: its memory and its disks are what
-    /// they were then, and it stays the same machine, with its id, addresses and ports. What was written since the
-    /// point is gone. The answer comes once it runs on from there.
+    /// Takes the running machine, in place, to any point of it that is still kept: its memory and its disks are what
+    /// they were then, and it stays the same machine, with its id, addresses and ports. What was written since is
+    /// gone; every point of it, later ones too, stays whole, and it can go to each of them. The answer comes once it
+    /// runs on from there.
     ///
     /// # Errors
     ///
-    /// Refused, with the machine running on untouched, for a point of another machine, for one that is not the last
-    /// taken of it, and once the machine has moved, hibernated or started again since.
+    /// [`Conflict::NotRewound`](crate::Conflict::NotRewound), with what the machine is now: untouched for a point of
+    /// another machine, for one taken before the machine last moved, woke or started, and for one whose layers were
+    /// merged with later ones.
     pub async fn rewind(&self, point: impl Into<PointId>) -> Result<Rewound, Error> {
         let request = api::RewindRequest {
             machine: self.id.clone().into(),

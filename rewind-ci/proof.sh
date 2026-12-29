@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 if [ "$PROOF" = tests ]; then exec bash rewind-ci/tests.sh; fi
+if [ "$PROOF" = sdk ]; then exec bash rewind-ci/sdk.sh; fi
 # Same toolchains and Zig checksum as setup, without the unrelated Go modules.
 export RUSTUP_TOOLCHAIN=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
 rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal

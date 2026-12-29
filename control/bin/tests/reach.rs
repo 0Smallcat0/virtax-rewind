@@ -148,9 +148,27 @@ impl Reach for Fake {
 
     async fn rewind(
         &self,
-        _: Request<worker::RewindRequest>,
+        request: Request<worker::RewindRequest>,
     ) -> Result<Response<worker::RewindAnswer>, Status> {
-        Err(Status::unimplemented("rewind"))
+        let asked = request.into_inner();
+        match asked.point.as_str() {
+            "pnt_held" => Err(detailed(
+                Code::FailedPrecondition,
+                "the machine is held still on its way back to the point",
+                "virtax.machine.NotRewound",
+                &virtax_machine::proto::NotRewound {
+                    machine: asked.machine,
+                    point: asked.point,
+                    left: Left::Held.into(),
+                },
+            )),
+            "pnt_lost" => Err(Status::unavailable("the machine's worker is stopping")),
+            _ => Ok(Response::new(worker::RewindAnswer {
+                held_still_us: 11_000,
+                disks_us: 2_000,
+                memory_us: 3_000,
+            })),
+        }
     }
 
     async fn progress(
@@ -518,6 +536,37 @@ async fn files_and_the_console_reach_a_machine_through_its_worker() {
             }),
             "a machine that is not moving is said to be not moving in the control API's own words"
         );
+
+        let mut rewound = async |point: &str| {
+            machines
+                .rewind(machine::RewindRequest {
+                    machine: placed.id.clone(),
+                    point: point.to_owned(),
+                })
+                .await
+        };
+        let went = rewound("pnt_kept").await.unwrap().into_inner();
+        assert_eq!(went.machine.unwrap().id, placed.id);
+        assert_eq!(
+            (went.held_still_us, went.disks_us, went.memory_us),
+            (11_000, 2_000, 3_000)
+        );
+        for (point, left) in [("pnt_held", Left::Held), ("pnt_lost", Left::Unknown)] {
+            let failed = rewound(point).await.unwrap_err();
+            assert_eq!(failed.code(), Code::FailedPrecondition, "{failed:?}");
+            assert_eq!(
+                virtax_program::failure_detail::<virtax_machine::proto::NotRewound>(
+                    &failed,
+                    "virtax.machine.NotRewound"
+                ),
+                Some(virtax_machine::proto::NotRewound {
+                    machine: placed.id.clone(),
+                    point: point.to_owned(),
+                    left: left.into(),
+                }),
+                "a failure says what is left of the machine"
+            );
+        }
 
         let not_given = |field: &str, refused: Status| {
             assert_eq!(

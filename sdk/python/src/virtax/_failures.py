@@ -162,6 +162,7 @@ __all__ = [
     "NotOfTheNetwork",
     "NotReady",
     "NotRegular",
+    "NotRewound",
     "NotSettled",
     "NotSmaller",
     "NotTaken",
@@ -551,6 +552,19 @@ class NotRegular(ConflictFailure):
 
     names: ClassVar[tuple[str, ...]] = ("virtax.control.fs.NotRegular",)
     path: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class NotRewound(ConflictFailure):
+    """The machine did not go back to the point, or did and is still held."""
+
+    names: ClassVar[tuple[str, ...]] = ("virtax.machine.NotRewound",)
+    machine: MachineId
+    point: PointId
+    left: Literal["unknown", "untouched", "held", "paused", "ended"]
+    """What the machine is now: "untouched", as it was; "held", held still until the rest of it is at the point too,
+    which needs no further call; "paused", whole, and held still until its worker can have it run on; "ended"; or
+    "unknown", when the answer was lost and it is either untouched or on its way."""
 
 
 @dataclass(frozen=True, slots=True)

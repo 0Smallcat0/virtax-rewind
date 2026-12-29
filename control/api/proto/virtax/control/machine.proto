@@ -19,14 +19,16 @@ service Machine {
   rpc Hibernate(HibernateRequest) returns (virtax.cluster.Wanted);
   rpc Wake(WakeRequest) returns (virtax.cluster.Wanted);
   rpc Capture(CaptureRequest) returns (virtax.machine.Point);
-  // Takes a running machine back, in place, to the last point taken of it, and
-  // answers once it runs on from there: its memory and its disks are what they
-  // were at the point, and it stays the same machine, on its worker, with its
-  // id, addresses and ports. What was written since the point is gone.
+  // Takes a running machine, in place, to any point of it that is still kept,
+  // and answers once it runs on from there: its memory and its disks are what
+  // they were at the point, and it stays the same machine, on its worker, with
+  // its id, addresses and ports. What was written since is gone; the points
+  // taken of it, later ones too, stay whole, and it can go to each of them.
   //
-  // Refused as a failed precondition, with the machine running on untouched,
-  // for a point of another machine, for one that is not the last taken of it,
-  // and once the machine has moved, hibernated or started again since.
+  // Refused for a point of another machine, for one taken before the machine
+  // last moved, woke or started, and for one whose layers were merged with
+  // later ones. Every failure says in virtax.machine.NotRewound what the
+  // machine is now.
   rpc Rewind(RewindRequest) returns (Rewound);
   rpc Move(MoveRequest) returns (virtax.cluster.Placed);
   rpc Back(BackRequest) returns (virtax.cluster.Placed);

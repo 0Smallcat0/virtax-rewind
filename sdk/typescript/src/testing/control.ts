@@ -369,6 +369,7 @@ export const givenOrder: Readonly<Record<string, readonly string[]>> = {
   "Machine.Hibernate": ["machine"],
   "Machine.Wake": ["machine"],
   "Machine.Capture": ["machine"],
+  "Machine.Rewind": ["machine", "point"],
   "Machine.Moving": ["machine"],
   "Inside.Logs": ["machine"],
   "Host.Get": ["host"],
@@ -1352,6 +1353,14 @@ export async function control(options: ControlOptions = {}): Promise<Control> {
       running(m, "PHASE_RUNNING", "PHASE_PAUSED", "PHASE_HIBERNATED");
       const { inside: _inside, ...point } = capture(m, request);
       return point;
+    },
+    "Machine.Rewind": ({ request }) => {
+      const m = machine(request["machine"]);
+      const refused = (reason: string) => new Failed("conflict", reason, { machine: m["id"], point: request["point"], left: "LEFT_UNTOUCHED" }, "virtax.machine.NotRewound");
+      const point = get("point", state.points, request["point"]);
+      if (m["phase"] !== "PHASE_RUNNING") throw refused("the machine is not running: only a running machine is taken back to a point");
+      if (point["of"] !== m["id"]) throw refused("the point is of another machine");
+      return { machine: m, held_still_us: 11500, disks_us: 2000, memory_us: 3000 };
     },
     "Machine.Move": ({ request }) => {
       const span = request["held_still_at_most"];

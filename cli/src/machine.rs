@@ -57,7 +57,7 @@ pub enum Machine {
     #[command(about = "Capture a point: the machine's memory and disks at one instant")]
     Capture(Capture),
     #[command(
-        about = "Take a running machine back, in place, to the last point captured of it: what was written since is gone"
+        about = "Take a running machine back, in place, to any point of it that is still kept: what was written since is gone"
     )]
     Rewind(Rewind),
     #[command(about = "Move a running machine to another worker without stopping it")]

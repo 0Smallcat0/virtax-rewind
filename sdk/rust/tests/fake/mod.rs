@@ -775,6 +775,13 @@ impl m::machine_server::Machine for Fake {
             .map(Response::new)
     }
 
+    async fn rewind(
+        &self,
+        request: Request<m::RewindRequest>,
+    ) -> Result<Response<m::Rewound>, Status> {
+        self.answered("Machine.Rewind", &request)
+    }
+
     async fn capture(
         &self,
         request: Request<m::CaptureRequest>,
