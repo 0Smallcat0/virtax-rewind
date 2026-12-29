@@ -181,6 +181,21 @@ pub fn thirteenth_number(rules: u32) -> bool {
     rules >= THIRTEENTH
 }
 
+/// The number of the fourteenth rules: a stopped machine is put at a point of
+/// its own or of another machine of its tree, and starts from there
+/// (`apply::go_to_point`). The raise to them repairs and touches nothing.
+pub const FOURTEENTH: u32 = 14;
+
+/// Whether `state` applies changes by the fourteenth rules or newer.
+pub fn fourteenth(state: &crate::state::State) -> bool {
+    fourteenth_number(crate::rules_of(state))
+}
+
+/// [`fourteenth`] for a number of rules that no state holds yet.
+pub fn fourteenth_number(rules: u32) -> bool {
+    rules >= FOURTEENTH
+}
+
 /// The number of the rules from which a disk in doubt is put to no new use:
 /// no machine is made with it, nor from a point that is doubtful or one of
 /// whose disks is; it is plugged into none; and no machine that has it is
