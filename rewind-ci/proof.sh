@@ -89,5 +89,20 @@ suite)
 film-takes)
     bash film/takes.sh
     ;;
+film-fuzz)
+    bash film/fuzz.sh
+    ;;
+film)
+    bash film/render.sh
+    ;;
+fuzz)
+    if [[ "${FILTER:-}" == lwip* ]]; then
+        bash rewind-ci/fuzz-lwip.sh
+    elif [[ "${FILTER:-}" == linux* ]]; then
+        bash rewind-ci/fuzz-linux.sh
+    else
+        bash rewind-ci/fuzz.sh
+    fi
+    ;;
 *) exit 2 ;;
 esac
