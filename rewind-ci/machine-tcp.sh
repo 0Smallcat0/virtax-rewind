@@ -42,9 +42,11 @@ M_IP=$(vx machine get "$M" --json | jq -r '.shape.devices[] | select(.kind=="net
 [ -n "$M_IP" ] || fail "could not read M_IP"
 PUB_HTTP_ID=$(vx port allocate "$RANGE" tcp --to "$M:eth0:8080" --json | id)
 PUB_PG_ID=$(vx port allocate "$RANGE" tcp --to "$M:eth0:5432" --json | id)
+PEER_CTL_ID=$(vx port allocate "$RANGE" tcp --to "$PEER:eth0:9999" --json | id)
 read -r PUB_HTTP_IP PUB_HTTP_PORT <<<"$(vx port get "$PUB_HTTP_ID" --json | jq -r '"\(.address) \(.port)"')"
 read -r PUB_PG_IP PUB_PG_PORT <<<"$(vx port get "$PUB_PG_ID" --json | jq -r '"\(.address) \(.port)"')"
-echo "M=$M ($M_IP) PEER=$PEER PUB_HTTP=$PUB_HTTP_IP:$PUB_HTTP_PORT PUB_PG=$PUB_PG_IP:$PUB_PG_PORT"
+read -r PEER_CTL_IP PEER_CTL_PORT <<<"$(vx port get "$PEER_CTL_ID" --json | jq -r '"\(.address) \(.port)"')"
+echo "M=$M ($M_IP) PEER=$PEER PUB_HTTP=$PUB_HTTP_IP:$PUB_HTTP_PORT PUB_PG=$PUB_PG_IP:$PUB_PG_PORT PEER_CTL=$PEER_CTL_IP:$PEER_CTL_PORT"
 
 inside() { timeout 60 vx machine exec "$M" -- sh -c "$1"; }
 in_peer() { timeout 60 vx machine exec "$PEER" -- sh -c "$1"; }
@@ -52,31 +54,33 @@ in_peer() { timeout 60 vx machine exec "$PEER" -- sh -c "$1"; }
 vx machine fs write "$M" /tcp-server --input "$RUNNER_TEMP/tcp-server" --mode 755
 vx machine fs write "$PEER" /tcp-proof.py --input "$PWD/rewind-ci/tcp-proof.py" --mode 755
 inside 'setsid /tcp-server >/dev/shm/tcp-server.log 2>&1 </dev/null &'
+in_peer 'setsid python3 -u /tcp-proof.py --listen 9999 >/dev/shm/peer-driver.log 2>&1 </dev/null &'
 
 until_so 90 inside 'psql -h 127.0.0.1 -U postgres -c "create table if not exists items (val text); delete from items; insert into items values ('\''p1'\'')"' >/dev/null 2>&1
 until_so 30 inside 'printf "LOOPBACK\n" | nc -w 2 127.0.0.1 8082 | grep -q "^LOOPBACK_OK"' || fail "tcp-server loopback not ready"
 
-# Start outside caller driver (public ports) and private-net peer driver
-coproc PUB { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/tcp-proof.py"; }
-coproc PRIV { vx machine exec "$PEER" -- python3 -u /tcp-proof.py; }
+# Wait until public ports and PEER control port answer
+until_so 30 bash -c "sudo ip netns exec caller python3 -c \"import socket; s=socket.create_connection(('$PUB_HTTP_IP', $PUB_HTTP_PORT), 2); s.sendall(b'PING\n'); assert b'PONG' in s.recv(64); s.close()\"" || fail "public HTTP port not reachable"
+until_so 30 bash -c "sudo ip netns exec caller python3 -c \"import socket; s=socket.create_connection(('$PUB_PG_IP', $PUB_PG_PORT), 2); s.close()\"" || fail "public PG port not reachable"
+until_so 30 in_peer 'grep -q ":270F " /proc/net/tcp' || fail "peer control port 9999 not listening"
+
+# Start outside caller driver (public ports) and relay to PEER driver (private net)
+coproc PUB { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/tcp-proof.py" 2>"$out/pub-driver.err"; }
+coproc PRIV { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/tcp-proof.py" --relay "$PEER_CTL_IP" "$PEER_CTL_PORT" 2>"$out/priv-driver.err"; }
 
 pub_cmd() {
     echo "$1" >&"${PUB[1]}"
-    read -r REPLY <&"${PUB[0]}"
+    read -r REPLY <&"${PUB[0]}" || fail "pub_cmd EOF on $1 (err: $(cat "$out/pub-driver.err" 2>/dev/null || true))"
 }
 priv_cmd() {
     echo "$1" >&"${PRIV[1]}"
-    read -r REPLY <&"${PRIV[0]}"
+    read -r REPLY <&"${PRIV[0]}" || fail "priv_cmd EOF on $1 (err: $(cat "$out/priv-driver.err" 2>/dev/null || true))"
 }
 req_ok() {
     local who=$1 json=$2
     if [ "$who" = pub ]; then pub_cmd "$json"; else priv_cmd "$json"; fi
     jq -e '.ok == true' <<<"$REPLY" >/dev/null || fail "$who $json -> $REPLY"
 }
-
-# Wait until public ports answer
-until_so 30 bash -c "sudo ip netns exec caller python3 -c \"import socket; s=socket.create_connection(('$PUB_HTTP_IP', $PUB_HTTP_PORT), 2); s.sendall(b'PING\n'); assert b'PONG' in s.recv(64); s.close()\"" || fail "public HTTP port not reachable"
-until_so 30 bash -c "sudo ip netns exec caller python3 -c \"import socket; s=socket.create_connection(('$PUB_PG_IP', $PUB_PG_PORT), 2); s.close()\"" || fail "public PG port not reachable"
 
 echo "== packet path before any kept point"
 pub_cmd "{\"op\":\"bench\",\"host\":\"$PUB_HTTP_IP\",\"port\":$PUB_HTTP_PORT}"

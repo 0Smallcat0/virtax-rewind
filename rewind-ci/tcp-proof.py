@@ -198,11 +198,11 @@ def check_sender_reset(sock: socket.socket, is_pg: bool, rewind_t0_ms: float, ti
         return (f"oserr:{e.errno}", t)
 
 
-def main() -> None:
+def serve_stream(rfile, wfile) -> None:
     sockets: dict[str, tuple[socket.socket, str]] = {}
     readers: dict[str, BlockedReader] = {}
 
-    for raw in sys.stdin:
+    for raw in rfile:
         raw = raw.strip()
         if not raw:
             continue
@@ -269,7 +269,7 @@ def main() -> None:
                 readers.clear()
                 resp = {"ok": True}
             elif op == "bench":
-                # Measure latency (500 PING/PONG RTTs) and throughput (4 MiB write/read)
+                # Measure latency (500 PING/PONG RTTs)
                 host, port = cmd["host"], int(cmd["port"])
                 s = open_tcp(host, port)
                 rtts = []
@@ -286,13 +286,45 @@ def main() -> None:
                     "rtt_p95_us": round(rtts[int(len(rtts) * 0.95)], 1),
                 }
             elif op == "quit":
-                print(json.dumps({"ok": True}), flush=True)
+                wfile.write(json.dumps({"ok": True}) + "\n")
+                wfile.flush()
                 break
             else:
                 resp = {"ok": False, "error": f"unknown op {op}"}
         except Exception as e:
             resp = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-        print(json.dumps(resp), flush=True)
+        wfile.write(json.dumps(resp) + "\n")
+        wfile.flush()
+
+
+def main() -> None:
+    if len(sys.argv) == 3 and sys.argv[1] == "--listen":
+        port = int(sys.argv[2])
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("0.0.0.0", port))
+        srv.listen(4)
+        conn, _ = srv.accept()
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        serve_stream(conn.makefile("r", encoding="utf-8"), conn.makefile("w", encoding="utf-8"))
+        conn.close()
+        srv.close()
+    elif len(sys.argv) == 4 and sys.argv[1] == "--relay":
+        host, port = sys.argv[2], int(sys.argv[3])
+        s = open_tcp(host, port, timeout=15.0)
+        rf = s.makefile("r", encoding="utf-8")
+        wf = s.makefile("w", encoding="utf-8")
+        for line in sys.stdin:
+            wf.write(line)
+            wf.flush()
+            reply = rf.readline()
+            if not reply:
+                break
+            sys.stdout.write(reply)
+            sys.stdout.flush()
+        s.close()
+    else:
+        serve_stream(sys.stdin, sys.stdout)
 
 
 if __name__ == "__main__":
