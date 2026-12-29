@@ -1,0 +1,6 @@
+{"version": 2, "width": 100, "height": 30, "title": "linux-release-rewind-2"}
+[0.163, "o", "CRASH at input 28 in squashfs_copy_data < squashfs_fill_page < squashfs_readahead\r\n  mended by 3d2f0cb66c90 Squashfs: check block offset is not negative\r\n"]
+[0.5, "o", "    0.5 s      404 inputs   807 a second   356 edges\r\n"]
+[1.0, "o", "    1.0 s      910 inputs   909 a second   386 edges\r\n"]
+[1.5, "o", "    1.5 s     1183 inputs   788 a second   392 edges\r\n"]
+[1.666, "o", "CRASH at input 1,370 in read_blocklist < squashfs_readahead < read_pages\r\n  mended by be383effaee3 Squashfs: check the inode number is not the invalid value of zero\r\n"]

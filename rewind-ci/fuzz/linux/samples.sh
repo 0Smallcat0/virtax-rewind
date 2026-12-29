@@ -145,7 +145,7 @@ ufs)
     mkfifo tree/pipe
     image nodes tree -B little -o "$small"
     mkdir names
-    for name in $(seq 100 130); do ln -s to "names/a-longer-name-$name"; done
+    for name in $(seq 100 120); do ln -s to "names/a-longer-name-$name"; done
     image names names -B little -o "$small"
     ;;
 minix)
