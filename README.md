@@ -8,10 +8,13 @@ point.
 
 ```console
 $ POINT=$(vx machine capture $M --name before --json | jq -r .id)
+$ vx point wait $POINT
 $ vx machine exec $M -- sh -c "rm -rf /var/lib/postgresql/*; pkill -9 postgres"
 $ vx machine rewind $M $POINT
 The machine mch_1dff87875f8652d6d3f1 is back at the point pnt_eb2b488493f26ce015f8. It was held still for 12.1 ms.
 ```
+
+`capture` returns before the point is taken, so wait for the point before you go on.
 
 [Watch it, or run it in a fork with one command](#see-it).
 

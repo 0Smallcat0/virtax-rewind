@@ -68,7 +68,8 @@ run '$CALL -s http://$AT/'
 
 say "A point: its memory and its disk at one instant."
 run 'POINT=$(vx machine capture $M --name before --json | jq -r .id)'
-echo "$POINT"
+# The capture returns before the point is taken.
+run 'vx point wait $POINT'
 
 say "It goes on selling. Then somebody deletes the database, and kills it."
 run 'vx machine exec $M -- psql -qU postgres -c "insert into orders select generate_series(1001, 1234)"'
