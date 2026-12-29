@@ -401,7 +401,8 @@ fn status(path: &Path) -> (u64, std::time::SystemTime) {
 }
 
 /// A telling that changes nothing writes nothing: every file told is there
-/// as told, none goes, so no file, no record and no directory is touched.
+/// as told, none goes, so no file, no record and no directory is touched, not
+/// even the time any of them was last read.
 #[test]
 fn a_telling_that_changes_nothing_writes_nothing() {
     let root = tempfile::tempdir().unwrap();
@@ -414,16 +415,15 @@ fn a_telling_that_changes_nothing_writes_nothing() {
         "/etc",
         "/var/lib/virtax",
     ];
-    let before: Vec<_> = paths
-        .iter()
-        .map(|path| status(&at(root.path(), path)))
-        .collect();
+    let seen = |path: &&str| {
+        let at = at(root.path(), path);
+        let read = std::fs::metadata(&at).unwrap().accessed().unwrap();
+        (status(&at), read)
+    };
+    let before: Vec<_> = paths.iter().map(seen).collect();
     std::thread::sleep(std::time::Duration::from_millis(20));
     tell(root.path(), &told, &told).unwrap();
-    let after: Vec<_> = paths
-        .iter()
-        .map(|path| status(&at(root.path(), path)))
-        .collect();
+    let after: Vec<_> = paths.iter().map(seen).collect();
     assert_eq!(before, after, "nothing was written");
 }
 

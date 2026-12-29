@@ -1,13 +1,13 @@
 """Calls a page until it says what is asked for, and tells when that was.
 Reads lines "ADDRESS PORT WORDS", writes the time in nanoseconds of the first
 right answer, or "none" after a minute. A new call on a connection of its own
-goes out every 4 ms, whatever became of those before it: a call that was lost
+goes out every 4 ms, or as many as the argument says, whatever became of those before it: a call that was lost
 while the machine was held still does not hold up the next."""
 import asyncio
 import sys
 import time
 
-EVERY = 0.004
+EVERY = float(sys.argv[1] if len(sys.argv) > 1 else 4) / 1000
 
 
 async def page(address, port):

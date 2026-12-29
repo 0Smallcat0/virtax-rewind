@@ -58,7 +58,8 @@ inside 'psql -qU postgres -c "insert into orders select generate_series(1, 1000)
 inside 'head -c 67108864 /dev/urandom >/dev/shm/held && head -c 67108864 /dev/urandom >/load'
 inside 'psql -qU postgres -c "vacuum analyze" -c "checkpoint"; sync'
 RIGHTLY="1000|500500"
-coproc RIGHT { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/until-right.py"; }
+# Every call starts a psql in the machine: one every 50 ms.
+coproc RIGHT { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/until-right.py" 50; }
 right() { echo "$SHOP $1" >&"${RIGHT[1]}"; read -r WHEN <&"${RIGHT[0]}"; [ "$WHEN" != none ]; }
 right "$RIGHTLY" || fail "the shop does not answer"
 # The blocks and the memory the work writes, the rows, the programs running.
