@@ -154,13 +154,16 @@ new_from() {
 }
 echo "== a new machine from each point"
 for n in 1 2 3 4 5; do new_from "$n" "after the jumps"; done
-is_at "$at" "with the new machines gone"
-
-echo "== a point taken after a jump"
 go() {
     vx machine rewind "$M" "${POINT[$1]}" >/dev/null || fail "$2: no rewind to point $1"
     is_at "$1" "$2, at point $1"
 }
+# The guest writes a little by itself in the minutes this took, so it goes back
+# before its disks are compared.
+[ "$(inside "$CHECK")" = "${STANDS[$at]}" ] || fail "the first machine is not as it was left"
+go "$at" "with the new machines gone"
+
+echo "== a point taken after a jump"
 go 2 "before the sixth is taken"
 point 6 3
 for to in 5 6 1 6; do go "$to" "with the sixth taken from the second"; done

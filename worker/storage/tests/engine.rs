@@ -10790,7 +10790,10 @@ fn a_layer_passed_over_is_taken_out_once_no_point_is_read_from_it() {
         chain: Vec<String>,
         bytes: Vec<u8>,
     }
-    let place = Place::small();
+    // Room for every layer the rounds make: the record here gives no place of
+    // a layer taken out back, and a write into a full pool waits for one.
+    let place = Place::new(2048 * MIB, 4 * MIB, 2 * MIB);
+    let _watch = watch("a layer passed over", Duration::from_secs(600), &place, &[]);
     let size = 16 * MIB;
     let volume = VolumeName::from("v");
     let mut model = Model::new(size);
@@ -10885,8 +10888,13 @@ fn a_layer_passed_over_is_taken_out_once_no_point_is_read_from_it() {
         }
         model.check(&disk);
     }
+    let taken = {
+        let state = place.record.state.lock().expect("record");
+        state.segments.len() - state.free()
+    };
     println!(
-        "{jumps} rewinds, {out} layers taken out of {layers}, {needed} times one was needed still, {opened} opens"
+        "{jumps} rewinds, {out} layers taken out of {layers}, {needed} times one was needed still, {opened} opens, {} MiB of the pool taken",
+        taken * 4
     );
     assert!(jumps > 40 && out > 10 && needed > 5 && opened > 5);
     let lowest = LayerName::from(frozen.first().expect("a frozen layer").as_str());
