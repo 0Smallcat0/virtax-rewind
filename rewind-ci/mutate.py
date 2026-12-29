@@ -89,6 +89,13 @@ MUTATIONS = {
         "machine-rewind",
         "FAILED: (no rewind after a copy|the copy [0-9]+ is not the disk as it was copied)",
     ),
+    "made": (
+        "worker/vmm/src/vm/virtio/mod.rs",
+        "Disks::ServedOnTheWay) && !self.unjoined,\n",
+        "Disks::ServedOnTheWay) && !self.unjoined && !self.stale,\n",
+        "machine-rewind",
+        "FAILED: the machine made from a point does not go back to its own",
+    ),
     "checkpoint": (
         "worker/storage/src/engine/layer.rs",
         "        snapshot.below,\n        &snapshot.extents,\n",
