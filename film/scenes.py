@@ -211,7 +211,9 @@ def found():
             figures.shown(where, f"{row['name']}: inputs a second; longest input {int(row['longest_us']) / 1e3:.0f} ms; "
                           f"hangs {row.get('hangs', 'not in the file')}", row["per_second"], run, "campaign.csv")
     # At its own speed, if the quick side is done in 8 s; then 7 s to read of it.
-    lead, first = 6, max(1, math.ceil(soon / 8))
+    # The first caption has 10 s, those of the quick side among them.
+    first = max(1, math.ceil(soon / 8))
+    lead = min(6, max(2, 10 - soon / first))
     real = min(late, max(8, soon + 7 * first))
     fast = max(first, math.ceil((late - real) / 13))
     there = lead + real / first + (late - real) / fast

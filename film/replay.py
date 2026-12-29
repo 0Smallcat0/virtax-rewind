@@ -111,6 +111,8 @@ def fuzz():
             lines = []
             for line in text.rstrip().split("\r\n"):
                 line = re.sub(r"^   ", "", line)
+                if len(line) > COLUMNS and line.endswith(" edges"):  # a longer time: less room before it
+                    line = line.lstrip().rjust(COLUMNS)
                 inner = " " * (len(line) - len(line.lstrip()) + 2)
                 lines += textwrap.wrap(line, COLUMNS, subsequent_indent=inner, drop_whitespace=True,
                                        initial_indent="") if len(line) > COLUMNS else [line]
