@@ -306,6 +306,8 @@ enum Owned {
     Data { sector: u64, data: Vec<u8> },
     Zero { sector: u64, sectors: u64 },
     Back { to: Below },
+    Aside { sector: u64, data: Vec<u8> },
+    AsideZero { sector: u64, sectors: u64 },
 }
 
 impl Owned {
@@ -317,6 +319,11 @@ impl Owned {
             },
             Write::Zero { sector, sectors } => Self::Zero { sector, sectors },
             Write::Back { to } => Self::Back { to },
+            Write::Aside { sector, data } => Self::Aside {
+                sector,
+                data: data.to_vec(),
+            },
+            Write::AsideZero { sector, sectors } => Self::AsideZero { sector, sectors },
         }
     }
 
@@ -331,6 +338,14 @@ impl Owned {
                 sectors: *sectors,
             },
             Self::Back { to } => Write::Back { to: *to },
+            Self::Aside { sector, data } => Write::Aside {
+                sector: *sector,
+                data,
+            },
+            Self::AsideZero { sector, sectors } => Write::AsideZero {
+                sector: *sector,
+                sectors: *sectors,
+            },
         }
     }
 }
@@ -710,10 +725,63 @@ pub enum Write<'a> {
         sectors: u64,
     },
     /// Every sector read from `to` again, whatever was written before: what
-    /// a rewind writes, as one record.
+    /// a rewind writes, as one record. What was set aside right before it, in
+    /// the same append, is read over `to` from then on.
     Back {
         to: Below,
     },
+    /// Data that nobody reads until the `Back` of its append is written.
+    Aside {
+        sector: u64,
+        data: &'a [u8],
+    },
+    /// Zeros set aside in the same way.
+    AsideZero {
+        sector: u64,
+        sectors: u64,
+    },
+}
+
+impl<'a> Write<'a> {
+    /// What the write puts in the log beside its entry.
+    fn payload(&self) -> Option<&'a [u8]> {
+        match *self {
+            Self::Data { data, .. } | Self::Aside { data, .. } => Some(data),
+            Self::Zero { .. } | Self::Back { .. } | Self::AsideZero { .. } => None,
+        }
+    }
+
+    fn payload_len(&self) -> usize {
+        self.payload().map_or(0, <[u8]>::len)
+    }
+}
+
+/// What was set aside in the log and not taken by a rewind's record yet, each
+/// as its first sector, its sectors and where it lies.
+type Aside = Vec<(u64, u64, Place)>;
+
+/// Lays the last `most` of what was set aside into `map`, and leaves none.
+fn take_aside(map: &mut ExtentMap, aside: &mut Aside, most: u32) {
+    let from = aside.len().saturating_sub(most as usize);
+    for (sector, sectors, place) in aside.drain(..).skip(from) {
+        map.set(sector, sectors, place);
+    }
+}
+
+/// `data` from `sector` on in pieces of at most `step` bytes.
+fn parts(sector: u64, data: &[u8], step: usize) -> impl Iterator<Item = (u64, &[u8])> {
+    data.chunks(step)
+        .enumerate()
+        .map(move |(index, part)| (sector + (index * step / 512) as u64, part))
+}
+
+/// `sectors` from `sector` on in stretches an entry has room to say.
+fn stretches(sector: u64, sectors: u64) -> impl Iterator<Item = (u64, u64)> {
+    const MOST: u64 = u32::MAX as u64 / 8 * 8;
+    (0..sectors.div_ceil(MOST)).map(move |index| {
+        let done = index * MOST;
+        (sector + done, (sectors - done).min(MOST))
+    })
 }
 
 struct Batcher<'a> {
@@ -1246,13 +1314,7 @@ impl Layer {
 
     /// The bytes the log takes for `writes`: theirs and their batches'.
     fn needs(&self, writes: &[Write<'_>]) -> u64 {
-        let data: u64 = writes
-            .iter()
-            .map(|write| match write {
-                Write::Data { data, .. } => data.len() as u64,
-                Write::Zero { .. } | Write::Back { .. } => 0,
-            })
-            .sum();
+        let data: u64 = writes.iter().map(|write| write.payload_len() as u64).sum();
         data + self.batches(writes).len() as u64 * 2 * BLOCK_U64
     }
 
@@ -1758,6 +1820,14 @@ impl Layer {
         self.map.read().map(|map| map.len()).unwrap_or(0)
     }
 
+    /// Every run the layer holds.
+    pub(super) fn held(&self) -> Vec<super::format::Extent> {
+        self.map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extents()
+    }
+
     /// What a sector the layer does not hold is read from.
     pub fn below(&self) -> Below {
         self.map
@@ -1817,13 +1887,7 @@ impl Layer {
     }
 
     fn append_or_taken(&self, writes: &[Write<'_>]) -> Appending {
-        let bytes: usize = writes
-            .iter()
-            .map(|write| match write {
-                Write::Data { data, .. } => data.len(),
-                Write::Zero { .. } | Write::Back { .. } => 0,
-            })
-            .sum();
+        let bytes: usize = writes.iter().map(Write::payload_len).sum();
         if bytes > QUEUED_MOST {
             return self.append_leading(self.log(), writes, None);
         }
@@ -2007,12 +2071,15 @@ impl Layer {
     }
 
     fn append_locked(&self, log: &mut Log, writes: &[Write<'_>]) -> Result<(), AppendError> {
+        // Of this append alone: what one that failed set aside is taken by no
+        // record of a later one.
+        let mut aside = Aside::new();
         for batch in self
             .batches(writes)
             .iter()
             .filter(|batch| !batch.is_empty())
         {
-            self.append_batch(log, batch)?;
+            self.append_batch(log, batch, &mut aside)?;
         }
         self.tail_seen
             .store(self.unplaced_in(log), std::sync::atomic::Ordering::Release);
@@ -2028,29 +2095,28 @@ impl Layer {
             payload: 0,
             max_payload,
         };
+        let step = (max_payload / 512 * 512) as usize;
         for write in writes {
             match *write {
                 Write::Data { sector, data } => {
-                    let step = (max_payload / 512 * 512) as usize;
-                    for (index, part) in data.chunks(step).enumerate() {
-                        let sector = sector + (index * step / 512) as u64;
-                        batcher.push(Write::Data { sector, data: part }, part.len() as u64);
+                    for (sector, data) in parts(sector, data, step) {
+                        batcher.push(Write::Data { sector, data }, data.len() as u64);
+                    }
+                }
+                Write::Aside { sector, data } => {
+                    for (sector, data) in parts(sector, data, step) {
+                        batcher.push(Write::Aside { sector, data }, data.len() as u64);
                     }
                 }
                 Write::Back { .. } => batcher.push(*write, 0),
                 Write::Zero { sector, sectors } => {
-                    let mut done = 0;
-                    while done < sectors {
-                        let step = (sectors - done).min(u64::from(u32::MAX) / 8 * 8);
-                        let sector = sector + done;
-                        batcher.push(
-                            Write::Zero {
-                                sector,
-                                sectors: step,
-                            },
-                            0,
-                        );
-                        done += step;
+                    for (sector, sectors) in stretches(sector, sectors) {
+                        batcher.push(Write::Zero { sector, sectors }, 0);
+                    }
+                }
+                Write::AsideZero { sector, sectors } => {
+                    for (sector, sectors) in stretches(sector, sectors) {
+                        batcher.push(Write::AsideZero { sector, sectors }, 0);
                     }
                 }
             }
@@ -2199,13 +2265,7 @@ impl Layer {
             .iter()
             .filter(|batch| !batch.is_empty())
         {
-            let data: usize = batch
-                .iter()
-                .map(|write| match write {
-                    Write::Data { data, .. } => data.len(),
-                    Write::Zero { .. } | Write::Back { .. } => 0,
-                })
-                .sum();
+            let data: usize = batch.iter().map(Write::payload_len).sum();
             let bytes = BLOCK_U64 * (1 + data.div_ceil(BLOCK) as u64);
             if end % segment + bytes > segment {
                 end = (end / segment + 1) * segment + BLOCK_U64;
@@ -2384,9 +2444,16 @@ impl Layer {
         (log, saw_short, ended)
     }
 
-    fn append_batch(&self, log: &mut Log, writes: &[Write<'_>]) -> Result<(), AppendError> {
+    /// `aside` is what the append set aside before this batch, and after it.
+    fn append_batch(
+        &self,
+        log: &mut Log,
+        writes: &[Write<'_>],
+        aside: &mut Aside,
+    ) -> Result<(), AppendError> {
         let mut entries = Vec::with_capacity(writes.len());
         let mut data_len = 0usize;
+        let mut set_aside = aside.len() as u32;
         for write in writes {
             match *write {
                 Write::Data { sector, data } => {
@@ -2407,8 +2474,30 @@ impl Layer {
                 Write::Back { to } => entries.push(Entry {
                     sector: 0,
                     sectors: 0,
-                    kind: EntryKind::Back { to },
+                    kind: EntryKind::Back {
+                        to,
+                        aside: std::mem::take(&mut set_aside),
+                    },
                 }),
+                Write::Aside { sector, data } => {
+                    entries.push(Entry {
+                        sector,
+                        sectors: (data.len() / 512) as u32,
+                        kind: EntryKind::Aside {
+                            crc: data_crc(data),
+                        },
+                    });
+                    data_len += data.len();
+                    set_aside += 1;
+                }
+                Write::AsideZero { sector, sectors } => {
+                    entries.push(Entry {
+                        sector,
+                        sectors: sectors as u32,
+                        kind: EntryKind::AsideZero,
+                    });
+                    set_aside += 1;
+                }
             }
         }
         let payload_blocks = data_len.div_ceil(BLOCK);
@@ -2423,10 +2512,8 @@ impl Layer {
             source: std::io::Error::other(error),
         })?;
         batch.reserve(payload_blocks * BLOCK);
-        for write in writes {
-            if let Write::Data { data, .. } = write {
-                batch.extend_from_slice(data);
-            }
+        for data in writes.iter().filter_map(Write::payload) {
+            batch.extend_from_slice(data);
         }
         batch.resize((1 + payload_blocks) * BLOCK, 0);
         let segment = self.store.segment_size();
@@ -2455,7 +2542,18 @@ impl Layer {
                         offset += data.len() as u64;
                     }
                     Write::Zero { sector, sectors } => map.set(sector, sectors, Place::Zero),
-                    Write::Back { to } => map.go_back(to),
+                    Write::Back { to } => {
+                        map.go_back(to);
+                        take_aside(&mut map, aside, u32::MAX);
+                    }
+                    Write::Aside { sector, data } => {
+                        let sectors = (data.len() / 512) as u64;
+                        aside.push((sector, sectors, Place::Data(offset)));
+                        offset += data.len() as u64;
+                    }
+                    Write::AsideZero { sector, sectors } => {
+                        aside.push((sector, sectors, Place::Zero));
+                    }
                 }
             }
         }
@@ -3031,6 +3129,8 @@ pub struct Replay {
     pub from: u64,
     /// Whether the read back ended at a part of the log that ends early.
     pub ended_short: bool,
+    /// What was set aside and no rewind's record has taken so far.
+    aside: Aside,
     tag: u64,
     segment: u64,
 }
@@ -3052,6 +3152,7 @@ impl Replay {
             ends: BTreeMap::new(),
             from: at,
             ended_short: false,
+            aside: Aside::new(),
             tag: layer_tag,
             segment,
         }
@@ -3092,14 +3193,14 @@ impl Replay {
         log.read_payload(self.at + BLOCK_U64, &mut payload)?;
         let mut offset = 0usize;
         let sound = descriptor.entries.iter().all(|entry| match entry.kind {
-            EntryKind::Data { crc } => {
+            EntryKind::Data { crc } | EntryKind::Aside { crc } => {
                 let len = entry.sectors as usize * 512;
                 let fits = offset + len <= payload.len();
                 let good = fits && data_crc(&payload[offset..offset + len]) == crc;
                 offset += len;
                 good
             }
-            EntryKind::Zero | EntryKind::Back { .. } => true,
+            EntryKind::Zero | EntryKind::Back { .. } | EntryKind::AsideZero => true,
         });
         Ok(match sound {
             true => Batch::Whole(descriptor),
@@ -3117,7 +3218,16 @@ impl Replay {
                     offset += sectors * 512;
                 }
                 EntryKind::Zero => self.map.set(entry.sector, sectors, Place::Zero),
-                EntryKind::Back { to } => self.map.go_back(to),
+                EntryKind::Back { to, aside } => {
+                    self.map.go_back(to);
+                    take_aside(&mut self.map, &mut self.aside, aside);
+                }
+                EntryKind::Aside { .. } => {
+                    let place = Place::Data(offset);
+                    self.aside.push((entry.sector, sectors, place));
+                    offset += sectors * 512;
+                }
+                EntryKind::AsideZero => self.aside.push((entry.sector, sectors, Place::Zero)),
             }
         }
         self.at += descriptor.bytes();
@@ -3198,6 +3308,7 @@ impl Replay {
             ends: BTreeMap::new(),
             from: self.at,
             ended_short: false,
+            aside: Aside::new(),
             tag: self.tag,
             segment: self.segment,
         };
@@ -6238,6 +6349,110 @@ mod tests {
             3 * (4 << 20),
             "over its bound a layer nothing is written to is still cleaned"
         );
+    }
+
+    struct InMemory(Vec<u8>);
+
+    impl LogBytes for InMemory {
+        fn has(&self, _: u32) -> Result<bool, StoreError> {
+            Ok(true)
+        }
+
+        fn read(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
+            into.fill(0);
+            let from = self.0.len().min(at as usize);
+            let held = (self.0.len() - from).min(into.len());
+            into[..held].copy_from_slice(&self.0[from..from + held]);
+            Ok(())
+        }
+    }
+
+    /// A log cut at any batch of a rewind that set data aside: until the
+    /// record itself is there nothing is changed, and then all of it is. What
+    /// an append that failed set aside is taken by no later record.
+    #[test]
+    fn what_a_rewind_set_aside_is_read_only_once_its_record_is_there() {
+        let entry = |sector, kind| Entry {
+            sector,
+            sectors: if matches!(kind, EntryKind::Back { .. }) { 0 } else { 8 },
+            kind,
+        };
+        let crc = data_crc(&[7; BLOCK]);
+        let (data, aside) = (EntryKind::Data { crc }, EntryKind::Aside { crc });
+        let back = EntryKind::Back {
+            to: Below::Layer(9),
+            aside: 3,
+        };
+        let batches = [
+            vec![entry(0, data), entry(8, data)],
+            // Of an append that failed.
+            vec![entry(800, aside)],
+            vec![entry(16, data)],
+            vec![entry(0, aside), entry(64, EntryKind::AsideZero)],
+            vec![entry(72, aside), entry(0, back), entry(80, data)],
+            vec![entry(0, EntryKind::Zero)],
+        ];
+        let mut log = InMemory(vec![0; BLOCK]);
+        let mut ends = Vec::new();
+        for (seq, entries) in batches.into_iter().enumerate() {
+            let payload = entries.iter().filter(|entry| entry.kind.has_payload());
+            let blocks = payload.count();
+            let descriptor = Descriptor {
+                tag: 5,
+                seq: seq as u64,
+                payload_blocks: blocks as u32,
+                entries,
+            };
+            log.0.extend(descriptor.encode().expect("encodes"));
+            log.0.resize(log.0.len() + blocks * BLOCK, 7);
+            ends.push(log.0.len() as u64);
+        }
+        let first = |end: u64| BLOCK_U64 + end;
+        let place = |extents: &[Extent]| -> Vec<(u64, u64, Option<u64>)> {
+            extents
+                .iter()
+                .map(|extent| (extent.sector, extent.sectors, extent.place))
+                .collect()
+        };
+        let before = vec![
+            (0, 16, Some(first(ends_before(&ends, 0)))),
+            (16, 8, Some(first(ends_before(&ends, 2)))),
+        ];
+        let third = first(ends_before(&ends, 3));
+        let fourth = first(ends_before(&ends, 4));
+        let after = |start| {
+            vec![
+                (0, 8, start),
+                (64, 8, None),
+                (72, 16, Some(fourth)),
+            ]
+        };
+        for (index, expected) in [
+            (0, before[..1].to_vec()),
+            (1, before[..1].to_vec()),
+            (2, before.clone()),
+            (3, before),
+            (4, after(Some(third))),
+            (5, after(None)),
+        ] {
+            let mut whole = Replay::starting(5, 1 << 26, None);
+            whole.up_to(&log, ends[index]).expect("reads");
+            assert_eq!(place(&whole.map.extents()), expected, "through batch {index}");
+            assert_eq!(
+                whole.map.below(),
+                if index < 4 { Below::Next } else { Below::Layer(9) }
+            );
+            // Read back by a server that ended there, too.
+            let cut = InMemory(log.0[..ends[index] as usize].to_vec());
+            let mut found = Replay::starting(5, 1 << 26, None);
+            found.through_end(&cut).expect("reads");
+            assert_eq!(place(&found.map.extents()), expected, "cut after {index}");
+        }
+    }
+
+    /// Where batch `index` begins, from where each ends.
+    fn ends_before(ends: &[u64], index: usize) -> u64 {
+        index.checked_sub(1).map_or(BLOCK_U64, |last| ends[last])
     }
 
     fn extents(count: u64) -> Vec<Extent> {

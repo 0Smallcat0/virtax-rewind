@@ -5286,6 +5286,9 @@ mod restarted;
 #[path = "engine/power_loss.rs"]
 mod power_loss;
 
+#[path = "engine/across.rs"]
+mod across;
+
 #[path = "engine/warm_bench.rs"]
 mod warm_bench;
 

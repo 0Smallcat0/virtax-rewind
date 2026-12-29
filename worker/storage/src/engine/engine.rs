@@ -47,6 +47,8 @@ fn below(frozen: &[Arc<Layer>], to: &RewindTo) -> Option<Below> {
         RewindTo::Begun => frozen.len(),
         RewindTo::Layer(to) => 1 + frozen.iter().position(|layer| layer.name == *to)?,
         RewindTo::Nothing => 0,
+        // Taken to the layer both have first (see `across`).
+        RewindTo::Like(_) => return None,
     };
     let holds = |layer: &Arc<Layer>| !layer.holds_nothing();
     let (kept, over) = frozen.split_at(under);
@@ -255,6 +257,8 @@ pub struct Engine {
     /// The leave to read frozen layers ahead of opening them, shared by every
     /// warm of this engine.
     reading_ahead: Arc<ReadingAhead>,
+    /// What volumes about to go to another's point need of it.
+    pub(super) read_ahead: super::across::ReadAhead,
     /// The layers pinned here.
     pub(super) pins: Arc<super::pin::Pins>,
     /// The pins' copies found at start that no pin has claimed yet.
@@ -343,6 +347,7 @@ impl Engine {
             wanted: Arc::new((Mutex::new(0), std::sync::Condvar::new())),
             kept_room: Arc::default(),
             reading_ahead: ReadingAhead::new(READ_AHEAD),
+            read_ahead: super::across::ReadAhead::default(),
             pins: Arc::default(),
             copies: super::copies::Copies::default(),
             asked_again_most: Mutex::new(ASKED_AGAIN_MOST),
@@ -3413,7 +3418,13 @@ impl Engine {
                 layer.name
             ))));
         }
-        let below = below(&chain.frozen, to).ok_or_else(|| {
+        let across = match to {
+            RewindTo::Like(like) => Some(self.across(&disk, like).map_err(untouched)?),
+            RewindTo::Begun | RewindTo::Layer(_) | RewindTo::Nothing => None,
+        };
+        let own = across.as_ref().map(|across| across.to());
+        let aside = across.as_ref().map(|across| across.writes());
+        let below = below(&chain.frozen, own.as_ref().unwrap_or(to)).ok_or_else(|| {
             untouched(EngineError::Invalid(format!(
                 "volume {volume} has no such layer under {live} ({to:?}): the volume is left as it is"
             )))
@@ -3425,8 +3436,11 @@ impl Engine {
         }
         let started = Instant::now();
         let extents = layer.extents();
-        if layer.written() || below != Below::Next {
+        let aside = aside.unwrap_or_default();
+        if layer.written() || below != Below::Next || !aside.is_empty() {
             let back = [super::layer::Write::Back { to: below }];
+            // One append: what is set aside counts only with the record.
+            let back = [aside.as_slice(), back.as_slice()].concat();
             let append = |most| super::serving::within(most, || layer.append(&back));
             let appended = match append(Duration::ZERO) {
                 Err(super::layer::AppendError::Ended) => append(REWIND_WAITS),
@@ -3447,6 +3461,7 @@ impl Engine {
             })?;
             layer.has_gone_back();
         }
+        self.read_ahead.forget(volume);
         tracing::info!(%volume, %live, ?to, extents, took_us = started.elapsed().as_micros(), "a volume is rewound");
         Ok(())
     }
@@ -4018,7 +4033,7 @@ impl Engine {
     /// engine's opening lock held for writing: no warm or follow opens a
     /// layer meanwhile, so none finds a layer of its own half removed from
     /// this worker's disk, or keeps one given up from under it.
-    fn give_up_unused(&self, layers: &[Arc<Layer>]) -> Result<(), EngineError> {
+    pub(super) fn give_up_unused(&self, layers: &[Arc<Layer>]) -> Result<(), EngineError> {
         for layer in layers {
             self.settle_to_give_up(layer)?;
         }

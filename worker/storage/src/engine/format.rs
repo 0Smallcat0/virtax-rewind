@@ -241,10 +241,26 @@ pub enum EntryKind {
     },
     Zero,
     /// Nothing written before it is read any more, and what is not written
-    /// after it is read from `to`: a rewind's.
+    /// after it is read from `to`: a rewind's. Then the last `aside` entries
+    /// set aside right before it are read: what the volume goes back to has
+    /// written there, and no layer under this one.
     Back {
         to: Below,
+        aside: u32,
     },
+    /// As `Data`, but read by nobody until a `Back` takes it: a log that ends
+    /// before that record is one in which nothing of it happened.
+    Aside {
+        crc: u32,
+    },
+    /// As `Zero`, set aside in the same way.
+    AsideZero,
+}
+
+impl EntryKind {
+    pub(super) fn has_payload(self) -> bool {
+        matches!(self, Self::Data { .. } | Self::Aside { .. })
+    }
 }
 
 /// What a map or a rewind's record says of [`Below`]: a layer by its tag.
@@ -311,11 +327,17 @@ impl Descriptor {
                     put.u32(at + 16, crc);
                 }
                 EntryKind::Zero => put.bytes[at + 12] = 2,
-                EntryKind::Back { to } => {
+                EntryKind::Back { to, aside } => {
                     // To the next layer is a kind of its own, the older one.
                     put.bytes[at + 12] = if to == Below::Next { 3 } else { 4 };
                     put.u64(at, to.encoded());
+                    put.u32(at + 8, aside);
                 }
+                EntryKind::Aside { crc } => {
+                    put.bytes[at + 12] = 5;
+                    put.u32(at + 16, crc);
+                }
+                EntryKind::AsideZero => put.bytes[at + 12] = 6,
             }
         }
         sealed_block(&mut block);
@@ -337,10 +359,18 @@ impl Descriptor {
                     crc: get.u32(at + 16)?,
                 },
                 2 => EntryKind::Zero,
-                3 => EntryKind::Back { to: Below::Next },
+                3 => EntryKind::Back {
+                    to: Below::Next,
+                    aside: get.u32(at + 8)?,
+                },
                 4 => EntryKind::Back {
                     to: Below::decoded(get.u64(at)?),
+                    aside: get.u32(at + 8)?,
                 },
+                5 => EntryKind::Aside {
+                    crc: get.u32(at + 16)?,
+                },
+                6 => EntryKind::AsideZero,
                 _ => return Err(FormatError::Invalid("unknown kind of entry")),
             };
             let of_sectors = !matches!(kind, EntryKind::Back { .. });
@@ -368,7 +398,7 @@ impl Descriptor {
     pub fn data_sectors(&self) -> u64 {
         self.entries
             .iter()
-            .filter(|entry| matches!(entry.kind, EntryKind::Data { .. }))
+            .filter(|entry| entry.kind.has_payload())
             .map(|entry| u64::from(entry.sectors))
             .sum()
     }
@@ -1086,15 +1116,15 @@ mod tests {
 
     #[test]
     fn a_descriptor_round_trips_and_checks_its_payload_size() {
-        let back = |to| Entry {
+        let back = |to, aside| Entry {
             sector: 0,
             sectors: 0,
-            kind: EntryKind::Back { to },
+            kind: EntryKind::Back { to, aside },
         };
         let descriptor = Descriptor {
             tag: tag("layer"),
             seq: 41,
-            payload_blocks: 2,
+            payload_blocks: 3,
             entries: vec![
                 Entry {
                     sector: 9,
@@ -1111,17 +1141,28 @@ mod tests {
                     sectors: 1,
                     kind: EntryKind::Data { crc: 5 },
                 },
-                back(Below::Next),
-                back(Below::Layer(tag("a point's"))),
-                back(Below::Nothing),
+                back(Below::Next, 0),
+                back(Below::Layer(tag("a point's")), 0),
+                back(Below::Nothing, 0),
+                Entry {
+                    sector: 64,
+                    sectors: 8,
+                    kind: EntryKind::Aside { crc: 6 },
+                },
+                Entry {
+                    sector: 1 << 33,
+                    sectors: 4096,
+                    kind: EntryKind::AsideZero,
+                },
+                back(Below::Layer(tag("another's")), 2),
             ],
         };
         let block = descriptor.encode().expect("encodes");
         assert_eq!(Descriptor::decode(&block), Ok(descriptor.clone()));
-        assert_eq!(descriptor.bytes(), 3 * BLOCK_U64);
+        assert_eq!(descriptor.bytes(), 4 * BLOCK_U64);
         flips_are_caught(&block, BLOCK, |bad| Descriptor::decode(bad).is_ok());
         let mut wrong = descriptor;
-        wrong.payload_blocks = 3;
+        wrong.payload_blocks = 4;
         let block = wrong.encode().expect("encodes");
         assert!(Descriptor::decode(&block).is_err());
         assert_eq!(MAX_ENTRIES, 169);

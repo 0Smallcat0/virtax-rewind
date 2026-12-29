@@ -368,6 +368,10 @@ message TellSizes {
   // before leaves it unset and would take the volume to its last point,
   // whatever the order names: a worker refuses every rewind while it does.
   bool rewinds_to_any = 9;
+  // It takes OrderRewind with `like`. A server of a build before leaves it
+  // unset and would take the volume to where its live layer was begun: a worker
+  // orders it none.
+  bool rewinds_like = 10;
 }
 
 message Told {
@@ -593,6 +597,14 @@ message OrderRewind {
   // no rewind of the volume is still to come: one ordered before, by a worker
   // that ended, may be answered first.
   string asked = 5;
+  // To where another volume was, whose layers these were then, the first one
+  // first: the volume goes back to the topmost layer both have, and what the
+  // others hold is copied into `live` with it, all of it or nothing. Refused
+  // when that is more than the server copies. `to` and `to_nothing` are unset.
+  repeated string like = 6;
+  // With `like`: only read what it needs, to have it ready, and change nothing.
+  // The volume's machine may run meanwhile.
+  bool ahead = 7;
 }
 
 // Say which frozen layers of the volume, whole in the pool, no read of it comes

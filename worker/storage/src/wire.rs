@@ -11,7 +11,14 @@ use crate::engine::{
 pub(crate) fn layer_of(to: &RewindTo) -> String {
     match to {
         RewindTo::Layer(layer) => layer.as_str().to_owned(),
-        RewindTo::Begun | RewindTo::Nothing => String::new(),
+        RewindTo::Begun | RewindTo::Nothing | RewindTo::Like(_) => String::new(),
+    }
+}
+
+pub(crate) fn like_of(to: &RewindTo) -> Vec<String> {
+    match to {
+        RewindTo::Like(like) => like.iter().map(|layer| layer.as_str().to_owned()).collect(),
+        RewindTo::Begun | RewindTo::Layer(_) | RewindTo::Nothing => Vec::new(),
     }
 }
 
@@ -554,6 +561,9 @@ pub enum Order {
         volume: VolumeName,
         live: LayerName,
         to: RewindTo,
+        /// Only read what it needs, which a volume that goes to another's
+        /// point does while its machine still runs.
+        ahead: bool,
         /// Which asking this is, told back with the answer.
         asked: String,
     },
@@ -648,10 +658,18 @@ pub fn order(ordered: crate::Ordered) -> Result<Order, Unreadable> {
             volume: volume_name(rewind.volume)?,
             live: layer_name(rewind.live)?,
             to: match (rewind.to_nothing, rewind.to.is_empty()) {
+                _ if !rewind.like.is_empty() => RewindTo::Like(
+                    rewind
+                        .like
+                        .into_iter()
+                        .map(layer_name)
+                        .collect::<Result<_, _>>()?,
+                ),
                 (true, _) => RewindTo::Nothing,
                 (false, true) => RewindTo::Begun,
                 (false, false) => RewindTo::Layer(layer_name(rewind.to)?),
             },
+            ahead: rewind.ahead,
             asked: rewind.asked,
         }),
         Some(crate::ordered::Order::Save(save)) => memory_layer_name(save.layer).map(Order::Save),
@@ -854,10 +872,19 @@ mod tests {
 
     #[test]
     fn a_rewind_and_its_answer_cross_the_wire_whole() {
-        for (to, name, nothing) in [
-            (RewindTo::Begun, "", false),
-            (RewindTo::Layer(LayerName::from("v-0")), "v-0", false),
-            (RewindTo::Nothing, "", true),
+        let other = || RewindTo::Like(["i", "w-0"].map(LayerName::from).to_vec());
+        for (to, name, nothing, like, ahead) in [
+            (RewindTo::Begun, "", false, &[][..], false),
+            (
+                RewindTo::Layer(LayerName::from("v-0")),
+                "v-0",
+                false,
+                &[],
+                false,
+            ),
+            (RewindTo::Nothing, "", true, &[], false),
+            (other(), "", false, &["i", "w-0"], true),
+            (other(), "", false, &["i", "w-0"], false),
         ] {
             let rewind = crate::Ordered {
                 order: Some(crate::ordered::Order::Rewind(crate::OrderRewind {
@@ -866,6 +893,8 @@ mod tests {
                     to: String::from(name),
                     to_nothing: nothing,
                     asked: String::from("a-1"),
+                    like: like.iter().map(|layer| String::from(*layer)).collect(),
+                    ahead,
                 })),
                 trace: None,
             };
@@ -875,6 +904,7 @@ mod tests {
                     volume: VolumeName::from("v"),
                     live: LayerName::from("v-2"),
                     to,
+                    ahead,
                     asked: String::from("a-1"),
                 })
             );
