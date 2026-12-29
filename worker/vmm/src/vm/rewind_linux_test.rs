@@ -15,6 +15,9 @@ use crate::fitting::{Fittings, InterruptController};
 use crate::storage::Storage;
 use crate::vm::virtio::vsock::{Connector, Stream};
 
+#[path = "rewind_film_test.rs"]
+mod film;
+
 const SIZE: u64 = 512 << 20;
 const DISK: u64 = 64 << 20;
 const KEY: u64 = 0x9e37_79b9_7f4a_7c15;

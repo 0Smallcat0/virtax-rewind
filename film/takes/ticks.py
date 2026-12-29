@@ -1,0 +1,31 @@
+# The guest counts; the host takes it back three times.
+terminals = {
+    "host": ("cd $VIRTAX_TRY_OUT; exec ./shell", 50, 20),
+    "guest": ("exec socat -,raw,echo=0 UNIX-CONNECT:$VIRTAX_FILM_SOCKET", 50, 20),
+}
+steps = [
+    ("host", "start"),
+    ("-", "sleep", 12),
+    ("guest", "start"),
+    ("guest", "wait", r"guest# ", 60),
+    ("host", "wait", r"host> ", 30),
+    ("-", "sleep", 1),
+    ("-", "mark", "begin"),
+    ("guest", "type", "n=0; while sleep 0.2; do n=$((n+1)); echo count $n, shell $$; done"),
+    ("guest", "wait", r"count 4,", 10),
+    ("host", "type", "point"),
+    ("host", "wait", r"point taken", 30),
+    ("-", "sleep", 1.4),
+    ("host", "type", "rewind"),
+    ("host", "wait", r"rewound", 10),
+    ("-", "sleep", 1.6),
+    ("host", "type", "rewind"),
+    ("host", "wait", r"rewound", 10),
+    ("-", "sleep", 1.6),
+    ("host", "type", "rewind"),
+    ("host", "wait", r"rewound", 10),
+    ("-", "sleep", 2.5),
+    ("-", "mark", "end"),
+    ("host", "type", "quit"),
+    ("host", "wait", r"test result", 30),
+]

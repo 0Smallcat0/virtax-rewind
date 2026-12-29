@@ -86,5 +86,8 @@ build)
 suite)
     bash rewind-ci/suite.sh
     ;;
+film-takes)
+    bash film/takes.sh
+    ;;
 *) exit 2 ;;
 esac
