@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use super::cluster::{
-    AnyLayer, Asking, LayerName, LiveLeft, LocalLayer, MemoryLayerName, PointId, PoolName, RewindTo,
-    Segment, Told, Use, VolumeName,
+    AnyLayer, Asking, LayerName, LiveLeft, LocalLayer, MemoryLayerName, PointId, PoolName,
+    RewindTo, Segment, Told, Use, VolumeName,
 };
 use super::disk::{Chain, Disk};
 use super::extents::{Below, ExtentMap};
@@ -3311,8 +3311,9 @@ impl Engine {
     /// `live` has every sector read as it was there, whatever points were
     /// taken since. The layer keeps its name, so the cluster's record of the
     /// volume stays true, and the layers of the later points stay as they are,
-    /// so that the volume goes forward to one of them the same way. Refused, with nothing changed, when the volume writes to
-    /// another layer by now or has no such layer under it.
+    /// so that the volume goes forward to one of them the same way. Done again
+    /// it changes nothing more. Refused, with nothing changed, when the volume
+    /// writes to another layer by now or has no such layer under it.
     ///
     /// The caller sees to it that no queue of the volume runs meanwhile: a
     /// write appended after this record is one from after the rewind.
@@ -3373,11 +3374,6 @@ impl Engine {
             })?;
         }
         tracing::info!(%volume, %live, ?to, extents, took_us = started.elapsed().as_micros(), "a volume is rewound");
-        self.shared.tell(Told::Rewound {
-            volume: volume.clone(),
-            live: live.clone(),
-            to: to.clone(),
-        });
         Ok(())
     }
 

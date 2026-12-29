@@ -1043,8 +1043,8 @@ struct Held {
     built: Option<vmm::AsBuilt>,
     /// How many times its machine's state was saved.
     saves: usize,
-    /// The point its last save was for, which its machine can go back to.
-    point: Option<String>,
+    /// The points its saves were for, which its machine can go back to.
+    points: BTreeSet<String>,
     /// The shares its machine's processors were told to run, in order.
     throttles: Vec<f64>,
     /// Whether it refuses to let its machine's processors run freely again.
@@ -1053,9 +1053,9 @@ struct Held {
     pauses: usize,
     /// Why its machine's last run ended by a fault, as it says.
     why_ended: Option<String>,
-    /// Whether it said its machine can go back to a point, and it has not
-    /// since: it resumes it only when that is called off.
-    going_back: bool,
+    /// The point it said its machine can go back to, when it has not since:
+    /// it resumes it only when that is called off.
+    going_back: Option<String>,
     /// How many stops it still fails, its machine as it was.
     fails_stops: usize,
 }
@@ -1073,9 +1073,11 @@ enum Did {
     Saved(Vec<String>),
     /// The machine let the device go late, its unplug answered NotGivenUp.
     LetGoLate(String),
-    /// The machine was asked back to the point it was last saved for, or only
-    /// whether it can.
+    /// The machine was asked back to a point, its memory to these layers, or
+    /// only whether it can.
     AskedBack {
+        point: String,
+        layers: Vec<String>,
         only_check: bool,
         since: std::time::Instant,
     },
@@ -1328,7 +1330,8 @@ impl FakeVmm {
                 && !self.9.load(std::sync::atomic::Ordering::SeqCst),
             why_ended: held.why_ended.clone(),
             faulted: held.why_ended.is_some(),
-            going_back: held.going_back,
+            going_back: held.going_back.is_some(),
+            going_back_to: held.going_back.clone(),
         }))
     }
 
@@ -1669,8 +1672,8 @@ impl Vmm for FakeVmm {
                 held.fails_stops -= 1;
                 return Err(Status::unavailable("the vmm does not stop it now"));
             }
-            let halfway = std::mem::take(&mut held.going_back)
-                .then(|| String::from("it was left on its way back to a point"));
+            let halfway = (held.going_back.take())
+                .map(|point| format!("it was left on its way back to the point {point}"));
             if let Some(why) = why.or(halfway) {
                 held.why_ended = Some(why);
             }
@@ -1722,8 +1725,10 @@ impl Vmm for FakeVmm {
     ) -> Result<Response<vmm::Busy>, Status> {
         {
             let mut held = self.0.lock().unwrap();
-            held.going_back &= !request.into_inner().call_off;
-            if held.going_back {
+            if request.into_inner().call_off {
+                held.going_back = None;
+            }
+            if held.going_back.is_some() {
                 return Err(Status::failed_precondition(
                     "the machine is on its way back to a point",
                 ));
@@ -1816,10 +1821,16 @@ impl Vmm for FakeVmm {
         &self,
         request: Request<vmm::RewindRequest>,
     ) -> Result<Response<vmm::Busy>, Status> {
-        let vmm::RewindRequest { point, only_check } = request.into_inner();
+        let vmm::RewindRequest {
+            point,
+            only_check,
+            layers,
+        } = request.into_inner();
         {
             let mut held = self.0.lock().unwrap();
             held.did.push(Did::AskedBack {
+                point: point.clone(),
+                layers,
                 only_check,
                 since: std::time::Instant::now(),
             });
@@ -1829,7 +1840,12 @@ impl Vmm for FakeVmm {
             if *phase != i32::from(machine::Phase::Paused) {
                 return Err(Status::failed_precondition("the machine is not paused"));
             }
-            if held.point.as_ref() != Some(&point) {
+            if (held.going_back.as_ref()).is_some_and(|other| *other != point) {
+                return Err(Status::failed_precondition(
+                    "it is on its way back to another point",
+                ));
+            }
+            if !held.points.contains(&point) {
                 return Err(Status::failed_precondition("no such point was taken of it"));
             }
             if only_check && machine.id.contains("no-check") {
@@ -1840,7 +1856,7 @@ impl Vmm for FakeVmm {
             if !only_check && machine.id.contains("no-memory") {
                 return Err(Status::data_loss("its memory did not go back"));
             }
-            held.going_back = only_check;
+            held.going_back = only_check.then_some(point);
         }
         self.busy()
     }
@@ -1852,7 +1868,9 @@ impl Vmm for FakeVmm {
         {
             let mut held = self.0.lock().unwrap();
             held.saves += 1;
-            held.point = request.into_inner().point;
+            let vmm::SaveRequest { point, points } = request.into_inner();
+            held.points.retain(|kept| points.contains(kept));
+            held.points.extend(point);
             let devices = held.holding.as_ref().map(|(machine, _)| {
                 machine
                     .blocks
@@ -2388,8 +2406,9 @@ struct Here {
     lets_go: bool,
     /// Says it takes a disk back to where its live layer was begun.
     rewinds: bool,
-    /// The Rewind orders come: volume, live layer, and when.
-    rewound: Vec<(String, String, std::time::Instant)>,
+    /// The Rewind orders come: volume, live layer, the layer to go to, and
+    /// when.
+    rewound: Vec<(String, String, Option<String>, std::time::Instant)>,
     /// Volumes whose Rewind is refused, with nothing of the disk changed.
     refuses_rewind: BTreeSet<String>,
     /// Volumes whose Rewind fails on the way: the disk may have gone back.
@@ -2706,6 +2725,7 @@ impl FakeStorage {
                 here.rewound.push((
                     rewind.volume.clone(),
                     rewind.live.clone(),
+                    (!rewind.to_nothing).then(|| rewind.to.clone()),
                     std::time::Instant::now(),
                 ));
                 if here.dies_after_rewind {
@@ -2735,6 +2755,8 @@ impl FakeStorage {
                 vec![told(wire::told::Told::Rewound(wire::TellRewound {
                     volume: rewind.volume,
                     live: rewind.live,
+                    to: rewind.to,
+                    asked: rewind.asked,
                 }))]
             }
             O::Unchain(unchain) => {
@@ -3171,6 +3193,7 @@ impl StorageLink for FakeStorage {
                     keeps_pins: false,
                     lets_go,
                     rewinds,
+                    rewinds_to_any: rewinds,
                 })))
                 .await
                 .map_err(|_| Status::internal("the fake storage server cannot talk"))?;

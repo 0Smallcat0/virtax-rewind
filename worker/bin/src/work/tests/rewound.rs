@@ -1,5 +1,6 @@
-//! A machine taken back in place to the last point its caller took of it:
-//! what the worker orders and in which order, and what it refuses.
+//! A machine taken back in place to a point its caller took of it: what the
+//! worker orders and in which order, what it refuses, and how a way back that
+//! was cut off is finished.
 
 use super::alter::did_of;
 use super::ended_starting::called_off;
@@ -82,14 +83,57 @@ fn asked_back(bench: &Bench, machine: &str) -> Vec<(bool, std::time::Instant)> {
     did_of(&bench.processes, machine)
         .into_iter()
         .filter_map(|did| match did {
-            Did::AskedBack { only_check, since } => Some((only_check, since)),
+            Did::AskedBack {
+                only_check, since, ..
+            } => Some((only_check, since)),
             _ => None,
         })
         .collect()
 }
 
-fn disks_back(bench: &Bench) -> Vec<(String, String, std::time::Instant)> {
+type DiskBack = (String, String, Option<String>, std::time::Instant);
+
+fn disks_back(bench: &Bench) -> Vec<DiskBack> {
     bench.here.lock().unwrap().rewound.clone()
+}
+
+/// The last layer each region of a machine's memory had at `point`, and the
+/// last its only disk had, as the cluster records them.
+fn at_the_point(bench: &Bench, point: &str) -> (Vec<String>, Option<String>) {
+    let state = bench.local.state();
+    let taken = (state.points[&PointId::from(point)].taken.as_ref()).expect("it is taken");
+    let last = |region: &crate::state::Region| region.layers.last().expect("a layer").0.clone();
+    let disk = &state.volumes[&taken.disks[0].volume];
+    (
+        taken.memory.iter().map(last).collect(),
+        disk.frozen.last().map(|layer| layer.0.clone()),
+    )
+}
+
+/// Waits until `done` holds of what the vmm keeps.
+async fn vmm_until(vmm: &Mutex<Held>, what: &str, done: impl Fn(&Held) -> bool) {
+    let since = Instant::now();
+    while !done(&vmm.lock().unwrap()) {
+        assert!(since.elapsed() < Duration::from_secs(40), "{what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn runs_now(held: &Held) -> bool {
+    let running = i32::from(machine::Phase::Running);
+    (held.holding.as_ref()).is_some_and(|(_, phase)| *phase == running)
+}
+
+/// The point whose memory the machine last went back to, if it went.
+fn memory_of(held: &Held) -> Option<String> {
+    held.did.iter().rev().find_map(|did| match did {
+        Did::AskedBack {
+            point,
+            only_check: false,
+            ..
+        } => Some(point.clone()),
+        _ => None,
+    })
 }
 
 /// The vmm says it can before the disk goes back, the disk goes back before
@@ -112,7 +156,7 @@ async fn a_machine_goes_back_disks_between_the_vmm_s_check_and_its_memory_as_oft
         let [(true, check), (false, memory)] = asked[2 * round - 2..] else {
             panic!("a check and then the way back: {asked:?}");
         };
-        let (volume, layer, disk) = &disks[round - 1];
+        let (volume, layer, _, disk) = &disks[round - 1];
         assert_eq!((volume.as_str(), layer), ("m-back.root", &live));
         assert!(
             check < *disk && *disk < memory,
@@ -129,6 +173,62 @@ async fn a_machine_goes_back_disks_between_the_vmm_s_check_and_its_memory_as_oft
     bench.end().await;
 }
 
+/// Any point still kept, earlier or later than the one it came from last: the
+/// vmm and the storage server are each told the layers that point had, and no
+/// later point is let go of.
+#[tokio::test]
+async fn a_machine_goes_to_any_point_kept_of_it_an_earlier_or_a_later_one() {
+    let bench = bench().await;
+    runs(&bench, "m-any").await;
+    let vmm = vmm_of(&bench.processes, "m-any");
+    let points = ["p-1", "p-2", "p-3"];
+    for point in points {
+        captured(&bench, "m-any", point).await;
+    }
+    let mut had: Vec<_> = points.iter().map(|at| at_the_point(&bench, at)).collect();
+    assert!(
+        had[0].0 != had[1].0 && had[1].0 != had[2].0,
+        "each point has a layer of its own: {had:?}"
+    );
+    for at in [0, 2, 1, 1, 0, 2] {
+        rewound(&bench, "m-any", points[at])
+            .await
+            .unwrap_or_else(|error| panic!("to {}: {error:?}", points[at]));
+        let asked = did_of(&bench.processes, "m-any").into_iter().rev();
+        let mut asked = asked.filter_map(|did| match did {
+            Did::AskedBack { point, layers, .. } => Some((point, layers)),
+            _ => None,
+        });
+        let told = (points[at].to_owned(), had[at].0.clone());
+        assert_eq!(
+            (asked.next(), asked.next()),
+            (Some(told.clone()), Some(told))
+        );
+        let disks = disks_back(&bench);
+        assert_eq!(disks.last().expect("a disk went back").2, had[at].1);
+        assert_eq!(bench.phase("m-any"), Phase::Running);
+    }
+    // One taken after going back is one more of them, and one its caller
+    // removed is none.
+    rewound(&bench, "m-any", "p-1").await.expect("it goes back");
+    (bench.local)
+        .change(|state| state.points.remove(&PointId::from("p-2")))
+        .unwrap();
+    captured(&bench, "m-any", "p-4").await;
+    let kept: Vec<String> = vmm.lock().unwrap().points.iter().cloned().collect();
+    assert_eq!(kept, ["p-1", "p-3", "p-4"]);
+    had.push(at_the_point(&bench, "p-4"));
+    for (at, point) in [(2, "p-3"), (3, "p-4"), (0, "p-1")] {
+        rewound(&bench, "m-any", point)
+            .await
+            .unwrap_or_else(|error| panic!("to {point}: {error:?}"));
+        assert_eq!(disks_back(&bench).last().unwrap().2, had[at].1);
+    }
+    let words = why(rewound(&bench, "m-any", "p-2").await);
+    assert!(words.contains("no such point"), "{words}");
+    bench.end().await;
+}
+
 /// Refused before anything is asked of the vmm or the storage server.
 #[tokio::test]
 async fn a_point_the_machine_does_not_stand_on_is_refused_and_nothing_is_ordered() {
@@ -136,13 +236,14 @@ async fn a_point_the_machine_does_not_stand_on_is_refused_and_nothing_is_ordered
     runs(&bench, "m-one").await;
     let words = why(rewound(&bench, "m-one", "p-none").await);
     assert!(words.contains("no such point"), "{words}");
-    captured(&bench, "m-one", "p-first").await;
     captured(&bench, "m-one", "p-second").await;
-    let words = why(rewound(&bench, "m-one", "p-first").await);
-    assert!(words.contains("no longer stands on the point"), "{words}");
     bench
         .local
         .change(|state| {
+            let mut merged = state.points[&PointId::from("p-second")].clone();
+            let taken = merged.taken.as_mut().expect("it is taken");
+            taken.memory[0].layers = vec!["a-layer-merged-since".into()];
+            state.points.insert("p-merged".into(), merged);
             let mut other = state.points[&PointId::from("p-second")].clone();
             other.of = "m-other".into();
             state.points.insert("p-other".into(), other);
@@ -150,6 +251,8 @@ async fn a_point_the_machine_does_not_stand_on_is_refused_and_nothing_is_ordered
         .unwrap();
     let words = why(rewound(&bench, "m-one", "p-other").await);
     assert!(words.contains("is of the machine m-other"), "{words}");
+    let words = why(rewound(&bench, "m-one", "p-merged").await);
+    assert!(words.contains("no longer stands on the point"), "{words}");
     let words = why(rewound(&bench, "m-none", "p-second").await);
     assert!(words.contains("no such machine"), "{words}");
     assert_eq!(
@@ -158,7 +261,7 @@ async fn a_point_the_machine_does_not_stand_on_is_refused_and_nothing_is_ordered
     );
     rewound(&bench, "m-one", "p-second")
         .await
-        .expect("the last point is the one it stands on");
+        .expect("it stands on this one");
     bench.end().await;
 }
 
@@ -286,7 +389,11 @@ fn vmm_of(processes: &FakeProcesses, id: &str) -> Arc<Mutex<Held>> {
 /// Waits until the cluster has `id` as stopped: its vmm never ran it on, with
 /// its memory of after the point over a disk that may be at the point.
 async fn ends_and_never_ran(local: &Arc<Local>, vmm: &Mutex<Held>, id: &str) {
-    want(local, phase_of(id, Phase::Stopped)).await;
+    let on = Awaited::Phase {
+        machine: id.into(),
+        phase: Phase::Stopped,
+    };
+    want(local, Want::Wait { on, seconds: 40 }).await;
     let held = vmm.lock().unwrap();
     assert!(!held.ran, "it ran on");
     assert!(
@@ -312,9 +419,10 @@ fn ended(answer: Result<Rewound, NotBack>) -> String {
 }
 
 /// The storage server takes the disk back and dies before it says so: nobody
-/// knows whether the disk went back, so the machine does not run on.
+/// knows whether the disk went back, so it is asked to again once it is there,
+/// and the caller hears of nothing but a longer wait.
 #[tokio::test]
-async fn a_storage_server_that_dies_before_it_answers_ends_the_machine() {
+async fn a_storage_server_that_dies_before_it_answers_is_asked_again() {
     let bench = bench().await;
     runs(&bench, "m-cut").await;
     captured(&bench, "m-cut", "p").await;
@@ -327,16 +435,89 @@ async fn a_storage_server_that_dies_before_it_answers_ends_the_machine() {
         restart_storage(&here);
     };
     let (answer, ()) = tokio::join!(rewound(&bench, "m-cut", "p"), dies);
-    ended(answer);
-    ends_and_never_ran(&bench.local, &vmm, "m-cut").await;
+    answer.expect("it is finished");
+    assert_eq!(disks_back(&bench).len(), 2, "the disk was ordered again");
+    let held = vmm.lock().unwrap().did.clone();
+    assert!(
+        matches!(
+            held[held.len() - 2..],
+            [
+                Did::AskedBack {
+                    only_check: true,
+                    ..
+                },
+                Did::AskedBack {
+                    only_check: false,
+                    ..
+                }
+            ]
+        ),
+        "checked again, and then its memory: {held:?}"
+    );
+    assert_eq!(bench.phase("m-cut"), Phase::Running);
+    captured(&bench, "m-cut", "p-after").await;
     bench.end().await;
 }
 
-/// The storage server fails while it takes the only disk back, as when what
-/// carries the order out panics, and does not say that the disk is as it was:
-/// the machine is ended, and the cluster is told why.
+/// The storage server stays away for longer than the caller waits: the machine
+/// is held still and says so, nothing else is done to it, and it goes on to
+/// the point by itself once the storage server is there.
 #[tokio::test]
-async fn a_disk_that_failed_on_its_way_back_ends_the_machine_and_says_why() {
+async fn a_machine_held_on_its_way_goes_on_by_itself_once_it_can() {
+    let bench = bench().await;
+    runs(&bench, "m-held").await;
+    captured(&bench, "m-held", "p").await;
+    captured(&bench, "m-held", "p-last").await;
+    let vmm = vmm_of(&bench.processes, "m-held");
+    bench.here.lock().unwrap().dies_after_rewind = true;
+    match rewound(&bench, "m-held", "p").await {
+        Err(NotBack::Held(why)) => assert!(why.contains("held still on its way"), "{why}"),
+        other => panic!("not held: {other:?}"),
+    }
+    let words = why(rewound(&bench, "m-held", "p-last").await);
+    assert!(
+        words.contains("still on its way back to the point p,"),
+        "{words}"
+    );
+    {
+        let held = vmm.lock().unwrap();
+        assert!(!held.ran && memory_of(&held).is_none(), "it is held still");
+    }
+    bench.here.lock().unwrap().dies_after_rewind = false;
+    restart_storage(&bench.here);
+    vmm_until(&vmm, "it runs again", runs_now).await;
+    assert_eq!(memory_of(&vmm.lock().unwrap()).as_deref(), Some("p"));
+    rewound(&bench, "m-held", "p-last")
+        .await
+        .expect("and goes to a later point");
+    bench.end().await;
+}
+
+/// The storage server fails once while it takes the disk back, and does not
+/// say that the disk is as it was: it is asked again.
+#[tokio::test]
+async fn a_disk_that_failed_once_on_its_way_back_is_taken_back_again() {
+    let bench = bench().await;
+    runs(&bench, "m-once").await;
+    captured(&bench, "m-once", "p").await;
+    let volume = String::from("m-once.root");
+    bench.here.lock().unwrap().fails_rewind.insert(volume);
+    let here = bench.here.clone();
+    let mends = async {
+        disk_went_back(&here).await;
+        here.lock().unwrap().fails_rewind.clear();
+    };
+    let (answer, ()) = tokio::join!(rewound(&bench, "m-once", "p"), mends);
+    answer.expect("it is finished");
+    assert_eq!(bench.phase("m-once"), Phase::Running);
+    bench.end().await;
+}
+
+/// The storage server fails each time it takes the only disk back, as when
+/// what carries the order out panics, and does not say that the disk is as it
+/// was: the machine is ended, and the cluster is told why.
+#[tokio::test]
+async fn a_disk_that_never_goes_back_ends_the_machine_and_says_why() {
     let bench = bench().await;
     bench.local.at_the_eleventh_rules();
     runs(&bench, "m-failed").await;
@@ -364,7 +545,7 @@ async fn a_disk_that_failed_on_its_way_back_ends_the_machine_and_says_why() {
     bench.end().await;
 }
 
-/// The vmm of a machine that did not go back whole does not stop it at once:
+/// The vmm of a machine that cannot go back whole does not stop it at once:
 /// it stays held still, and is stopped at a later look.
 #[tokio::test]
 async fn a_machine_not_back_whole_whose_vmm_fails_to_stop_it_never_runs_on() {
@@ -381,10 +562,25 @@ async fn a_machine_not_back_whole_whose_vmm_fails_to_stop_it_never_runs_on() {
     bench.end().await;
 }
 
-/// The worker dies after the disk went back and before the memory did. The
-/// worker started again finds the machine held still, and ends it.
-#[tokio::test]
-async fn a_worker_started_again_ends_a_machine_left_halfway_back() {
+/// A machine whose worker died after its disk went back and before its memory
+/// did, with another worker started since.
+struct LeftHalfway {
+    local: Arc<Local>,
+    vmm: Arc<Mutex<Held>>,
+    second: tokio::runtime::Runtime,
+    stop: CancellationToken,
+    _directory: tempfile::TempDir,
+}
+
+impl LeftHalfway {
+    fn end(self) {
+        self.second.shutdown_background();
+        self.stop.cancel();
+    }
+}
+
+/// `then` is done to the storage server between the two workers.
+async fn left_halfway(then: impl FnOnce(&mut Here)) -> LeftHalfway {
     let directory = tempfile::tempdir().unwrap();
     let local = Arc::new(
         Local::open(
@@ -516,15 +712,45 @@ async fn a_worker_started_again_ends_a_machine_left_halfway_back() {
     let paused = i32::from(machine::Phase::Paused);
     let phase = |held: &Held| held.holding.as_ref().map(|(_, phase)| *phase);
     assert_eq!(phase(&vmm.lock().unwrap()), Some(paused));
-    here.lock().unwrap().dies_after_rewind = false;
-
+    {
+        let mut here = here.lock().unwrap();
+        here.dies_after_rewind = false;
+        then(&mut here);
+    }
     let (second, _asking) = start();
-    ends_and_never_ran(&local, &vmm, "m").await;
-    let why = vmm.lock().unwrap().why_ended.clone();
+    LeftHalfway {
+        local,
+        vmm,
+        second,
+        stop,
+        _directory: directory,
+    }
+}
+
+/// The worker started again finds the machine held still, takes it the rest of
+/// the way to the point and lets it run on.
+#[tokio::test]
+async fn a_worker_started_again_finishes_a_machine_left_halfway_back() {
+    let left = left_halfway(|_| {}).await;
+    vmm_until(&left.vmm, "it runs again", runs_now).await;
+    let went = memory_of(&left.vmm.lock().unwrap());
+    assert_eq!(went.as_deref(), Some("p"), "with its memory at the point");
+    left.end();
+}
+
+/// The worker started again finds the machine held still, and nothing takes
+/// its disk back any more: the machine is ended and says why.
+#[tokio::test]
+async fn a_worker_started_again_ends_a_machine_that_cannot_be_finished() {
+    let left = left_halfway(|here| {
+        here.fails_rewind.insert("m.root".into());
+    })
+    .await;
+    ends_and_never_ran(&left.local, &left.vmm, "m").await;
+    let why = left.vmm.lock().unwrap().why_ended.clone();
     assert!(
-        why.is_some_and(|why| why.contains("on its way back to a point")),
-        "its vmm says why it ended"
+        why.as_ref().is_some_and(|why| why.contains("failed while")),
+        "its vmm says why it ended: {why:?}"
     );
-    second.shutdown_background();
-    stop.cancel();
+    left.end();
 }

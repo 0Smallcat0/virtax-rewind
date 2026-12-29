@@ -63,6 +63,8 @@ enum Job {
         volume: VolumeName,
         live: LayerName,
         to: RewindTo,
+        /// Which asking this is, told back with the answer.
+        asked: String,
     },
     Unchain {
         volume: VolumeName,
@@ -169,14 +171,18 @@ impl Job {
                     live: live.as_str().to_owned(),
                     if_written: *if_written,
                 }),
-                Self::Rewind { volume, live, to } => {
-                    crate::ordered::Order::Rewind(crate::OrderRewind {
-                        volume: volume.as_str().to_owned(),
-                        live: live.as_str().to_owned(),
-                        to: wire::layer_of(to),
-                        to_nothing: *to == RewindTo::Nothing,
-                    })
-                }
+                Self::Rewind {
+                    volume,
+                    live,
+                    to,
+                    asked,
+                } => crate::ordered::Order::Rewind(crate::OrderRewind {
+                    volume: volume.as_str().to_owned(),
+                    live: live.as_str().to_owned(),
+                    to: wire::layer_of(to),
+                    to_nothing: *to == RewindTo::Nothing,
+                    asked: asked.clone(),
+                }),
                 Self::Unchain { volume, layers } => {
                     crate::ordered::Order::Unchain(crate::OrderUnchain {
                         volume: volume.as_str().to_owned(),
@@ -461,7 +467,17 @@ impl Orders {
                 live,
                 if_written,
             }],
-            Order::Rewind { volume, live, to } => vec![Job::Rewind { volume, live, to }],
+            Order::Rewind {
+                volume,
+                live,
+                to,
+                asked,
+            } => vec![Job::Rewind {
+                volume,
+                live,
+                to,
+                asked,
+            }],
             Order::Unchain { volume, layers } => vec![Job::Unchain { volume, layers }],
             Order::Save(layer) => vec![Job::Save(layer)],
             Order::Bring(layers) => layers.into_iter().map(Job::Bring).collect(),
@@ -718,7 +734,12 @@ impl Orders {
             } => {
                 self.engine.freeze_if_written(volume, live.clone())?;
             }
-            Job::Rewind { volume, live, to } => {
+            Job::Rewind {
+                volume,
+                live,
+                to,
+                asked,
+            } => {
                 // A queue that runs may hold a request read before the
                 // rewind, whose write would land after it.
                 match self.blocks.rings(volume) {
@@ -730,6 +751,12 @@ impl Orders {
                         });
                     }
                 }
+                self.link.tell(Told::Rewound {
+                    volume: volume.clone(),
+                    live: live.clone(),
+                    to: to.clone(),
+                    asked: asked.clone(),
+                });
             }
             Job::Unchain { volume, layers } => {
                 self.engine.unchain(volume, layers)?;
@@ -1058,6 +1085,7 @@ mod tests {
             volume: volume.clone(),
             live: LayerName::from("v-cold-0"),
             to: RewindTo::Begun,
+            asked: String::new(),
         });
         while link.failures().len() < 3 {
             assert!(

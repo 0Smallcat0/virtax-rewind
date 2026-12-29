@@ -217,7 +217,7 @@ impl Reach for Reached {
             })),
             Err(NotBack::Refused(why)) => Err(Status::failed_precondition(why)),
             Err(NotBack::Ended(why)) => Err(Status::data_loss(why)),
-            Err(NotBack::Paused(why)) => Err(Status::aborted(why)),
+            Err(NotBack::Paused(why) | NotBack::Held(why)) => Err(Status::aborted(why)),
         }
     }
 

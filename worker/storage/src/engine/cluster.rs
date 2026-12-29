@@ -185,11 +185,13 @@ pub enum Told {
         live: LayerName,
         top: Option<LayerName>,
     },
-    /// The volume reads as it did at `to`, and writes to `live` as before.
+    /// The volume reads as it did at `to`, and writes to `live` as before:
+    /// the answer to the order that `asked` names.
     Rewound {
         volume: VolumeName,
         live: LayerName,
         to: RewindTo,
+        asked: String,
     },
     /// Frozen disk layers whole in the pool that hold nothing: no extent at
     /// all, so that no read of a chain changes without them.

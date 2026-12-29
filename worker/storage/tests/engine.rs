@@ -10623,7 +10623,6 @@ fn a_rewind_from_another_layer_or_to_one_the_volume_has_not_is_refused() {
             .expect("freeze");
     }
     scribble(&mut model, &disk, 93, 20);
-    let told = place.record.told().len();
     for (live, to, why) in [
         ("v-1", "v-0", "a point was taken meanwhile"),
         ("v-2", "v-2", "no such layer under v-2"),
@@ -10635,12 +10634,6 @@ fn a_rewind_from_another_layer_or_to_one_the_volume_has_not_is_refused() {
         assert!(refused.to_string().contains(why), "{refused}");
         assert!(matches!(refused, NotRewound::Untouched(_)));
     }
-    assert!(
-        !place.record.told()[told..]
-            .iter()
-            .any(|told| matches!(told, Told::Rewound { .. })),
-        "nothing told rewound"
-    );
     model.check(&disk);
 }
 

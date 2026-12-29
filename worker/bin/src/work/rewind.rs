@@ -1,7 +1,9 @@
-//! A machine taken back, in place, to the last point its caller took of it:
-//! the machine stays, with its id, its addresses, its ports and its vmm; what
-//! it holds in memory, in its processors and devices and on its disks is what
-//! it held at the point.
+//! A machine taken back, in place, to a point its caller took of it: any one
+//! that is still kept, an earlier or a later one than the machine came from
+//! last. The machine stays, with its id, its addresses, its ports and its vmm;
+//! what it holds in memory, in its processors and devices and on its disks is
+//! what it held at the point. Every other point stays as it is, so that the
+//! machine can go to any of them next.
 //!
 //! The order is what makes it exact, and it is this one:
 //!
@@ -17,47 +19,139 @@
 //!
 //! Whatever cannot be done is refused in 1, before anything has changed, and
 //! the machine runs on. So it does when the storage server says that it
-//! refused the first disk with nothing changed. From there on nothing is
-//! refused any more: a machine that did not go back whole, or of which that is
-//! not known, is ended and says so, as its memory may not be the memory of its
-//! disks.
+//! refused the first disk with nothing changed.
 //!
-//! The vmm keeps that too, for this worker may end on the way: from the answer
-//! in 1 until 3 is done it resumes the machine only when told that nothing of
-//! it went back. The next worker that finds a machine so ends it
-//! ([`Hand::look`]).
+//! From there on the machine is halfway: its disks may be at the point and its
+//! memory is not. It is held still, and the way back is finished: every step
+//! done a second time leaves what it left the first time, so all of them are
+//! done again until none fails. The vmm keeps the point it is on its way to,
+//! and resumes it only from there, for this worker may end on the way too: the
+//! next one finds the machine so and finishes it ([`Hand::look`]). Only one
+//! that cannot be finished, as its vmm failed on the way or something refuses
+//! it for [`REFUSED_LASTS`], is ended and says so.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use virtax_vmm as vmm;
 
 use super::{
-    After, Cluster, FREEZING, Given, Hand, Moment, Processes, alter, lock, phase, refused,
+    After, Cluster, FREEZING, Given, Hand, HeldRegion, Moment, Processes, Refused, TOLD_WARM,
+    alter, fresh, lock, phase, refused, waiting,
 };
-use crate::link::{Heard, Order};
+use crate::link::{Heard, Order, STARTED_AGAIN};
 use crate::names::*;
-use crate::state::{Kept, Machine, Phase};
+use crate::state::{Disk, Kept, Machine, Phase, Region, State};
 
-/// What a machine that runs here can be taken back to: the last point its
-/// caller took of it, for as long as nothing else was saved of it.
+/// How long one try after another is made to finish a way back before what
+/// holds it up is told, and the machine is looked at again later.
+#[cfg(not(test))]
+const FINISHING: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const FINISHING: Duration = Duration::from_secs(10);
+
+/// The pause between two of those tries.
+const TRIED_AGAIN: Duration = Duration::from_millis(200);
+
+/// How long nothing but refusals may answer those tries before the machine is
+/// taken for one that cannot be finished.
+#[cfg(not(test))]
+const REFUSED_LASTS: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const REFUSED_LASTS: Duration = Duration::from_secs(1);
+
+/// Where a point is, for a machine that goes to it: what its vmm and its
+/// storage server are asked for.
 #[derive(Debug, Clone)]
-pub(super) struct Back {
-    pub(super) point: PointId,
-    /// The layer each region of its memory writes since the point.
-    pub(super) regions: Vec<(RegionName, MemoryLayerName)>,
-    pub(super) disks: Vec<BackDisk>,
-    /// What its vmm held for it at the point.
-    pub(super) has: alter::Has,
+struct Back {
+    /// The last layer each region of its memory had at the point.
+    layers: Vec<MemoryLayerName>,
+    disks: Vec<BackDisk>,
 }
 
-/// A disk at the point: the layer its writes go to since, and its size.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct BackDisk {
-    pub(super) volume: VolumeName,
-    pub(super) live: LayerName,
-    pub(super) size: u64,
+/// A disk on its way to a point.
+#[derive(Debug, Clone)]
+struct BackDisk {
+    volume: VolumeName,
+    /// The layer its writes go to now, which they go to after it too.
+    live: LayerName,
+    /// The last layer it had at the point; none of a disk that had none.
+    to: Option<LayerName>,
+}
+
+/// A machine left on its way back to a point.
+#[derive(Debug, Clone)]
+pub(super) struct Halfway {
+    point: PointId,
+    /// Since when nothing but refusals answered the tries to finish it.
+    refused_since: Option<Instant>,
+}
+
+impl Halfway {
+    fn to(point: &PointId) -> Self {
+        Self {
+            point: point.clone(),
+            refused_since: None,
+        }
+    }
+}
+
+/// Why a point is not one a machine can go to.
+enum Unaimed {
+    /// It is not one of its points, or not any more.
+    Never(String),
+    /// What this worker has to know for it is not told yet.
+    Yet(String),
+}
+
+/// Why a way back that has begun is not done.
+enum Unfinished {
+    /// Its vmm failed on the way and stopped the machine.
+    Ended(String),
+    /// Something says that it cannot be done.
+    Refused(String),
+    /// Something it needs is not there now, or did not answer.
+    Yet(String),
+}
+
+impl Unfinished {
+    fn why(self) -> String {
+        match self {
+            Self::Ended(why) | Self::Refused(why) | Self::Yet(why) => why,
+        }
+    }
+}
+
+impl From<Unaimed> for Unfinished {
+    fn from(unaimed: Unaimed) -> Self {
+        match unaimed {
+            Unaimed::Never(why) => Self::Refused(why),
+            Unaimed::Yet(why) => Self::Yet(why),
+        }
+    }
+}
+
+/// What a vmm's answer to a rewind that has begun says of it.
+impl From<tonic::Status> for Unfinished {
+    fn from(status: tonic::Status) -> Self {
+        let why = status.message().to_owned();
+        match status.code() {
+            tonic::Code::DataLoss => Self::Ended(why),
+            tonic::Code::FailedPrecondition => Self::Refused(why),
+            _ => Self::Yet(why),
+        }
+    }
+}
+
+/// What a disk that is not back says of the machine's way back. An order cut
+/// off by a storage server that ended is no answer of it.
+fn disk_unfinished(error: &anyhow::Error) -> Unfinished {
+    let why = format!("{error:#}");
+    match error.downcast_ref::<Refused>() {
+        Some(refused) if refused.why != STARTED_AGAIN => Unfinished::Refused(why),
+        _ => Unfinished::Yet(why),
+    }
 }
 
 /// A machine went back: how long it was held still, and how long of that its
@@ -74,8 +168,12 @@ pub struct Rewound {
 pub enum NotBack {
     /// It runs on, untouched.
     Refused(String),
-    /// Part of it had gone back: it was ended.
+    /// Part of it had gone back or may have, and the rest could not: it was
+    /// ended.
     Ended(String),
+    /// Part of it has gone back or may have: it is held still, and goes on to
+    /// the point as soon as it can.
+    Held(String),
     /// It is back at the point, and does not run on yet.
     Paused(String),
 }
@@ -93,7 +191,147 @@ fn no(why: impl Into<String>) -> NotBack {
     NotBack::Refused(why.into())
 }
 
+fn asked(point: &PointId, back: &Back, only_check: bool) -> vmm::RewindRequest {
+    vmm::RewindRequest {
+        point: point.0.clone(),
+        only_check,
+        layers: back.layers.iter().map(|layer| layer.0.clone()).collect(),
+    }
+}
+
+fn held_on_the_way(point: &PointId, why: &str) -> String {
+    format!(
+        "the machine is held still on its way back to the point {point}, and goes on there as soon as it can: {why}"
+    )
+}
+
+/// The last layer each region of a memory had, as `then` has it, if the
+/// machine whose regions are `now` still stands on all of them.
+fn stands_on(now: &[HeldRegion], then: &[Region]) -> Result<Vec<MemoryLayerName>, &'static str> {
+    if now.len() != then.len()
+        || (now.iter().zip(then)).any(|(now, then)| (now.at, now.size) != (then.at, then.size))
+    {
+        return Err("it has not the memory it had there");
+    }
+    now.iter()
+        .zip(then)
+        .map(|(now, then)| {
+            let last = then
+                .layers
+                .last()
+                .ok_or("the point has no layer of its memory")?;
+            match now.unsure || now.under.contains(last) {
+                true => Ok(last.clone()),
+                false => Err(
+                    "it was moved, hibernated or started again since, or the memory of the point was merged with that of later ones",
+                ),
+            }
+        })
+        .collect()
+}
+
+/// The points of `id` it can still go to, its memory being `now`: those not
+/// taken yet among them.
+pub(super) fn can_still_go_to(state: &State, id: &MachineId, now: &[HeldRegion]) -> Vec<String> {
+    state
+        .points
+        .iter()
+        .filter(|(_, point)| point.of == *id && point.kept == Kept::ForCallers && !point.failed)
+        .filter(|(_, point)| {
+            (point.taken.as_ref()).is_none_or(|taken| stands_on(now, &taken.memory).is_ok())
+        })
+        .map(|(name, _)| name.0.clone())
+        .collect()
+}
+
 impl<C: Cluster, P: Processes> Hand<C, P> {
+    /// Where `point` is for the machine `id`, as the cluster records both and
+    /// as its storage server says it writes its disks.
+    fn aim(&self, id: &MachineId, point: &PointId) -> Result<(Machine, Back), Unaimed> {
+        let never = |why: String| Err(Unaimed::Never(why));
+        let state = self.parts.cluster.state();
+        let Some(found) = state.machines.get(id) else {
+            return never(format!("no such machine {id}"));
+        };
+        let known = (state.points.get(point)).filter(|known| known.kept == Kept::ForCallers);
+        let Some(known) = known else {
+            return never(format!("no such point {point}"));
+        };
+        if known.of != *id {
+            return never(format!(
+                "the point {point} is of the machine {}, not of this one: make a machine from it instead",
+                known.of
+            ));
+        }
+        let Some(taken) = &known.taken else {
+            return never(format!("the point {point} is not taken"));
+        };
+        let stands = (lock(&self.held).0.get(id)).map_or(Err("it is not held here"), |held| {
+            stands_on(&held.regions, &taken.memory)
+        });
+        let layers = match stands {
+            Ok(layers) => layers,
+            Err(why) => {
+                return never(format!(
+                    "the machine's memory no longer stands on the point {point}: {why}"
+                ));
+            }
+        };
+        let was = |disk: &Disk| {
+            (known.blocks.iter())
+                .find(|block| block.name == disk.name)
+                .is_none_or(|block| block.volume == disk.volume)
+        };
+        if found.disks.len() != taken.disks.len() || !found.disks.iter().all(was) {
+            return never(String::from("its disks are not those it had at the point"));
+        }
+        let heard = &self.parts.link.heard;
+        if !heard.read(|heard| heard.sized) {
+            return Err(Unaimed::Yet(String::from(
+                "the worker's storage server does not answer",
+            )));
+        }
+        if !heard.read(|heard| heard.rewinds) {
+            return never(String::from(
+                "the worker's storage server is of a build that takes no disk back",
+            ));
+        }
+        let mut disks = Vec::with_capacity(found.disks.len());
+        for Disk { name, volume } in &found.disks {
+            let then = (taken.disks.iter())
+                .find(|disk| disk.name == *name)
+                .and_then(|disk| state.volumes.get(&disk.volume));
+            let (Some(now), Some(then)) = (state.volumes.get(volume), then) else {
+                return never(String::from("its disks are not those it had at the point"));
+            };
+            if now.size != then.size {
+                return never(format!(
+                    "the disk {volume} is not of the size it had at the point"
+                ));
+            }
+            let to = then.frozen.last().cloned();
+            if to.as_ref().is_some_and(|to| !now.frozen.contains(to)) {
+                return never(format!("the disk {volume} no longer stands on the point"));
+            }
+            let live = heard.read(|heard| {
+                (heard.says_what_it_writes(volume))
+                    .then(|| writes_to(heard, volume))
+                    .flatten()
+            });
+            let Some(live) = live else {
+                return Err(Unaimed::Yet(format!(
+                    "its storage server has not said what it writes {volume} to"
+                )));
+            };
+            disks.push(BackDisk {
+                volume: volume.clone(),
+                live,
+                to,
+            });
+        }
+        Ok((found.clone(), Back { layers, disks }))
+    }
+
     /// Whether `id` can be taken back to `point`, as far as this worker
     /// knows, with what it needs for it. Its vmm and its storage server are
     /// asked after, once it is paused.
@@ -103,22 +341,18 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 "its worker cannot follow the cluster, so no machine is held still on it: {why}"
             )));
         }
+        if let Some(halfway) = (self.running.as_ref()).and_then(|running| running.halfway.as_ref())
+        {
+            return Err(no(format!(
+                "the machine is still on its way back to the point {}, and runs on there once it is back",
+                halfway.point
+            )));
+        }
         let state = self.parts.cluster.state();
         let found = state
             .machines
             .get(id)
             .ok_or_else(|| no(format!("no such machine {id}")))?;
-        let known = state
-            .points
-            .get(point)
-            .filter(|known| known.kept == Kept::ForCallers)
-            .ok_or_else(|| no(format!("no such point {point}")))?;
-        if known.of != *id {
-            return Err(no(format!(
-                "the point {point} is of the machine {}, not of this one: make a machine from it instead",
-                known.of
-            )));
-        }
         if found.moving.is_some() || lock(&self.arriving).contains(id) {
             return Err(no("the machine is moving to another worker"));
         }
@@ -132,66 +366,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 && other.kept == Kept::ForCallers
                 && other.taken.is_none()
                 && !other.failed
-        }) && waiting != point
-        {
+        }) {
             return Err(no(format!(
                 "a point of the machine, {waiting}, is being taken now"
             )));
         }
-        let back = running
-            .back
-            .as_ref()
-            .filter(|back| back.point == *point)
-            .ok_or_else(|| {
-                no(format!(
-                    "the machine's memory no longer stands on the point {point}: a machine goes back only to the last point taken of it, and only while it has not moved, hibernated or started again since, and its worker's program has not either"
-                ))
-            })?;
         if let Some(why) = alter::change_under_way(&running.has, running.phase, found) {
             return Err(no(why));
         }
-        if running.has != back.has {
-            return Err(no(
-                "the machine's processors, memory, disks or nets are not those it had at the point",
-            ));
-        }
-        for disk in &back.disks {
-            let size = state.volumes.get(&disk.volume).map(|volume| volume.size);
-            if size != Some(disk.size) {
-                return Err(no(format!(
-                    "the disk {} is not of the size it had at the point",
-                    disk.volume
-                )));
-            }
-        }
-        let heard = &self.parts.link.heard;
-        if !heard.read(|heard| heard.rewinds) {
-            return Err(no(
-                "the worker's storage server is of a build that takes no disk back",
-            ));
-        }
-        if let Some(disk) = back.disks.iter().find(|disk| {
-            heard.read(|heard| writes_to(heard, &disk.volume)).as_ref() != Some(&disk.live)
-        }) {
-            return Err(no(format!(
-                "the disk {} has been frozen since the point",
-                disk.volume
-            )));
-        }
-        let stands = lock(&self.held).0.get(id).is_some_and(|held| {
-            held.regions.len() == back.regions.len()
-                && held
-                    .regions
-                    .iter()
-                    .zip(&back.regions)
-                    .all(|(region, (name, own))| {
-                        !region.unsure && region.name == *name && region.own == *own
-                    })
-        });
-        if !stands {
-            return Err(no("the machine's memory has been frozen since the point"));
-        }
-        Ok((found.clone(), back.clone()))
+        self.aim(id, point).map_err(|unaimed| match unaimed {
+            Unaimed::Never(why) | Unaimed::Yet(why) => no(why),
+        })
     }
 
     /// Takes `id` back to `point`, in place, and lets it run on.
@@ -214,37 +399,51 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if let Err(status) = orders.pause(vmm::PauseRequest {}).await {
             return Err(no(format!("{:#}", refused("pause")(status))));
         }
-        let asked = |only_check| vmm::RewindRequest {
-            point: point.0.clone(),
-            only_check,
-        };
-        if let Err(status) = orders.rewind(asked(true)).await {
+        if let Err(status) = orders.rewind(asked(point, &back, true)).await {
             return Err(self.runs_on(id, status.message().to_owned()).await);
         }
         let disks = Instant::now();
-        if let Err((error, untouched)) = self.disks_back(&back).await {
-            let why = format!("{error:#}");
-            return Err(match untouched {
-                true => self.runs_on(id, why).await,
-                false => self.ended_between(id, why).await,
-            });
-        }
-        let disks_us = micros(disks);
-        let memory = Instant::now();
-        let busy = match orders.rewind(asked(false)).await {
-            Ok(busy) => busy.into_inner(),
-            Err(status) => {
-                return Err(self.ended_between(id, status.message().to_owned()).await);
+        let gone = match self.disks_back(&back).await {
+            Ok(()) => {
+                let disks_us = micros(disks);
+                (self.memory_back(id, &found, point, &back).await)
+                    .map(|memory_us| (disks_us, memory_us))
+            }
+            Err((error, true)) => return Err(self.runs_on(id, format!("{error:#}")).await),
+            Err((error, false)) => Err(disk_unfinished(&error)),
+        };
+        let (disks_us, memory_us) = match gone {
+            Ok(gone) => gone,
+            Err(Unfinished::Ended(why)) => return Err(self.ended_between(id, why).await),
+            Err(unfinished) => {
+                let why = unfinished.why();
+                tracing::warn!(%id, %point, "the machine is halfway back to the point and held still; the rest is done again: {why}");
+                if let Some(running) = self.running.as_mut() {
+                    running.phase = Phase::Paused;
+                    running.halfway = Some(Halfway::to(point));
+                }
+                match self.finish_by(id, point, held + FINISHING).await {
+                    Ok(memory_us) => (micros(disks).saturating_sub(memory_us), memory_us),
+                    Err(Unfinished::Ended(why)) => return Err(self.ended_between(id, why).await),
+                    Err(unfinished) => {
+                        let why = held_on_the_way(point, &unfinished.why());
+                        tracing::error!(%id, "{why}");
+                        waiting::says(id, waiting::Source::Worker, why.clone());
+                        self.report(id, Phase::Paused);
+                        return Err(NotBack::Held(why));
+                    }
+                }
             }
         };
-        let memory_us = micros(memory);
-        self.told_anew(id, &found, busy.boots);
         if let Err(status) = orders.resume(vmm::ResumeRequest::default()).await {
             let error = refused("resume")(status);
             self.stays_paused(id, "taken back to a point", &error);
             return Err(NotBack::Paused(format!(
                 "the machine is back at the point, and does not run on yet: {error:#}"
             )));
+        }
+        if let Some(running) = self.running.as_mut() {
+            running.phase = Phase::Running;
         }
         let held_still_us = micros(held);
         self.tell(id, &found);
@@ -256,31 +455,206 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         })
     }
 
+    /// Finishes the way back of `id` to `point`, which a worker that ended or
+    /// this one left unfinished: the machine is then paused, at the point, and
+    /// is resumed as any paused one that is wanted running. An error while it
+    /// is not finished: it stays held still, and is looked at again.
+    pub(super) async fn finish_left(
+        &mut self,
+        id: &MachineId,
+        point: &PointId,
+    ) -> anyhow::Result<()> {
+        let state = self.parts.cluster.state();
+        if (state.machines.get(id)).is_none_or(|machine| machine.wanted == Phase::Stopped) {
+            // It is stopped as it is.
+            return Ok(());
+        }
+        if self.still.is_none() {
+            self.still = Some(self.shared.gate.hold(id)?);
+        }
+        if let Some(running) = self.running.as_mut()
+            && (running.halfway.as_ref()).is_none_or(|halfway| halfway.point != *point)
+        {
+            tracing::warn!(%id, %point, "the machine was left on its way back to the point: it is finished");
+            running.halfway = Some(Halfway::to(point));
+        }
+        let why = match self.finish_by(id, point, Instant::now() + FINISHING).await {
+            Ok(_) => {
+                tracing::info!(%id, %point, "the machine left on its way is back at the point, in place");
+                return Ok(());
+            }
+            Err(Unfinished::Ended(why)) => {
+                self.ended_between(id, why).await;
+                match self.running.as_ref().map(|running| running.phase) {
+                    Some(Phase::Stopped) | None => return Ok(()),
+                    Some(_) => String::from("it cannot be finished, and its vmm does not stop it"),
+                }
+            }
+            Err(unfinished) => unfinished.why(),
+        };
+        anyhow::bail!("{}", held_on_the_way(point, &why))
+    }
+
+    /// Tries to finish the way back of `id` to `point` until it is done, `until`
+    /// has come, or the machine or this worker is to stop: the microseconds its
+    /// memory took. What it answers `Ended` cannot be finished.
+    async fn finish_by(
+        &mut self,
+        id: &MachineId,
+        point: &PointId,
+        until: Instant,
+    ) -> Result<u64, Unfinished> {
+        let stopping = self.stopping.clone();
+        loop {
+            let went = tokio::select! {
+                biased;
+                () = stopping.cancelled() => {
+                    return Err(Unfinished::Yet(String::from("it is wanted stopped")));
+                }
+                went = tokio::time::timeout_at(until.into(), self.finish(id, point)) => went,
+            };
+            let went = went.unwrap_or_else(|_| {
+                Err(Unfinished::Yet(String::from(
+                    "a step of it takes longer than it is waited for",
+                )))
+            });
+            let Some(running) = self.running.as_mut() else {
+                return Err(Unfinished::Yet(String::from("it has no vmm here")));
+            };
+            let unfinished = match went {
+                Ok(memory_us) => {
+                    running.halfway = None;
+                    return Ok(memory_us);
+                }
+                Err(unfinished) => unfinished,
+            };
+            if !crate::vmm::listened(&running.socket) {
+                return Err(Unfinished::Ended(format!(
+                    "its vmm is gone: {}",
+                    unfinished.why()
+                )));
+            }
+            let halfway = running.halfway.get_or_insert_with(|| Halfway::to(point));
+            match unfinished {
+                Unfinished::Ended(why) => return Err(Unfinished::Ended(why)),
+                Unfinished::Refused(why) => {
+                    let since = *halfway.refused_since.get_or_insert_with(Instant::now);
+                    if since.elapsed() >= REFUSED_LASTS {
+                        return Err(Unfinished::Ended(why));
+                    }
+                    if Instant::now() + TRIED_AGAIN >= until || self.shared.gate.closed() {
+                        return Err(Unfinished::Refused(why));
+                    }
+                }
+                Unfinished::Yet(why) => {
+                    halfway.refused_since = None;
+                    if Instant::now() + TRIED_AGAIN >= until || self.shared.gate.closed() {
+                        return Err(Unfinished::Yet(why));
+                    }
+                }
+            }
+            tokio::time::sleep(TRIED_AGAIN).await;
+        }
+    }
+
+    /// Every step of the way back of `id` to `point`, once: done before or
+    /// not, it leaves the same.
+    async fn finish(&mut self, id: &MachineId, point: &PointId) -> Result<u64, Unfinished> {
+        self.disks_known(id)
+            .await
+            .map_err(|error| Unfinished::Yet(format!("{error:#}")))?;
+        let (found, back) = self.aim(id, point)?;
+        let mut orders = (self.running.as_ref())
+            .map(|running| running.orders.clone())
+            .ok_or_else(|| Unfinished::Yet(String::from("it has no vmm here")))?;
+        orders.rewind(asked(point, &back, true)).await?;
+        self.disks_back(&back)
+            .await
+            .map_err(|(error, _)| disk_unfinished(&error))?;
+        self.memory_back(id, &found, point, &back).await
+    }
+
+    /// Waits until the storage server has every disk of `id` open, and has
+    /// said what it writes each to: one started again opens them anew.
+    async fn disks_known(&self, id: &MachineId) -> anyhow::Result<()> {
+        let state = self.parts.cluster.state();
+        let disks = (state.machines.get(id)).map_or(&[][..], |machine| &machine.disks[..]);
+        let known = |heard: &Heard| {
+            heard.sized
+                && disks.iter().all(|Disk { volume, .. }| {
+                    heard.warm.contains(volume) && heard.says_what_it_writes(volume)
+                })
+        };
+        if self.parts.link.heard.read(known) {
+            return Ok(());
+        }
+        let opened = async {
+            self.warm(id, disks).await?;
+            self.until_heard(
+                TOLD_WARM,
+                "its storage server to say what it writes its disks to",
+                |_| false,
+                known,
+            )
+            .await
+        };
+        (tokio::time::timeout(TOLD_WARM, opened).await)
+            .unwrap_or_else(|_| anyhow::bail!("its storage server has not opened its disks"))
+    }
+
     /// Has the storage server take every disk of `back` back. What failed,
     /// and whether every disk is as it was.
     async fn disks_back(&self, back: &Back) -> Result<(), (anyhow::Error, bool)> {
         let heard = &self.parts.link.heard;
-        for (at, BackDisk { volume, live, .. }) in back.disks.iter().enumerate() {
-            let this =
+        for (at, BackDisk { volume, live, to }) in back.disks.iter().enumerate() {
+            let before =
                 |order: &Order| matches!(order, Order::Rewind { volume: of, .. } if of == volume);
-            while heard.failure(&this).is_some() {}
+            while heard.failure(&before).is_some() {}
+            // An order for the same disk that another worker, or this one,
+            // gave before may be answered first: only the answer to this one
+            // says that none is still to come.
+            let this = fresh(&volume.0);
             self.parts.link.order(Order::Rewind {
                 volume: volume.clone(),
                 live: live.clone(),
+                to: to.clone(),
+                asked: this.clone(),
             });
-            self.until_heard(FREEZING, "its disk to go back", this, |heard| {
-                heard.rewound.get(volume) == Some(live)
-            })
+            self.until_heard(
+                FREEZING,
+                "its disk to go back",
+                |order| matches!(order, Order::Rewind { asked, .. } if *asked == this),
+                |heard| heard.rewound.get(volume) == Some(&this),
+            )
             .await
             .map_err(|error| {
                 // Only the storage server knows whether the disk went back. It
                 // may have, when it failed on the way, ended before it
                 // answered or gave no answer at all.
-                let untouched = at == 0 && heard.read(|heard| heard.not_rewound.contains(volume));
-                (error, untouched)
+                let refused = heard.read(|heard| heard.not_rewound.get(volume) == Some(&this));
+                (error, at == 0 && refused)
             })?;
         }
         Ok(())
+    }
+
+    /// Has the vmm of `id` take its memory, processors and devices back, its
+    /// disks being there: the microseconds it took.
+    async fn memory_back(
+        &mut self,
+        id: &MachineId,
+        found: &Machine,
+        point: &PointId,
+        back: &Back,
+    ) -> Result<u64, Unfinished> {
+        let started = Instant::now();
+        let mut orders = (self.running.as_ref())
+            .map(|running| running.orders.clone())
+            .ok_or_else(|| Unfinished::Yet(String::from("it has no vmm here")))?;
+        let busy = orders.rewind(asked(point, back, false)).await?.into_inner();
+        let took = micros(started);
+        self.told_anew(id, found, busy.boots);
+        Ok(took)
     }
 
     /// Lets `id`, paused and with nothing of it changed, run on, and answers
@@ -311,7 +685,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         );
         tracing::error!(%id, "{why}");
         if let Some(running) = self.running.as_mut() {
-            running.back = None;
+            running.halfway = None;
             let ended = running
                 .orders
                 .stop(vmm::StopRequest {
@@ -322,10 +696,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             if let Err(status) = &ended {
                 tracing::error!(%id, "the vmm of a machine that did not go back whole does not say it ended it; the machine is not resumed: {}", status.message());
             }
-            running.phase = ended
-                .ok()
-                .and_then(|busy| phase(busy.into_inner().phase).ok())
+            let ended = ended.ok().map(tonic::Response::into_inner);
+            running.phase = (ended.as_ref())
+                .and_then(|busy| phase(busy.phase).ok())
                 .unwrap_or(Phase::Paused);
+            if let Some(busy) = ended {
+                (self.why_ended, self.faulted) = (busy.why_ended, busy.faulted);
+            }
         }
         NotBack::Ended(why)
     }
@@ -333,7 +710,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// What init was told since the point it never heard: it is told all of
     /// it again, and its guest services that they start from a point, as in a
     /// machine made from one.
-    fn told_anew(&mut self, id: &MachineId, found: &Machine, boots: u64) {
+    pub(super) fn told_anew(&mut self, id: &MachineId, found: &Machine, boots: u64) {
         use virtax_init_proto::init::Hook::AfterStartFromPoint;
         let holds = self
             .shared

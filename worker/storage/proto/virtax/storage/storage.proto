@@ -237,6 +237,8 @@ message TellRewound {
   string volume = 1;
   string live = 2;
   string to = 3;
+  // Of the order this answers.
+  string asked = 4;
 }
 
 message TellWarm {
@@ -563,6 +565,10 @@ message OrderRewind {
   // or, with `to_nothing`, to before the volume's first layer.
   string to = 3;
   bool to_nothing = 4;
+  // Which asking this is, told back in the answer. Only that answer says that
+  // no rewind of the volume is still to come: one ordered before, by a worker
+  // that ended, may be answered first.
+  string asked = 5;
 }
 
 message OrderSave {

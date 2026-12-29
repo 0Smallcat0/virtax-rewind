@@ -360,10 +360,16 @@ pub fn told(told: &Told) -> crate::Told {
                         .collect(),
                 })
             }
-            Told::Rewound { volume, live, to } => crate::told::Told::Rewound(crate::TellRewound {
+            Told::Rewound {
+                volume,
+                live,
+                to,
+                asked,
+            } => crate::told::Told::Rewound(crate::TellRewound {
                 volume: volume.as_str().to_owned(),
                 live: live.as_str().to_owned(),
                 to: layer_of(to),
+                asked: asked.clone(),
             }),
             Told::Unwritten { volume, live, top } => {
                 crate::told::Told::Unwritten(crate::TellUnwritten {
@@ -524,6 +530,8 @@ pub enum Order {
         volume: VolumeName,
         live: LayerName,
         to: RewindTo,
+        /// Which asking this is, told back with the answer.
+        asked: String,
     },
     Save(MemoryLayerName),
     Bring(Vec<MemoryLayerName>),
@@ -616,6 +624,7 @@ pub fn order(ordered: crate::Ordered) -> Result<Order, Unreadable> {
                 (false, true) => RewindTo::Begun,
                 (false, false) => RewindTo::Layer(layer_name(rewind.to)?),
             },
+            asked: rewind.asked,
         }),
         Some(crate::ordered::Order::Save(save)) => memory_layer_name(save.layer).map(Order::Save),
         Some(crate::ordered::Order::Bring(bring)) => bring
@@ -828,6 +837,7 @@ mod tests {
                     live: String::from("v-2"),
                     to: String::from(name),
                     to_nothing: nothing,
+                    asked: String::from("a-1"),
                 })),
                 trace: None,
             };
@@ -837,6 +847,7 @@ mod tests {
                     volume: VolumeName::from("v"),
                     live: LayerName::from("v-2"),
                     to,
+                    asked: String::from("a-1"),
                 })
             );
         }
@@ -844,6 +855,7 @@ mod tests {
             volume: VolumeName::from("v"),
             live: LayerName::from("v-2"),
             to: RewindTo::Layer(LayerName::from("v-0")),
+            asked: String::from("a-1"),
         })
         .told
         .expect("a tell") else {
@@ -853,9 +865,10 @@ mod tests {
             (
                 rewound.volume.as_str(),
                 rewound.live.as_str(),
-                rewound.to.as_str()
+                rewound.to.as_str(),
+                rewound.asked.as_str()
             ),
-            ("v", "v-2", "v-0")
+            ("v", "v-2", "v-0", "a-1")
         );
     }
 

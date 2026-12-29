@@ -687,9 +687,9 @@ struct Running {
     /// How many times the machine's init library was replaced: an init that
     /// did not know how the command ended is asked again once it is.
     replaced: Arc<std::sync::atomic::AtomicU64>,
-    /// The point the machine can be taken back to, in place: none once
-    /// something else was saved of it, or this worker started again.
-    back: Option<rewind::Back>,
+    /// The point the machine is held still on its way back to, its disks
+    /// there or maybe there and its memory not.
+    halfway: Option<rewind::Halfway>,
 }
 
 /// The asks of how an oci machine's command ended, made of its init while
@@ -2454,7 +2454,7 @@ fn found_running(
         ends: None,
         told_begin: Arc::default(),
         replaced: Arc::default(),
-        back: None,
+        halfway: None,
     }
 }
 
@@ -3631,7 +3631,8 @@ enum Holding {
     /// The machine, its phase, what it has, its boots, the blocks it lost,
     /// the devices it left needing a reset, whether the vmm holds it built
     /// ahead, waiting for its state, why its last run ended by itself, whether
-    /// that was a fault, and whether it was left halfway back to a point.
+    /// that was a fault, and the point it was left halfway back to: one of no
+    /// name when its vmm, of an older build, does not say which.
     Machine(
         MachineId,
         Phase,
@@ -3642,7 +3643,7 @@ enum Holding {
         bool,
         Option<String>,
         bool,
-        bool,
+        Option<PointId>,
     ),
 }
 
@@ -3720,7 +3721,8 @@ async fn holding(orders: &mut Orders) -> anyhow::Result<Holding> {
                 busy.prepared,
                 busy.why_ended,
                 busy.faulted,
-                busy.going_back,
+                (busy.going_back)
+                    .then(|| PointId::from(busy.going_back_to.as_deref().unwrap_or_default())),
             )
         }
         Some(vmm::holding_answer::Holding::Spare(_)) | None => Holding::Nothing,
@@ -8971,14 +8973,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// Asks the machine's vmm what it holds, and how. A machine that booted
     /// again since it was last looked at, having restarted itself, keeps
     /// nothing inside as it was: init is told everything again, the guest
-    /// services' files included. One left halfway back to a point, by a worker
-    /// that ended or did not get it stopped, is stopped: its disks may be at
-    /// the point and its memory is not.
+    /// services' files included. One left halfway back to a point, its disks
+    /// there or maybe there and its memory not, is taken the rest of the way:
+    /// an error while that is not done.
     async fn look(&mut self, id: &MachineId) -> anyhow::Result<()> {
         let vmms = self.parts.paths.vmms.clone();
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
+        let mut left = None;
         match holding(&mut running.orders).await {
             Ok(Holding::Machine(
                 held,
@@ -8993,9 +8996,11 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 going_back,
             )) if held == *id => {
                 crate::vmm::answered_look(&running.socket);
-                if going_back {
-                    tracing::error!(%id, "the machine was left on its way back to a point: it is stopped");
-                    running.back = None;
+                let halfway = running.halfway.is_some();
+                left = going_back.filter(|_| phase == Phase::Paused);
+                if left.as_ref().is_some_and(|point| point.0.is_empty()) {
+                    left = None;
+                    tracing::error!(%id, "the machine was left on its way back to a point its vmm does not name: it is stopped");
                     let stopped = running
                         .orders
                         .stop(vmm::StopRequest::default())
@@ -9025,6 +9030,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     running.ends = None;
                     running.given = Given::default();
                     running.altered = alter::Altered::default();
+                }
+                if left.is_none() {
+                    running.halfway = None;
+                    if halfway && phase == Phase::Paused {
+                        // It got there after this worker stopped waiting.
+                        let state = self.parts.cluster.state();
+                        if let Some(found) = state.machines.get(id) {
+                            self.told_anew(id, found, boots);
+                        }
+                    }
                 }
             }
             Ok(_) => {
@@ -9071,7 +9086,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
             }
         }
-        Ok(())
+        match left {
+            Some(point) => self.finish_left(id, &point).await,
+            None => Ok(()),
+        }
     }
 
     async fn answer(&mut self, asked: crate::peers::Asked) -> anyhow::Result<()> {
@@ -11427,7 +11445,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             ends: None,
             told_begin: Arc::default(),
             replaced: Arc::default(),
-            back: None,
+            halfway: None,
         })
     }
 
@@ -11563,7 +11581,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 ends: None,
                 told_begin: Arc::default(),
                 replaced: Arc::default(),
-                back: None,
+                halfway: None,
             }),
             Err(error) => {
                 socket.end().await?;
@@ -11599,6 +11617,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             bail!(
                 "this worker cannot follow the cluster, so no machine is held still on it: {why}"
             );
+        }
+        if (self.running.as_ref()).is_some_and(|running| running.halfway.is_some()) {
+            bail!("the machine is still on its way back to a point: it is saved once it is there");
         }
         let state = self.parts.cluster.state();
         let found = state
@@ -11799,8 +11820,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .await?;
         }
         let memory = self.shared.parts.memory.clone();
-        // From this save on the machine stands on no point before it.
-        running.back = None;
+        let points = rewind::can_still_go_to(&state, id, &held.regions);
         let still = async {
             let saved = running
                 .orders
@@ -11808,6 +11828,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     // Only a point its caller keeps can be gone back to.
                     point: (held_for == HeldFor::Point && *kept == Kept::ForCallers)
                         .then(|| point.0.clone()),
+                    points,
                 })
                 .await
                 .map_err(refused("save"))?
@@ -12015,38 +12036,6 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }),
             false => BTreeMap::new(),
         };
-        // What the machine can be taken back to from now on: this point, when
-        // each of its disks writes a layer begun at it, or is unwritten since.
-        let back = (waited.is_ok() && held_for == HeldFor::Point && *kept == Kept::ForCallers)
-            .then(|| {
-                let disks = self.parts.link.heard.read(|heard| {
-                    lives
-                        .iter()
-                        .map(|(volume, live)| {
-                            let writes = rewind::writes_to(heard, volume)?;
-                            (writes == *live || unfrozen.contains_key(volume)).then(|| {
-                                Some(rewind::BackDisk {
-                                    volume: volume.clone(),
-                                    live: writes,
-                                    size: state.volumes.get(volume)?.size,
-                                })
-                            })?
-                        })
-                        .collect::<Option<Vec<_>>>()
-                })?;
-                Some(rewind::Back {
-                    point: point.clone(),
-                    regions: held
-                        .regions
-                        .iter()
-                        .zip(&frozen)
-                        .map(|(region, made)| (region.name.clone(), made.own.clone()))
-                        .collect(),
-                    disks,
-                    has: self.running.as_ref()?.has.clone(),
-                })
-            })
-            .flatten();
         if waited.is_err() || resume(kept) {
             let Some(running) = self.running.as_mut() else {
                 if let Some(writing) = held_kept {
@@ -12132,9 +12121,6 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 machine: id.clone(),
                 regions,
             });
-        }
-        if let Some(running) = self.running.as_mut() {
-            running.back = back;
         }
         Ok(taken)
     }
@@ -12435,22 +12421,20 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let since = Instant::now();
         loop {
             let left = STATE_AGAIN.saturating_sub(since.elapsed());
-            let why = match tokio::time::timeout(
-                left,
-                running.orders.save(vmm::SaveRequest::default()),
-            )
-            .await
-            {
-                Ok(Ok(saved)) if !saved.get_ref().bytes.is_empty() => {
-                    return Ok(Saved(saved.into_inner().bytes));
-                }
-                Ok(Ok(_)) => "its vmm gave it empty".to_owned(),
-                Ok(Err(status)) => format!("its vmm did not give it: {}", status.message()),
-                Err(_) => format!(
-                    "its vmm did not give it within {} seconds",
-                    STATE_AGAIN.as_secs()
-                ),
-            };
+            let why =
+                match tokio::time::timeout(left, running.orders.save(vmm::SaveRequest::default()))
+                    .await
+                {
+                    Ok(Ok(saved)) if !saved.get_ref().bytes.is_empty() => {
+                        return Ok(Saved(saved.into_inner().bytes));
+                    }
+                    Ok(Ok(_)) => "its vmm gave it empty".to_owned(),
+                    Ok(Err(status)) => format!("its vmm did not give it: {}", status.message()),
+                    Err(_) => format!(
+                        "its vmm did not give it within {} seconds",
+                        STATE_AGAIN.as_secs()
+                    ),
+                };
             if since.elapsed() + ASKING >= STATE_AGAIN {
                 bail!(why);
             }
