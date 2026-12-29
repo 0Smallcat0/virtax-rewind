@@ -1,0 +1,103 @@
+
+running 1 test
+the point: Mail { count: 85, errors: 0, code: 0, monotonic: 1091598176, boottime: 1091598226, tsc: 5161178735, wakes: 85, reads: 85, readers: [561, 568], writer: 85, wiped: 0, pairs: 0, hung: 0 }
+the point: root Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32292864, avail: 32296960, used: 32297536, position: Some(Position { next_avail: 64, next_used: 64 }) }], started_again: false })
+the point: data Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32309248, avail: 32313344, used: 32313920, position: Some(Position { next_avail: 1219, next_used: 1219 }) }], started_again: false })
+the point: work Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32317440, avail: 32321536, used: 32322112, position: Some(Position { next_avail: 567, next_used: 567 }) }], started_again: false })
+the point: vsock Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4294967296, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 38363136, avail: 38367232, used: 38367808, position: Some(Position { next_avail: 11, next_used: 11 }) }, Queue { size: 256, vector: 2, enabled: true, desc: 38371328, avail: 38375424, used: 38376000, position: Some(Position { next_avail: 36, next_used: 36 }) }, Queue { size: 256, vector: 3, enabled: true, desc: 38379520, avail: 38383616, used: 38384192, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+the point: balloon Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4831838240, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 128, vector: 1, enabled: true, desc: 31485952, avail: 31488000, used: 31488320, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 2, enabled: true, desc: 31498240, avail: 31500288, used: 31500608, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 3, enabled: true, desc: 31502336, avail: 31504384, used: 31504704, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+slow in round 1: Mail { count: 85, errors: 0, code: 0, monotonic: 1091598176, boottime: 1091598226, tsc: 5161178735, wakes: 85, reads: 85, readers: [561, 568], writer: 85, wiped: 0, pairs: 0, hung: 0 } -> Mail { count: 86, errors: 0, code: 0, monotonic: 1115212431, boottime: 1115212482, tsc: 5218925646, wakes: 86, reads: 86, readers: [569, 575], writer: 86, wiped: 0, pairs: 0, hung: 1 }
+slow: preemption_other went up by 7 in the last half
+slow: preemption_reported went up by 13 in the last half
+slow: req_event went up by 85 in the last half
+slow: irq_injections went up by 37 in the last half
+slow: insn_emulation went up by 11 in the last half
+slow: fpu_reload went up by 37 in the last half
+slow: host_state_reload went up by 56 in the last half
+slow: irq_exits went up by 38 in the last half
+slow: irq_window_exits went up by 13 in the last half
+slow: io_exits went up by 37 in the last half
+slow: exits went up by 860 in the last half
+slow: pf_fixed went up by 588 in the last half
+slow: pf_taken went up by 735 in the last half
+slow: pages_4k went up by 506 in the last half
+slow: remote_tlb_flush_requests went up by 69 in the last half
+slow: remote_tlb_flush went up by 69 in the last half
+slow: host interrupt RES Rescheduling interrupts went up by 7 in the last half
+slow: host interrupt CAL Function call interrupts went up by 53 in the last half
+slow: host interrupt HVS Hyper-V stimer0 interrupts went up by 327 in the last half
+slow: vm::rewind::lin 64798 ran 6449 us and waited 198 us of the last half
+slow: tokio-rt-worker 64799 ran 32 us and waited 17 us of the last half
+slow: tokio-rt-worker 64800 ran 97 us and waited 0 us of the last half
+slow: vm::rewind::lin 64801 ran 249 us and waited 54 us of the last half
+slow: virtax-cpu-0 64803 ran 23117 us and waited 254 us of the last half
+slow: vm::rewind::lin 64805 ran 198 us and waited 0 us of the last half
+slow: vm::rewind::lin 64806 ran 202 us and waited 0 us of the last half
+slow: vm::rewind::lin 64807 ran 241 us and waited 0 us of the last half
+slow: vm::rewind::lin 64808 ran 230 us and waited 2 us of the last half
+slow: virtax-block 64834 ran 1036 us and waited 53 us of the last half
+slow: virtax-vsock 64836 ran 177 us and waited 2 us of the last half
+talk_ns 1 whole 34298472 36149477
+linux_ns 1 whole 0 1394 449593 4966260 2939124 138901 416460 50445232 -111536 196856198
+slow in round 2: Mail { count: 85, errors: 0, code: 0, monotonic: 1091598176, boottime: 1091598226, tsc: 5161178735, wakes: 85, reads: 85, readers: [561, 568], writer: 85, wiped: 0, pairs: 0, hung: 0 } -> Mail { count: 86, errors: 0, code: 0, monotonic: 1117736506, boottime: 1117736556, tsc: 5225098084, wakes: 86, reads: 86, readers: [567, 578], writer: 85, wiped: 0, pairs: 0, hung: 1 }
+slow: preemption_other went up by 7 in the last half
+slow: preemption_reported went up by 13 in the last half
+slow: req_event went up by 92 in the last half
+slow: irq_injections went up by 39 in the last half
+slow: insn_emulation went up by 13 in the last half
+slow: fpu_reload went up by 37 in the last half
+slow: host_state_reload went up by 56 in the last half
+slow: irq_exits went up by 40 in the last half
+slow: irq_window_exits went up by 16 in the last half
+slow: io_exits went up by 37 in the last half
+slow: exits went up by 724 in the last half
+slow: pf_fixed went up by 400 in the last half
+slow: pf_taken went up by 589 in the last half
+slow: pages_4k went up by 316 in the last half
+slow: remote_tlb_flush_requests went up by 87 in the last half
+slow: remote_tlb_flush went up by 86 in the last half
+slow: host interrupt RES Rescheduling interrupts went up by 9 in the last half
+slow: host interrupt CAL Function call interrupts went up by 60 in the last half
+slow: host interrupt HVS Hyper-V stimer0 interrupts went up by 318 in the last half
+slow: vm::rewind::lin 64798 ran 5307 us and waited 93 us of the last half
+slow: tokio-rt-worker 64799 ran 46 us and waited 0 us of the last half
+slow: tokio-rt-worker 64800 ran 98 us and waited 6 us of the last half
+slow: vm::rewind::lin 64801 ran 287 us and waited 9 us of the last half
+slow: virtax-cpu-0 64803 ran 21780 us and waited 224 us of the last half
+slow: vm::rewind::lin 64805 ran 231 us and waited 4 us of the last half
+slow: vm::rewind::lin 64806 ran 236 us and waited 6 us of the last half
+slow: vm::rewind::lin 64807 ran 167 us and waited 0 us of the last half
+slow: vm::rewind::lin 64808 ran 173 us and waited 0 us of the last half
+slow: virtax-block 64848 ran 1173 us and waited 17 us of the last half
+slow: virtax-vsock 64850 ran 250 us and waited 46 us of the last half
+talk_ns 2 whole 32201252 25751082
+linux_ns 2 whole 1 1067 450323 9739329 2925809 128040 523100 49221085 -94383 432365997
+
+thread 'vm::rewind::linux_tests::rewind_linux' (64798) panicked at worker/vmm/src/vm/rewind_linux_test.rs:936:13:
+1566 pages differ in round 3:
+module page 0x1051000 byte 0xc8 0x0 -> 0x2 and 12 more
+module page 0x1078000 byte 0x3e8 0x66 -> 0x67 and 31 more
+module page 0x1079000 byte 0x118 0x1a -> 0xf1 and 2 more
+module page 0x107a000 byte 0x198 0x22 -> 0x8f and 15 more
+module page 0x107b000 byte 0x110 0x78 -> 0x90 and 13 more
+vmm page 0x1051000 byte 0xc8 0x0 -> 0x2 and 12 more
+vmm page 0x1078000 byte 0x3e8 0x66 -> 0x67 and 31 more
+vmm page 0x1079000 byte 0x118 0x1a -> 0xf1 and 2 more
+vmm page 0x107a000 byte 0x198 0x22 -> 0x8f and 15 more
+vmm page 0x107b000 byte 0x110 0x78 -> 0x90 and 13 more
+module page 0x1161000 byte 0x548 0xc0 -> 0xe0 and 1 more
+module page 0x117c000 byte 0x4b8 0x13 -> 0x15 and 7 more
+module page 0x11c2000 byte 0x18 0xc -> 0x92 and 0 more
+module page 0x11c9000 byte 0x4e0 0xb -> 0xc and 1 more
+module page 0x11e4000 byte 0x300 0x48 -> 0xf9 and 19 more
+vmm page 0x1161000 byte 0x548 0xc0 -> 0xe0 and 1 more
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::rewind_linux ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::rewind_linux
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 359 filtered out; finished in 5.43s
+
