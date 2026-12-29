@@ -100,7 +100,7 @@ point() {
 vmm_of() {
     local pid
     for pid in $(pgrep -x virtax-vmm); do
-        ! cat /proc/"$pid"/task/*/comm 2>/dev/null | grep -q '^virtax-cpu-' || echo "$pid"
+        ! grep -qs '^virtax-cpu-' /proc/"$pid"/task/*/comm || echo "$pid"
     done
 }
 # How often a unit logged these words since $SINCE.
