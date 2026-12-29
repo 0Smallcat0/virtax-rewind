@@ -1,6 +1,7 @@
 #!/bin/bash
-# The squashfs of Linux 6.6 under the fuzzer: an input is a disk, which the
-# kernel mounts and reads. FILTER is "linux", then words of the form key=value:
+# A file system of Linux under the fuzzer: an input is a disk, which the kernel
+# mounts and reads. FILTER is "linux", then words of the form key=value:
+#   of=squashfs   or iso9660, erofs
 #   reset=rewind  or lazy, start; rewind+start runs one and then the other on
 #                 the same runner, the second for no more inputs than the first
 #   seed=1 seconds=600 executions=...
@@ -12,15 +13,16 @@ set -euo pipefail
 source rewind-ci/fuzz/common.sh
 current=ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7
 release=6.6 checksum=d926a06c63dd8ac7df3f86ee1ffc2ce2a3b81a2d168484e76b5b389aba8e56d0
-at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' exits=yes
+of=squashfs at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' exits=yes
 for word in ${FILTER#linux}; do
-    [[ "$word" =~ ^(at|reset|seed|seconds|executions|check|longer|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
+    [[ "$word" =~ ^(of|at|reset|seed|seconds|executions|check|longer|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
     declare "$word"
 done
 [[ "$exits" == yes ]] || exits=''
 source rewind-ci/fuzz/sealed.sh
 
-sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools >/dev/null
+[[ "$of" == squashfs || "$at" == current ]] || { echo "only squashfs has a list of fixes for 6.6"; exit 1; }
+sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools xorriso zisofs-tools erofs-utils attr >/dev/null
 linux="$build/linux"
 mkdir -p "$linux"/{release,current}
 fetch() { curl -fsSL --retry 5 -o "$1" "$2"; }
@@ -32,16 +34,16 @@ tar -xJf "$linux/release.tar.xz" -C "$linux/release" --strip-components=1 &
 tar -xzf "$linux/current.tar.gz" -C "$linux/current" --strip-components=1
 wait $!
 "$compiler" --version | head -1
-export CC="$compiler"
+export CC="$compiler" OF="$of"
 declare -A guests
-for name in release current; do
+for name in $([[ "$of" != squashfs ]] || echo release) current; do
     guests[$name]="$build/linux-$name"
     bash rewind-ci/fuzz/linux/guest.sh "$linux" "$name" "${guests[$name]}"
     size "${guests[$name]}"
     cp "$linux/$name/.config" "$out/$name.config"
     nm -n "${guests[$name]}" >"$private/$name.symbols"
 done
-bash rewind-ci/fuzz/linux/samples.sh "$build/samples"
+bash rewind-ci/fuzz/linux/samples.sh "$build/samples" "$of"
 prepare
 
 # The page at 2 MiB is where fuzz.c leaves its mail for the host.

@@ -1,44 +1,115 @@
 #!/bin/bash
-# samples.sh DIRECTORY: valid squashfs images as mksquashfs makes them, one
-# for each thing the format can hold. The inodes and directories of most are
-# not compressed, so that a change to a byte is a change to a field.
+# samples.sh DIRECTORY [KIND]: valid images as the tools of each file system
+# make them, one for each thing the format can hold. Where a part can be left
+# not compressed it mostly is, so that a change to a byte is one to a field.
 set -euo pipefail
-samples=$1
+samples=$1 of=${2:-squashfs}
 work=$(mktemp -d)
 mkdir -p "$samples" "$work/tree/directory/deeper"
 cd "$work"
-# image NAME SOURCE OPTIONS
-image() {
-    local name=$1 source=$2
-    shift 2
-    mksquashfs "$source" "$samples/$name" -quiet -no-progress -nopad -all-root -all-time 0 -mkfs-time 0 "$@"
-}
-plain=(-noI -noF -noX -b 16384)
 echo "a small file" >tree/small
 seq 1 5000 >tree/blocks
 echo "another" >tree/directory/file
 echo "deeper" >tree/directory/deeper/file
 ln -s directory/file tree/link
-image files tree "${plain[@]}"
-image no-fragments tree "${plain[@]}" -no-fragments
-image no-exports tree "${plain[@]}" -no-exports
-image compressed tree -b 4096
-ln tree/small tree/directory/again
-image linked tree "${plain[@]}"
-mkdir nodes
-echo "a file" >nodes/file
-image nodes nodes "${plain[@]}" -p "character c 600 0 0 1 3" -p "block b 600 0 0 7 0" -p "pipe i 600 0 0 f" -p "socket i 600 0 0 s"
-mkdir attributes
-echo "a file" >attributes/file
-image attributes attributes "${plain[@]}" -p "file x user.first=value" -p "file x user.second=a longer value of the second" -p "/ x trusted.third=root"
-mkdir sparse
-truncate -s 40000 sparse/file
-echo end >>sparse/file
-image sparse sparse "${plain[@]}"
-mkdir empty
-image empty empty "${plain[@]}"
-mkdir names
-for name in $(seq 100 160); do : >"names/$name"; done
-image names names "${plain[@]}"
+
+case "$of" in
+squashfs)
+    # image NAME SOURCE OPTIONS
+    image() {
+        local name=$1 source=$2
+        shift 2
+        mksquashfs "$source" "$samples/$name" -quiet -no-progress -nopad -all-root -all-time 0 -mkfs-time 0 "$@"
+    }
+    plain=(-noI -noF -noX -b 16384)
+    image files tree "${plain[@]}"
+    image no-fragments tree "${plain[@]}" -no-fragments
+    image no-exports tree "${plain[@]}" -no-exports
+    image compressed tree -b 4096
+    ln tree/small tree/directory/again
+    image linked tree "${plain[@]}"
+    mkdir nodes
+    echo "a file" >nodes/file
+    image nodes nodes "${plain[@]}" -p "character c 600 0 0 1 3" -p "block b 600 0 0 7 0" -p "pipe i 600 0 0 f" -p "socket i 600 0 0 s"
+    mkdir attributes
+    echo "a file" >attributes/file
+    image attributes attributes "${plain[@]}" -p "file x user.first=value" -p "file x user.second=a longer value of the second" -p "/ x trusted.third=root"
+    mkdir sparse
+    truncate -s 40000 sparse/file
+    echo end >>sparse/file
+    image sparse sparse "${plain[@]}"
+    mkdir empty
+    image empty empty "${plain[@]}"
+    mkdir names
+    for name in $(seq 100 160); do : >"names/$name"; done
+    image names names "${plain[@]}"
+    ;;
+iso9660)
+    # The first 32 KiB belong to no file system, and an input is what follows.
+    image() {
+        local name=$1 source=$2
+        shift 2
+        xorriso -as mkisofs -quiet -no-pad "$@" -o whole "$source"
+        tail -c +32769 whole >"$samples/$name"
+        test "$(stat -c %s "$samples/$name")" -le 65536
+    }
+    truncate -s 6000 tree/blocks
+    image plain tree
+    image rock tree -R
+    image joliet tree -J
+    image both tree -R -J -iso-level 3
+    # Rock Ridge moves a directory that lies too deep and points to it.
+    mkdir -p deep/1/2/3/4/5/6/7/8
+    echo "deep" >deep/1/2/3/4/5/6/7/8/file
+    image deep deep -R
+    ln -s ../../a/very/long/target/of/a/link/../with/dots tree/far
+    mkfifo tree/pipe
+    image links tree -R
+    mkdir long
+    for name in $(seq 100 120); do : >"long/a-name-that-does-not-fit-into-one-record-of-the-directory-$name"; done
+    image long long -R
+    mkzftree tree squeezed
+    image squeezed squeezed -R -z
+    ;;
+erofs)
+    image() {
+        local name=$1 source=$2
+        shift 2
+        mkfs.erofs --quiet -T0 -U 00000000-0000-0000-0000-000000000000 --all-root "$@" "$samples/$name" "$source"
+        # Without the checksum of the superblock, as a flag says, which is the
+        # lowest of the word at 1032.
+        python3 - "$samples/$name" <<'PY'
+import sys
+with open(sys.argv[1], "r+b") as image:
+    image.seek(1032)
+    flags = image.read(1)[0]
+    image.seek(1032)
+    image.write(bytes([flags & ~1]))
+PY
+        test "$(stat -c %s "$samples/$name")" -le 65536
+    }
+    image files tree
+    image extended tree -E force-inode-extended
+    image compact tree -E force-inode-compact
+    image lz4 tree -zlz4
+    image packed tree -zlz4 -E ztailpacking,fragments
+    image deflate tree -zdeflate
+    image lzma tree -zlzma
+    image chunks tree --chunksize=4096
+    ln tree/small tree/directory/again
+    mkfifo tree/pipe
+    image nodes tree
+    mkdir names
+    for name in $(seq 100 160); do : >"names/$name"; done
+    image names names
+    mkdir attributes
+    echo "a file" >attributes/file
+    setfattr -n user.first -v value attributes/file
+    setfattr -n user.second -v "a longer value of the second" attributes/file
+    cp -a attributes/file attributes/other
+    image attributes attributes -x 2
+    image shared attributes -x 1
+    ;;
+esac
 rm -rf "$work"
 ls -l "$samples"

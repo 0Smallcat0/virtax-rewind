@@ -73,7 +73,7 @@ void __sanitizer_cov_pcs_init(const unsigned long *from, const unsigned long *to
 void __asan_before_dynamic_init(const void *module) { }
 void __asan_after_dynamic_init(void) { }
 
-/* The disk is the input itself, zeros after it. */
+/* The disk is the input itself, zeros after it and in what is before it. */
 static void fuzz_submit(struct bio *bio)
 {
 	struct bio_vec part;
@@ -84,9 +84,14 @@ static void fuzz_submit(struct bio *bio)
 		return;
 	}
 	bio_for_each_segment(part, bio, at) {
+		loff_t from = (loff_t)at.bi_sector << SECTOR_SHIFT;
 		void *into = bvec_kmap_local(&part);
 
-		memcpy(into, order.input + (at.bi_sector << SECTOR_SHIFT), part.bv_len);
+		/* A bio goes by pages at most, and what is skipped ends at one. */
+		if (from < FUZZ_SKIPPED)
+			memset(into, 0, part.bv_len);
+		else
+			memcpy(into, order.input + from - FUZZ_SKIPPED, part.bv_len);
 		kunmap_local(into);
 	}
 	bio_endio(bio);
@@ -121,7 +126,7 @@ static int __init fuzz_disk(void)
 	disk->flags = GENHD_FL_NO_PART;
 	disk->fops = &fuzz_operations;
 	strscpy(disk->disk_name, "fuzz", sizeof(disk->disk_name));
-	set_capacity(disk, MOST >> SECTOR_SHIFT);
+	set_capacity(disk, (FUZZ_SKIPPED + MOST) >> SECTOR_SHIFT);
 	set_disk_ro(disk, true);
 	failed = add_disk(disk);
 	if (failed)

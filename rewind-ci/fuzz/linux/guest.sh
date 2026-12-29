@@ -1,13 +1,20 @@
 #!/bin/bash
 # guest.sh DIRECTORY COMMIT OUTPUT [FIX]: a Linux with the fuzzer's side
-# (fuzz.c) in it and counters on the edges of squashfs. COMMIT is release, or
+# (fuzz.c) in it and counters on the edges of a file system, which is squashfs
+# or what OF says (one of of/*.config). COMMIT is release, or
 # one of fixes.txt: the release with the fixes of squashfs up to that one, as
 # the stable branch has them, or current. With FIX, only that one is added.
 # DIRECTORY has the trees release and current.
 # A tree that was built before is only brought up to date.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-directory=$1 commit=$2 output=$3 fix=${4:-}
+directory=$1 commit=$2 output=$3 fix=${4:-} of=${OF:-squashfs}
+# Where its sources are, the file that frees its inodes, and how many bytes at
+# the start of a disk are none of its business: an input begins after them.
+case "$of" in
+squashfs | erofs) source=fs/$of/super.c name=$of skipped=0 ;;
+iso9660) source=fs/isofs/inode.c name=isofs skipped=32768 ;;
+esac
 tree=$directory/release
 [[ "$commit" != current ]] || tree=$directory/current
 log=$output.log
@@ -22,12 +29,12 @@ if [[ ! -f "$tree/fs/fuzz.c" ]]; then
     cat >>"$tree/fs/Makefile" <<'EOF'
 obj-y += fuzz.o
 KASAN_SANITIZE_fuzz.o := n
-CFLAGS_fuzz.o := -DFUZZ_TYPE='"squashfs"'
 EOF
-    echo 'ccflags-y += -fsanitize-coverage=inline-8bit-counters,pc-table' >>"$tree/fs/squashfs/Makefile"
+    echo "CFLAGS_fuzz.o := -DFUZZ_TYPE='\"$of\"' -DFUZZ_SKIPPED=$skipped" >>"$tree/fs/Makefile"
+    echo 'ccflags-y += -fsanitize-coverage=inline-8bit-counters,pc-table' >>"$tree/$(dirname "$source")/Makefile"
     # An inode is freed when the clock says so, not when the input does.
-    sed -i 's/^static void squashfs_free_inode(/__attribute__((no_sanitize("coverage"))) &/' "$tree/fs/squashfs/super.c"
-    test "$(grep -c 'no_sanitize("coverage")' "$tree/fs/squashfs/super.c")" = 1
+    sed -i "s/^static void ${name}_free_inode(/__attribute__((no_sanitize(\"coverage\"))) &/" "$tree/$source"
+    test "$(grep -c 'no_sanitize("coverage")' "$tree/$source")" = 1
     # Clang gives each function with counters a section of its own, and what is
     # outside of the kernel's text is no place a stack trace goes through.
     sed -i 's/^#define TEXT_MAIN .text$/#define TEXT_MAIN .text .text.[0-9a-zA-Z_]*/' "$tree/include/asm-generic/vmlinux.lds.h"
@@ -37,7 +44,7 @@ EOF
     sed -i "/^#define DATA_DATA/a\\$pieces" "$script"
     test "$(grep -c __start___sancov_cntrs "$script")" = 1
     "${make[@]}" tinyconfig >>"$log" 2>&1
-    (cd "$tree" && scripts/kconfig/merge_config.sh -m -Q .config "$here/config") >>"$log" 2>&1
+    (cd "$tree" && scripts/kconfig/merge_config.sh -m -Q .config "$here/config" "$here/of/$of.config") >>"$log" 2>&1
     "${make[@]}" olddefconfig >>"$log" 2>&1
     # As guest/linux/build does: what was asked for is what it is.
     missing=
@@ -47,7 +54,7 @@ EOF
         CONFIG_*) grep -qxF "$line" "$tree/.config" ;;
         "# CONFIG_"*) ! grep -q "^$name=" "$tree/.config" ;;
         esac || { echo "asked for $line, got: $(grep -w "$name" "$tree/.config" || echo nothing)"; missing=1; }
-    done <"$here/config"
+    done < <(cat "$here/config" "$here/of/$of.config")
     test -z "$missing"
 fi
 # The fixes it had for the guest before go, those for this one come.
