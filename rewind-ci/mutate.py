@@ -115,7 +115,7 @@ MUTATIONS = {
         "Disks::ServedOnTheWay) && !self.unjoined,\n",
         "Disks::ServedOnTheWay) && !self.unjoined && !self.stale,\n",
         "machine-rewind",
-        "FAILED: made from a point: another VMM process runs",
+        "FAILED: the machine made from a point does not go back to its own",
     ),
     "across-memory": (
         "worker/vmm/src/vm/rewind/other.rs",

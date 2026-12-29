@@ -171,7 +171,7 @@ runs the proof that should notice.
 | [the rule that a disk without an answer may have gone back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580592664) | the machine ran on |
 | the right point, for [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580553300) or [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580558559) | the disks are not the earlier point's; the port does not answer |
 | [the freeze agreed on for a copy of the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52597172537) | a copy of the disk has not the file written before it |
-| [the difference between a new hardware address and a lost net](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52616348579) | a machine made from a point is started again for its own, in another VMM process |
+| [the difference between a new hardware address and a lost net](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52616348579) | a machine made from a point is refused the way to its own, as if its net were lost |
 | the point's disks in [a start from it](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611893699), or the look at [whose point it is](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611898905) and at [which disks](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611903647) | the machine is not at the point; a point of a machine it has nothing in common with is taken; the other disk is written over |
 | [the point in the log's checkpoints](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580599145) or [the cleaning of passed over layers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580605053) | the disks are not what they were; the room does not come back |
 
@@ -203,9 +203,9 @@ because the rate falls during a run, and more with the rewind.
 
 ## What it does not do
 
-- **Not every point in place.** To a point from before the machine last moved,
-  hibernated or was started again, and to another machine's with over 512 MiB of
-  memory or 64 MiB of a disk between them, the machine
+- **Not every point in place.** To a point from before the machine was last
+  stopped and started, and to another machine's with over 512 MiB of memory or
+  64 MiB of a disk between them, the machine
   [is started](REWIND.md#a-point-it-cannot-go-to-in-place). It keeps its id,
   address and ports, but the VMM process is new and open connections are cut. So
   it is past 32 layers of memory for all but the newest 16 points, and for
