@@ -191,7 +191,7 @@ struct Campaign {
     said: Duration,
     pages: u64,
     copied: u64,
-    /// How often the guest was rewound for an input.
+    /// How often the guest was rewound, for an input or to try one again.
     rewinds: u64,
 }
 
@@ -378,6 +378,7 @@ impl Campaign {
             Way::Rewind | Way::Lazy | Way::Start => true,
             Way::Keep => {
                 let (ended, _) = self.rig.run(Way::Rewind, input)?;
+                self.rewinds += 1;
                 matches!(ended, Ended::Crash(again) if self::place(&again) == place)
             }
         };
