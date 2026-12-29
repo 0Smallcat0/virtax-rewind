@@ -1,10 +1,11 @@
 //! A machine taken back, in place, to a point its caller took of it: any one
 //! that is still kept, an earlier or a later one than the machine came from
-//! last. One of another machine begun from the same point is gone to the same
-//! way, once what the two do not share is ready to be copied ([`across`]). The machine stays, with its id, its addresses, its ports and its vmm;
+//! last. The machine stays, with its id, its addresses, its ports and its vmm;
 //! what it holds in memory, in its processors and devices and on its disks is
 //! what it held at the point. Every other point stays as it is, so that the
-//! machine can go to any of them next.
+//! machine can go to any of them next. To a point of another machine begun
+//! from the same one it goes the same way, once what the two do not share is
+//! ready to be copied (`across`).
 //!
 //! The order is what makes it exact, and it is this one:
 //!

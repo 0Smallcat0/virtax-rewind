@@ -19,7 +19,7 @@ async fn runs(bench: &Bench, machine: &str) {
     want(&bench.local, phase_of(machine, Phase::Running)).await;
 }
 
-async fn captured(bench: &Bench, machine: &str, point: &str) {
+pub(super) async fn captured(bench: &Bench, machine: &str, point: &str) {
     want(
         &bench.local,
         Want::Capture {
@@ -40,7 +40,7 @@ async fn captured(bench: &Bench, machine: &str, point: &str) {
     .await;
 }
 
-async fn rewound(bench: &Bench, machine: &str, point: &str) -> Result<Rewound, NotBack> {
+pub(super) async fn rewound(bench: &Bench, machine: &str, point: &str) -> Result<Rewound, NotBack> {
     rewound_at(bench, machine, point, 0).await
 }
 
@@ -90,7 +90,7 @@ fn live(bench: &Bench, machine: &str) -> String {
 }
 
 /// When the vmm of `machine` was asked whether it can go back, and to go.
-fn asked_back(bench: &Bench, machine: &str) -> Vec<(bool, std::time::Instant)> {
+pub(super) fn asked_back(bench: &Bench, machine: &str) -> Vec<(bool, std::time::Instant)> {
     did_of(&bench.processes, machine)
         .into_iter()
         .filter_map(|did| match did {
@@ -102,15 +102,15 @@ fn asked_back(bench: &Bench, machine: &str) -> Vec<(bool, std::time::Instant)> {
         .collect()
 }
 
-type DiskBack = (String, String, Option<String>, std::time::Instant);
+pub(super) type DiskBack = (String, String, Option<String>, std::time::Instant);
 
-fn disks_back(bench: &Bench) -> Vec<DiskBack> {
+pub(super) fn disks_back(bench: &Bench) -> Vec<DiskBack> {
     bench.here.lock().unwrap().rewound.clone()
 }
 
 /// The last layer each region of a machine's memory had at `point`, and the
 /// last its only disk had, as the cluster records them.
-fn at_the_point(bench: &Bench, point: &str) -> (Vec<String>, Option<String>) {
+pub(super) fn at_the_point(bench: &Bench, point: &str) -> (Vec<String>, Option<String>) {
     let state = bench.local.state();
     let taken = (state.points[&PointId::from(point)].taken.as_ref()).expect("it is taken");
     let last = |region: &crate::state::Region| region.layers.last().expect("a layer").0.clone();
@@ -122,7 +122,7 @@ fn at_the_point(bench: &Bench, point: &str) -> (Vec<String>, Option<String>) {
 }
 
 /// Waits until `done` holds of what the vmm keeps.
-async fn vmm_until(vmm: &Mutex<Held>, what: &str, done: impl Fn(&Held) -> bool) {
+pub(super) async fn vmm_until(vmm: &Mutex<Held>, what: &str, done: impl Fn(&Held) -> bool) {
     let since = Instant::now();
     while !done(&vmm.lock().unwrap()) {
         assert!(since.elapsed() < Duration::from_secs(40), "{what}");
@@ -130,13 +130,13 @@ async fn vmm_until(vmm: &Mutex<Held>, what: &str, done: impl Fn(&Held) -> bool) 
     }
 }
 
-fn runs_now(held: &Held) -> bool {
+pub(super) fn runs_now(held: &Held) -> bool {
     let running = i32::from(machine::Phase::Running);
     (held.holding.as_ref()).is_some_and(|(_, phase)| *phase == running)
 }
 
 /// The point whose memory the machine last went back to, if it went.
-fn memory_of(held: &Held) -> Option<String> {
+pub(super) fn memory_of(held: &Held) -> Option<String> {
     held.did.iter().rev().find_map(|did| match did {
         Did::AskedBack {
             point,
@@ -445,7 +445,7 @@ async fn a_storage_server_of_a_build_before_is_given_no_order() {
     bench.end().await;
 }
 
-async fn disk_went_back(here: &Mutex<Here>) {
+pub(super) async fn disk_went_back(here: &Mutex<Here>) {
     tokio::time::timeout(Duration::from_secs(10), async {
         while here.lock().unwrap().rewound.is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -457,7 +457,7 @@ async fn disk_went_back(here: &Mutex<Here>) {
 
 /// What the vmm of `id` keeps, there after the worker let that vmm go too.
 /// Whether it ran its machine is said from now on.
-fn vmm_of(processes: &FakeProcesses, id: &str) -> Arc<Mutex<Held>> {
+pub(super) fn vmm_of(processes: &FakeProcesses, id: &str) -> Arc<Mutex<Held>> {
     let running = processes.running.lock().unwrap();
     let kept = running.values().find_map(|(_, vmm)| {
         let mut held = vmm.0.lock().unwrap();
@@ -842,16 +842,16 @@ async fn a_machine_not_back_whole_whose_vmm_fails_to_stop_it_never_runs_on() {
 
 /// A machine whose worker died after its disk went back and before its memory
 /// did, with another worker started since.
-struct LeftHalfway {
+pub(super) struct LeftHalfway {
     local: Arc<Local>,
-    vmm: Arc<Mutex<Held>>,
+    pub(super) vmm: Arc<Mutex<Held>>,
     second: tokio::runtime::Runtime,
     stop: CancellationToken,
     _directory: tempfile::TempDir,
 }
 
 impl LeftHalfway {
-    fn end(self) {
+    pub(super) fn end(self) {
         self.second.shutdown_background();
         self.stop.cancel();
     }
@@ -859,6 +859,15 @@ impl LeftHalfway {
 
 /// `then` is done to the storage server between the two workers.
 async fn left_halfway(then: impl FnOnce(&mut Here)) -> LeftHalfway {
+    left_halfway_to(("m", "p"), then).await
+}
+
+/// As [`left_halfway`], of a machine and the point it was on its way to: m to
+/// its point p, or n, started from p, to the point q taken of m since.
+pub(super) async fn left_halfway_to(
+    (goes, to): (&str, &str),
+    then: impl FnOnce(&mut Here),
+) -> LeftHalfway {
     let directory = tempfile::tempdir().unwrap();
     let local = Arc::new(
         Local::open(
@@ -872,6 +881,7 @@ async fn left_halfway(then: impl FnOnce(&mut Here)) -> LeftHalfway {
     let link_at = directory.path().join("link.sock");
     let here: Arc<Mutex<Here>> = Arc::default();
     here.lock().unwrap().rewinds = true;
+    here.lock().unwrap().rewinds_like = true;
     let storage = FakeStorage {
         cluster: local.clone(),
         kept: Arc::default(),
@@ -969,15 +979,35 @@ async fn left_halfway(then: impl FnOnce(&mut Here)) -> LeftHalfway {
     )
     .await;
     want(&local, until(Awaited::Ready { point: "p".into() })).await;
-    let vmm = vmm_of(&processes, "m");
+    if goes != "m" {
+        want(
+            &local,
+            Want::CarryOn {
+                point: "p".into(),
+                machine: goes.into(),
+            },
+        )
+        .await;
+        want(&local, phase_of(goes, Phase::Running)).await;
+        want(
+            &local,
+            Want::Capture {
+                machine: "m".into(),
+                point: to.into(),
+            },
+        )
+        .await;
+        want(&local, until(Awaited::Ready { point: to.into() })).await;
+    }
+    let vmm = vmm_of(&processes, goes);
     here.lock().unwrap().dies_after_rewind = true;
     let (back, _went) = tokio::sync::oneshot::channel();
     let (answer, _) = tokio::sync::oneshot::channel();
     asking
         .send(crate::peers::Asking {
             asked: crate::peers::Asked::Rewind {
-                machine: "m".into(),
-                point: "p".into(),
+                machine: goes.into(),
+                point: to.into(),
                 at: 0,
                 back,
             },
