@@ -151,10 +151,10 @@ def end():
             (72, "accent", "github.com/0Smallcat0/virtax-rewind"),
             (46, "text", "Run a proof on a hosted runner, from a fork:"),
             (46, "text", "Actions  >  Rewind  >  Run workflow  >  proof: linux"),
-            (40, "dim", "README.md has every number with its run and its raw files.\n"
+            (40, "dim", "README.md has the measurements, each with its run and its raw files.\n"
                         "REWIND.md goes through every field: what puts it back, and what is refused."),
             (40, "dim", "Everything in this film ran on hosted GitHub runners.\n"
-                        "The branch film has the recordings and draws the film again."),
+                        "On the branch film, film/README.md names the run of every scene."),
         ],
     }
 
