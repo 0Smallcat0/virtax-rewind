@@ -39,6 +39,9 @@ const WROTE: usize = 8 + DEPTH + WORDS / 8;
 /// How long to look for the doorbell without sleeping. A thread that sleeps
 /// wakes late, and most inputs are done sooner than this.
 const AWAKE: Duration = Duration::from_millis(5);
+/// A started machine is given so many times the patience: it takes a fault on
+/// every page it touches, and slow is not hung.
+const STARTED: u32 = 5;
 /// A guest without an operating system boots in milliseconds, Linux in seconds.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
@@ -437,7 +440,7 @@ impl Rig {
             hand_over(vm, &mail, turn)
         })?;
         let back = began.elapsed();
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(self.patience)?;
         let run = began.elapsed().saturating_sub(back);
         self.turn = turn;
         self.length = input.len();
@@ -460,7 +463,7 @@ impl Rig {
         self.place(input)?;
         let back = began.elapsed();
         hand_over(&self.session.vm, &mail, turn)?;
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(self.patience)?;
         let run = began.elapsed().saturating_sub(back);
         self.turn = turn;
         let ended = self.hear(rang)?;
@@ -502,7 +505,7 @@ impl Rig {
         let began = Instant::now();
         let started = self.begin(input)?;
         let back = began.elapsed();
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(STARTED * self.patience)?;
         let run = began.elapsed().saturating_sub(back);
         let turn = self.point + 1;
         let ended = answer(&started.vm, &self.mail, rang, turn, &mut self.coverage)?;
@@ -567,8 +570,8 @@ impl Rig {
         Ok(())
     }
 
-    /// Whether the doorbell rang within the patience.
-    fn listen_for(&self) -> anyhow::Result<bool> {
+    /// Whether the doorbell rang within `patience`.
+    fn listen_for(&self, patience: Duration) -> anyhow::Result<bool> {
         let began = Instant::now();
         while began.elapsed() < AWAKE {
             match self.bell.read() {
@@ -579,7 +582,7 @@ impl Rig {
                 Err(error) => return Err(error).context("cannot read the doorbell"),
             }
         }
-        let until = began + self.patience;
+        let until = began + patience;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let mut event = libc::pollfd {
@@ -622,7 +625,7 @@ impl Rig {
 
         self.hold()?;
         let other = self.begin(input)?;
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(STARTED * self.patience)?;
         let turn = self.point + 1;
         let started = answer(&other.vm, &self.mail, rang, turn, &mut self.coverage)?;
         let mut there = vec![0; here.len()];

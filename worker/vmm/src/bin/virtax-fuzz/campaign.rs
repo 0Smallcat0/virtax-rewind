@@ -82,7 +82,7 @@ struct Flags {
     patience_ms: u64,
     /// Over how many inputs at most the pages the guest writes are gathered,
     /// before they are asked for and kept.
-    #[arg(long, default_value_t = 128)]
+    #[arg(long, default_value_t = 1024)]
     gather: u32,
     /// Say how far it is twice a second, for one who watches.
     #[arg(long)]
