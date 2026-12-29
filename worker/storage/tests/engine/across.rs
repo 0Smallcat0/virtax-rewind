@@ -362,15 +362,16 @@ fn a_power_loss_in_the_middle_leaves_the_disk_before_or_at_the_point() {
             Some(going)
         };
         let loss = virtax_storage::durable::PowerLoss::cut(&root);
+        let at_cut = engine.log_stats(&second.live());
         drop(disk);
         let _ = engine.stop();
-        if let Some(going) = going {
-            let _ = going.join().expect("no panic");
-        }
+        let went = going.map(|going| format!("{:?}", going.join().expect("no panic")));
+        let at_end = engine.log_stats(&second.live());
         drop(engine);
-        loss.come_back().expect("the worker's disk comes back");
+        let lost = loss.come_back().expect("the worker's disk comes back");
         let engine = place.worker("worker-1");
         let disk = engine.warm(&second.name).expect("warm again");
+        println!("round {round}: went {went:?}, {lost} files lost\n at the cut {at_cut:?}\n at the end {at_end:?}\n again {:?}", engine.log_stats(&second.live()));
         let mut read = vec![0; 32 * MIB as usize];
         disk.read(0, &mut read).expect("a read");
         match (read == second.model.bytes, read == theirs.bytes) {
