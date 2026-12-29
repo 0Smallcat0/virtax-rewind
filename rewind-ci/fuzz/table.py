@@ -42,16 +42,36 @@ for row in rows("bugs.csv"):
 ways = list(runs)
 
 print("| Median (lowest to highest) of the seeds |", " | ".join(ways), "|\n| --- |", " | ".join(["---:"] * len(ways)), "|")
+
+
+def line(what, cells):
+    print(f"| {what} |", " | ".join(cells), "|")
+
+
 for what, key in [
-    ("Inputs a second", "per_second"),
+    ("Inputs a second, first 10 s", "first_per_second"),
+    ("Inputs a second, whole run", "per_second"),
     ("Inputs", "executions"),
-    ("Way back, µs", "back_us"),
-    ("The input itself, µs", "run_us"),
-    ("Taking the old machine down, µs", "clear_us"),
     ("Pages written by an input", "pages"),
     ("Edges reached", "edges"),
 ]:
-    print(f"| {what} |", " | ".join(spread([float(row[key]) for row in runs[way].values()]) for way in ways), "|")
+    line(what, [spread([float(row[key]) for row in runs[way].values()]) for way in ways])
+
+# The parts of one input add up in one seed's run, not in medians of many.
+middle = {way: sorted(runs[way].values(), key=lambda row: float(row["per_second"]))[len(runs[way]) // 2] for way in ways}
+print("\n| One input of the middle seed, µs |", " | ".join(ways), "|\n| --- |", " | ".join(["---:"] * len(ways)), "|")
+parts = [
+    ("The way back", "back_us"),
+    ("The guest runs the input", "guest_us"),
+    ("Its page faults, by the host", "faults_us"),
+    ("Reading what it reached", "read_us"),
+    ("Taking the old machine down", "clear_us"),
+    ("Choosing the next input", "choose_us"),
+]
+for what, key in parts:
+    line(what, [f"{float(middle[way][key]):,.0f}" for way in ways])
+line("Together", [f"{sum(float(middle[way][key]) for _, key in parts):,.0f}" for way in ways])
+line("Measured: the whole run, by input", [f"{1e6 * float(middle[way]['seconds']) / float(middle[way]['executions']):,.0f}" for way in ways])
 firsts = {
     way: {seed: min((first[way][seed] for first in bugs.values() if seed in first[way]), default=None) for seed in runs[way]}
     for way in ways
