@@ -210,7 +210,9 @@ refused 'no such point|is not known|not found' "${POINT[45]}"
 vx machine hibernate "$M" --wait >/dev/null
 vx machine wake "$M" --wait >/dev/null
 [ "$(inside 'cat /dev/shm/word')" = 45 ] || fail "it did not wake as it was"
-refused 'moved, hibernated or started again' "${POINT[50]}"
+# The worker says so if the memory changed under it, and else the VMM, which is
+# another one by now.
+refused 'moved, hibernated or started again|since it last started, woke or moved' "${POINT[50]}"
 [ "$(inside 'cat /dev/shm/word')" = 45 ] || fail "a refusal changed the machine"
 only_our_vmms
 echo PROVED machine-points
