@@ -131,7 +131,7 @@ for round in 1 2 3 4 5; do
 done
 for round in 1 2 3 4 5; do
     vx disk wait "${copies[round - 1]}"
-    C=$(vx machine create "${copies[round - 1]}" --name "copied-$round" --cpus 1 --memory 256M --net "eth0=$NET" --json | id)
+    C=$(vx machine create "${copies[round - 1]}" --name "copied-$round" --cpus 1 --memory 256M --net "eth0=$NET" --json -- sleep infinity | id)
     vx machine wait "$C" running || fail "the copy $round is not the disk as it was copied: no machine runs from it"
     got=$(timeout 120 vx machine exec "$C" -- sh -c 'sha256sum </blob') || got="no such file"
     [ "$got" = "${hashes[round - 1]}" ] || fail "the copy $round is not the disk as it was copied: $got"
