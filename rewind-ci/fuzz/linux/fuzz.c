@@ -5,9 +5,9 @@
  * a target without an operating system).
  *
  * An input is the contents of a disk. The kernel mounts it, walks what it
- * finds and says so. Nothing is unmounted, freed or closed after that: the
- * whole kernel goes back to where it was before the input, and does so after
- * a panic too.
+ * finds and says so, or looks for its partitions (FUZZ_PARTITIONS). Nothing is
+ * unmounted, freed or closed after that: the whole kernel goes back to where it
+ * was before the input, and does so after a panic too.
  */
 #include <linux/blkdev.h>
 #include <linux/console.h>
@@ -34,6 +34,13 @@
 #define DOORBELL 0x5f0
 #define MOST SZ_64K
 #define DEPTH 16
+/* Tables of partitions have a copy at the end of a disk, which is a larger one
+ * for them: the input again and again. */
+#ifdef FUZZ_PARTITIONS
+#define TIMES 32
+#else
+#define TIMES 1
+#endif
 
 enum { RUNNING, DONE, CRASH };
 #define PANIC 256
@@ -91,7 +98,7 @@ static void fuzz_submit(struct bio *bio)
 		if (from < FUZZ_SKIPPED)
 			memset(into, 0, part.bv_len);
 		else
-			memcpy(into, order.input + from - FUZZ_SKIPPED, part.bv_len);
+			memcpy(into, order.input + (from - FUZZ_SKIPPED) % MOST, part.bv_len);
 		kunmap_local(into);
 	}
 	bio_endio(bio);
@@ -101,6 +108,8 @@ static const struct block_device_operations fuzz_operations = {
 	.owner = THIS_MODULE,
 	.submit_bio = fuzz_submit,
 };
+
+static struct gendisk *fuzz_scanned;
 
 static int __init fuzz_disk(void)
 {
@@ -123,10 +132,14 @@ static int __init fuzz_disk(void)
 		return -ENOMEM;
 	disk->major = major;
 	disk->minors = 1;
+#ifdef FUZZ_PARTITIONS
+	fuzz_scanned = disk;
+#else
 	disk->flags = GENHD_FL_NO_PART;
+#endif
 	disk->fops = &fuzz_operations;
 	strscpy(disk->disk_name, "fuzz", sizeof(disk->disk_name));
-	set_capacity(disk, (FUZZ_SKIPPED + MOST) >> SECTOR_SHIFT);
+	set_capacity(disk, (FUZZ_SKIPPED + TIMES * MOST) >> SECTOR_SHIFT);
 	set_disk_ro(disk, true);
 	failed = add_disk(disk);
 	if (failed)
@@ -217,6 +230,19 @@ static void __init fuzz_visit(const char *name, unsigned int depth)
 
 		if (next)
 			fuzz_visit(next, depth - 1);
+	}
+}
+
+static void __init fuzz_input(void)
+{
+	/* A page, for the kernel ends the options at the last byte of one. */
+	static char options[PAGE_SIZE] = FUZZ_OPTIONS;
+
+	if (fuzz_scanned) {
+		set_bit(GD_NEED_PART_SCAN, &fuzz_scanned->state);
+		filp_open("/disk", O_RDONLY | O_LARGEFILE, 0);
+	} else if (!init_mount("/disk", "/mnt", FUZZ_TYPE, MS_RDONLY, options[0] ? options : NULL)) {
+		fuzz_visit("/mnt", 3);
 	}
 }
 
@@ -370,8 +396,7 @@ static int __init fuzz(void)
 		turn = order.turn;
 		WRITE_ONCE(report.status, RUNNING);
 		local_irq_enable();
-		if (!init_mount("/disk", "/mnt", FUZZ_TYPE, MS_RDONLY, NULL))
-			fuzz_visit("/mnt", 3);
+		fuzz_input();
 	}
 }
 late_initcall(fuzz);

@@ -1,7 +1,7 @@
 #!/bin/bash
 # A file system of Linux under the fuzzer: an input is a disk, which the kernel
 # mounts and reads. FILTER is "linux", then words of the form key=value:
-#   of=squashfs   or iso9660, erofs
+#   of=squashfs   or iso9660, erofs, ufs, minix, cramfs, romfs, partitions
 #   reset=rewind  or lazy, start; rewind+start runs one and then the other on
 #                 the same runner, the second for no more inputs than the first
 #   seed=1 seconds=600 executions=...
@@ -24,7 +24,7 @@ done
 source rewind-ci/fuzz/sealed.sh
 
 [[ "$of" == squashfs || "$at" == current ]] || { echo "only squashfs has a list of fixes for 6.6"; exit 1; }
-sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools xorriso erofs-utils attr >/dev/null
+sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools xorriso erofs-utils attr makefs genromfs util-linux-extra >/dev/null
 linux="$build/linux"
 mkdir -p "$linux"/{release,current}
 fetch() { curl -fsSL --retry 5 -o "$1" "$2"; }

@@ -3,6 +3,7 @@
 # make them, one for each thing the format can hold. Where a part can be left
 # not compressed it mostly is, so that a change to a byte is one to a field.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 samples=$1 of=${2:-squashfs}
 work=$(mktemp -d)
 mkdir -p "$samples" "$work/tree/directory/deeper"
@@ -123,6 +124,64 @@ PY
     image attributes attributes -x 2
     image shared attributes -x 1
     ;;
+ufs)
+    # The old format, whose superblock is in the first 64 KiB, in both orders of
+    # the bytes.
+    image() {
+        local name=$1 source=$2
+        shift 2
+        makefs -t ffs -s 65536 "$@" "$samples/$name" "$source" >/dev/null
+    }
+    truncate -s 6000 tree/blocks
+    image files tree -B little -o version=1,bsize=4096,fsize=512
+    image big tree -B big -o version=1,bsize=4096,fsize=512
+    image whole-blocks tree -B little -o version=1,bsize=4096,fsize=4096
+    ln tree/small tree/directory/again
+    ln -s "$(printf 'a/long/target/%.0s' 1 2 3 4 5 6 7 8)" tree/far
+    mkfifo tree/pipe
+    image nodes tree -B little -o version=1,bsize=4096,fsize=1024
+    mkdir names
+    for name in $(seq 100 160); do : >"names/a-longer-name-$name"; done
+    image names names -B little -o version=1,bsize=4096,fsize=512,density=512
+    ;;
+minix)
+    for kind in 1-14 1-30 2-14 2-30 3-60; do
+        python3 "$here/minix.py" "$samples/version-$kind" "${kind%-*}" "${kind#*-}"
+    done
+    ;;
+cramfs)
+    image() {
+        local name=$1 source=$2
+        shift 2
+        mkfs.cramfs "$@" "$source" "$samples/$name" >/dev/null
+    }
+    image files tree
+    image named tree -n fuzz -e 7
+    truncate -s 40000 tree/sparse
+    echo end >>tree/sparse
+    image holes tree -z
+    mkfifo tree/pipe
+    image padded tree -p
+    mkdir names
+    for name in $(seq 100 160); do : >"names/$name"; done
+    image names names
+    ;;
+romfs)
+    image() { genromfs -f "$samples/$1" -d "$2" -V fuzz "${@:3}"; }
+    truncate -s 6000 tree/blocks
+    image files tree
+    image aligned tree -a 1024
+    ln tree/small tree/directory/again
+    mkfifo tree/pipe
+    image nodes tree
+    mkdir names
+    for name in $(seq 100 160); do : >"names/a-longer-name-$name"; done
+    image names names
+    ;;
+partitions)
+    python3 "$here/partitions.py" "$samples"
+    ;;
 esac
 rm -rf "$work"
+! find "$samples" -type f -size +64k | grep . || exit 1
 ls -l "$samples"
