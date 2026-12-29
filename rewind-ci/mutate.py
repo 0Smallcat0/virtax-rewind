@@ -87,7 +87,7 @@ MUTATIONS = {
         "    let mut steps = super::steps(&found.frozen, Some(here), live);\n",
         "    let _ = live;\n    let mut steps: Vec<LayerName> = Vec::new();\n",
         "machine-rewind",
-        "FAILED: (no rewind after a copy|the copy . is not the disk as it was copied)",
+        "FAILED: (no rewind after a copy|the copy [0-9]+ is not the disk as it was copied)",
     ),
     "tree-disks": (
         "cluster/src/apply/go_to_point.rs",

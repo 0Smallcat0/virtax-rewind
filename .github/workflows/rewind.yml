@@ -14,7 +14,7 @@ on:
         description: Words that choose tests of the module's suite or parts of the fuzzer's proof; for tests, the packages
       filters:
         type: string
-        description: A JSON list of filters, each for a job of its own
+        description: Several filters as a JSON list, each for a job of its own; for one, use filter
         default: '[""]'
       rounds:
         type: string
@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        filter: ${{ fromJSON(inputs.filters) }}
+        filter: ${{ fromJSON(startsWith(inputs.filters, '[') && inputs.filters || format('[{0}]', toJSON(inputs.filters))) }}
     runs-on: ${{ inputs.host }}
     timeout-minutes: ${{ inputs.proof == 'fuzz' && 355 || 60 }}
     env:
