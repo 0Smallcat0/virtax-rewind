@@ -1715,3 +1715,44 @@ fn a_write_laid_while_its_segment_is_synced_is_safe_before_a_later_freeze_record
     }
     let _ = engine.stop();
 }
+
+/// A rewind that was answered is one after a power loss as well, though the
+/// pool has taken nothing of it yet: its record lies safe in the log.
+#[test]
+fn a_rewind_that_was_answered_outlives_a_power_loss_before_the_pool_has_it() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    let volume = VolumeName::from("v");
+    let live = LayerName::from("v-1");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    gated.let_go();
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    let mut point = Model::new(SIZE);
+    scribble(&mut point, &disk, 61, 12);
+    engine.freeze(&volume, live.clone()).expect("a freeze");
+    place
+        .record
+        .put("v", SIZE, &["v-0"], Some("v-1"), Some("worker-0"));
+    until_whole(&place, "v-0");
+    let mut later = Model::new(SIZE);
+    later.bytes.clone_from(&point.bytes);
+    scribble(&mut later, &disk, 62, 12);
+    settle(&engine);
+    gated.hold();
+    engine.rewind(&volume, &live).expect("a rewind");
+    assert_eq!(differing(&point, &disk), 0, "the disk is at the point");
+    let loss = PowerLoss::cut(&root);
+    gated.fail();
+    let _ = engine.stop();
+    drop(disk);
+    drop(engine);
+    comes_back(loss);
+    let engine = place.worker("worker-0");
+    let disk = engine.warm(&volume).expect("warm again");
+    assert_eq!(differing(&point, &disk), 0, "it is still at the point");
+    assert!(differing(&later, &disk) > 0, "and not as before the rewind");
+}
