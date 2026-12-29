@@ -8,7 +8,7 @@ mod kept;
 pub mod memory;
 pub mod pci;
 pub mod processors;
-#[cfg(target_arch = "x86_64")]
+#[cfg_attr(not(target_arch = "x86_64"), path = "rewind_none.rs")]
 pub mod rewind;
 pub mod serial;
 pub mod vcpu;
@@ -169,6 +169,7 @@ pub struct Vm {
     given: Arc<virtio::balloon::Given>,
     kernel: bool,
     reporting: bool,
+    back: rewind::Back,
     /// How long the last pause took, from the order until every processor
     /// was out of the machine, in microseconds.
     paused_us: std::sync::atomic::AtomicU64,
@@ -1421,7 +1422,7 @@ impl Built {
             assets,
             serial,
             interrupt: _,
-            out: _,
+            out,
             root,
             maker,
             connector,
@@ -1562,6 +1563,7 @@ impl Built {
             given,
             kernel,
             reporting,
+            back: rewind::Back::of(giver, out),
         })
     }
 }

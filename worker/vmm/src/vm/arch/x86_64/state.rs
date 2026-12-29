@@ -427,6 +427,7 @@ fn load_processor(vcpu: &VcpuFd, saved: &saved::Processor, live: bool) -> anyhow
 /// the TSC its kernel reads. Put back at the resume (`run_on`), they leave
 /// the time it was held out, as a restore does for a hibernation; put back
 /// before a save while held, they leave it out of the state saved too.
+#[derive(Clone)]
 pub struct Still {
     clock: kvm_clock_data,
     processors: Vec<Held>,
@@ -459,6 +460,7 @@ pub fn rewind_clock(vm: &VmFd, vcpus: &[&VcpuFd], point: &Still) -> anyhow::Resu
 /// KVM_VCPU_TSC_OFFSET is in every KVM since Linux 5.16, and the host
 /// module takes no kernel before 6.17, so a host virtax runs on has it: a
 /// processor without it is an error, and the machine counts the pause.
+#[derive(Clone)]
 struct Held {
     tsc: u64,
     deadline: u64,

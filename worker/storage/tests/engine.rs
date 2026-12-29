@@ -10463,6 +10463,125 @@ fn a_drop_waiting_for_its_kept_give_backs_ends_at_a_stop() {
     assert!(!told_dropped(&place, &volume), "nothing told dropped");
 }
 
+/// A volume rewound to a point reads as it did there, each time, whatever was
+/// written since, cleaned out of its log or put in a checkpoint; what is
+/// written after a rewind stands. So it is after the program starts again, on
+/// another worker, and for a copy of a point taken after a rewind.
+#[test]
+fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
+    let place = Place::small();
+    let size = 16 * MIB;
+    let volume = VolumeName::from("v");
+    let live = LayerName::from("v-1");
+    let put = |open: &str| {
+        place
+            .record
+            .put("v", size, &["v-0"], Some("v-1"), Some(open));
+    };
+    place
+        .record
+        .put("v", size, &[], Some("v-0"), Some("worker-0"));
+    let mut model = Model::new(size);
+    let point;
+    {
+        let engine = place.worker("worker-0");
+        let disk = engine.warm(&volume).expect("warm");
+        scribble(&mut model, &disk, 81, 60);
+        disk.flush().expect("a flush");
+        engine.freeze(&volume, live.clone()).expect("freeze");
+        put("worker-0");
+        settle(&engine);
+        point = model.bytes.clone();
+        engine
+            .rewind(&volume, &live)
+            .expect("nothing written since the point");
+        model.check(&disk);
+        for round in 0..12 {
+            scribble(&mut model, &disk, 100 + round, 80);
+            if round % 3 == 0 {
+                disk.flush().expect("a flush");
+                settle(&engine);
+            }
+            assert!(model.bytes != point, "round {round} wrote nothing");
+            engine.rewind(&volume, &live).expect("rewind");
+            model.bytes.clone_from(&point);
+            model.check(&disk);
+        }
+        assert_eq!(disk.layers(), vec!["v-0", "v-1"], "the chain is as it was");
+        scribble(&mut model, &disk, 200, 30);
+        model.check(&disk);
+        disk.flush().expect("a flush");
+        settle(&engine);
+        let _ = engine.stop();
+    }
+    {
+        let engine = place.worker("worker-0");
+        let disk = engine.warm(&volume).expect("warm after a restart");
+        model.check(&disk);
+        engine.rewind(&volume, &live).expect("rewind");
+        model.bytes.clone_from(&point);
+        disk.flush().expect("a flush");
+        settle(&engine);
+        let _ = engine.stop();
+    }
+    put("worker-1");
+    let other = place.worker("worker-1");
+    let disk = other.warm(&volume).expect("warm on another worker");
+    model.check(&disk);
+    scribble(&mut model, &disk, 201, 40);
+    other.rewind(&volume, &live).expect("rewind");
+    model.bytes.clone_from(&point);
+    scribble(&mut model, &disk, 202, 10);
+    disk.flush().expect("a flush");
+    other
+        .freeze(&volume, LayerName::from("v-2"))
+        .expect("a later point");
+    settle(&other);
+    place
+        .record
+        .put("copy", size, &["v-0", "v-1"], Some("copy-0"), None);
+    let third = place.worker("worker-2");
+    let copy = third
+        .warm(&VolumeName::from("copy"))
+        .expect("warm the copy");
+    model.check(&copy);
+}
+
+/// A rewind to a layer the volume no longer writes to, as after a later
+/// point, is refused and changes nothing.
+#[test]
+fn a_volume_is_not_rewound_behind_a_later_point() {
+    let place = Place::small();
+    let size = 8 * MIB;
+    let volume = VolumeName::from("v");
+    place.record.put("v", size, &[], Some("v-0"), None);
+    let engine = place.worker("worker-0");
+    let mut model = Model::new(size);
+    let disk = engine.warm(&volume).expect("warm");
+    for (seed, live) in [(91, "v-1"), (92, "v-2")] {
+        scribble(&mut model, &disk, seed, 20);
+        engine
+            .freeze(&volume, LayerName::from(live))
+            .expect("freeze");
+    }
+    scribble(&mut model, &disk, 93, 20);
+    let told = place.record.told().len();
+    let refused = engine
+        .rewind(&volume, &LayerName::from("v-1"))
+        .expect_err("a later point stands between");
+    assert!(
+        refused.to_string().contains("a later point stands between"),
+        "{refused}"
+    );
+    assert!(
+        !place.record.told()[told..]
+            .iter()
+            .any(|told| matches!(told, Told::Rewound { .. })),
+        "nothing told rewound"
+    );
+    model.check(&disk);
+}
+
 /// Rules 10: a freeze ordered only if written leaves a live layer unwritten
 /// since it was made as it is, told so, with a frozen layer under it or none,
 /// and freezes it as before when it was written. Said by the layer's own log:

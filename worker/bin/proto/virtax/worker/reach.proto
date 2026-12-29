@@ -9,6 +9,10 @@ service Reach {
   // Whether this worker runs a machine: asked by a control node before it
   // brings back a machine moved here.
   rpc Runs(RunsRequest) returns (RunsAnswer);
+  // Takes a machine that runs here back, in place, to the last point taken of
+  // it, and answers once it runs on from there. Refused as a failed
+  // precondition, in plain words, with the machine running on untouched.
+  rpc Rewind(RewindRequest) returns (RewindAnswer);
 }
 
 message Chunk {
@@ -63,6 +67,19 @@ message MoveProgress {
   optional uint64 held_still = 7;
   // In plain words, why it failed: the words the cluster's events give.
   optional string why = 8;
+}
+
+message RewindRequest {
+  string machine = 1;
+  string point = 2;
+}
+
+message RewindAnswer {
+  // Microseconds the machine was held still, and how long of that its disks
+  // and its memory took to go back.
+  uint64 held_still_us = 1;
+  uint64 disks_us = 2;
+  uint64 memory_us = 3;
 }
 
 message NotMoving {

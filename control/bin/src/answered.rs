@@ -6,6 +6,7 @@
 use tonic::Response;
 use virtax_cluster::apply::architecture::{needed, needs_of, point_needs_of};
 use virtax_cluster::proto::Placed;
+use virtax_control_api::machine::Rewound;
 use virtax_machine::proto::{Needs, Point};
 
 /// `needs` with its interrupt controller said, when it is an arm64
@@ -32,6 +33,15 @@ impl Answered for Point {
     fn answered(mut self) -> Self {
         self.needs = Some(said(point_needs_of(&self)));
         self
+    }
+}
+
+impl Answered for Rewound {
+    fn answered(self) -> Self {
+        Self {
+            machine: self.machine.map(Answered::answered),
+            ..self
+        }
     }
 }
 

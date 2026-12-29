@@ -535,7 +535,7 @@ impl Linux {
     /// The guest's clocks run on from the point's: never behind it, and no
     /// further ahead than the guest ran.
     fn clocks(&self, then: &Mail, now: &Mail, ran: Duration, round: usize) {
-        let khz = self.session.point.as_ref().unwrap().state.processors[0].tsc_khz;
+        let khz = self.session.point.as_ref().unwrap().0.state.processors[0].tsc_khz;
         let most = ran + PATIENCE;
         for (clock, then, now) in [
             ("CLOCK_MONOTONIC", then.monotonic, now.monotonic),
@@ -866,7 +866,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
     tokio::time::timeout(HANG, talk.rest(0)).await??;
     linux.hung(at, &then, 0);
     {
-        let state = &linux.session.point.as_ref().unwrap().state;
+        let state = &linux.session.point.as_ref().unwrap().0.state;
         assert!(
             !shows_hyper_v(state),
             "the guest can read the Hyper-V clocks"
@@ -1134,7 +1134,7 @@ async fn rewinds_against_starts() -> anyhow::Result<()> {
                 let (side, built) = [("start", false), ("prepared", true)][round % 2];
                 let own = linux.layer(next);
                 let name = MemoryName::try_from(own.to_string().as_str())?;
-                let state = &linux.session.point.as_ref().unwrap().state;
+                let state = &linux.session.point.as_ref().unwrap().0.state;
                 let begun = Instant::now();
                 let region = linux
                     .control

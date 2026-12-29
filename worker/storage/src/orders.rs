@@ -59,6 +59,10 @@ enum Job {
         live: LayerName,
         if_written: bool,
     },
+    Rewind {
+        volume: VolumeName,
+        live: LayerName,
+    },
     Unchain {
         volume: VolumeName,
         layers: Vec<LayerName>,
@@ -127,6 +131,7 @@ impl Job {
         match self {
             Self::Warm { volume, .. }
             | Self::Freeze { volume, .. }
+            | Self::Rewind { volume, .. }
             | Self::Unchain { volume, .. }
             | Self::Drop { volume, .. }
             | Self::Grow { volume, .. }
@@ -163,6 +168,12 @@ impl Job {
                     live: live.as_str().to_owned(),
                     if_written: *if_written,
                 }),
+                Self::Rewind { volume, live } => {
+                    crate::ordered::Order::Rewind(crate::OrderRewind {
+                        volume: volume.as_str().to_owned(),
+                        live: live.as_str().to_owned(),
+                    })
+                }
                 Self::Unchain { volume, layers } => {
                     crate::ordered::Order::Unchain(crate::OrderUnchain {
                         volume: volume.as_str().to_owned(),
@@ -281,6 +292,7 @@ impl Job {
         match self {
             Self::Warm { .. } => Some("warm"),
             Self::Freeze { .. } => Some("freeze"),
+            Self::Rewind { .. } => Some("rewind"),
             Self::Unchain { .. } => Some("unchain"),
             Self::Save(_) => Some("save"),
             Self::Bring(_) => Some("bring"),
@@ -365,6 +377,10 @@ enum Failed {
         "volume {volume} still takes requests: {rings} of its queues run, and it is let go only once its vmm has stopped them"
     )]
     Serving { volume: VolumeName, rings: usize },
+    #[error(
+        "volume {volume} still takes requests: {rings} of its queues run, and it is rewound only once its vmm has stopped them"
+    )]
+    Running { volume: VolumeName, rings: usize },
 }
 
 pub struct Orders {
@@ -440,6 +456,7 @@ impl Orders {
                 live,
                 if_written,
             }],
+            Order::Rewind { volume, live } => vec![Job::Rewind { volume, live }],
             Order::Unchain { volume, layers } => vec![Job::Unchain { volume, layers }],
             Order::Save(layer) => vec![Job::Save(layer)],
             Order::Bring(layers) => layers.into_iter().map(Job::Bring).collect(),
@@ -690,6 +707,19 @@ impl Orders {
                 if_written: true,
             } => {
                 self.engine.freeze_if_written(volume, live.clone())?;
+            }
+            Job::Rewind { volume, live } => {
+                // A queue that runs may hold a request read before the
+                // rewind, whose write would land after it.
+                match self.blocks.rings(volume) {
+                    0 => self.engine.rewind(volume, live)?,
+                    rings => {
+                        return Err(Failed::Running {
+                            volume: volume.clone(),
+                            rings,
+                        });
+                    }
+                }
             }
             Job::Unchain { volume, layers } => {
                 self.engine.unchain(volume, layers)?;

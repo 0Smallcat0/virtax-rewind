@@ -396,6 +396,14 @@ impl Backend for Net {
         Ok(())
     }
 
+    /// What came for the machine since the point and waits on the tap was
+    /// sent to a machine that is no more: it is dropped, as a wire drops it.
+    fn rewind(&mut self) -> anyhow::Result<()> {
+        let unread = self.taps.unread();
+        tracing::debug!(tap = %self.tap, unread, "the frames dropped as the machine goes back");
+        Ok(())
+    }
+
     fn save_more(&self, device: &mut saved::Device) {
         device.pairs_used = u32::try_from(lock(&self.used).pairs()).unwrap_or(0);
     }

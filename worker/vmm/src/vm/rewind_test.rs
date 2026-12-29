@@ -362,7 +362,7 @@ async fn rewind_counter() -> anyhow::Result<()> {
     assert_eq!(word(&point, MAIL as usize + 16), 0);
     assert_eq!(word(&point, MAIL as usize), 1);
     assert!(
-        !shows_hyper_v(&session.point.as_ref().unwrap().state),
+        !shows_hyper_v(&session.point.as_ref().unwrap().0.state),
         "the guest can read the Hyper-V clocks, which are not put back"
     );
     let mut lags = Vec::with_capacity(10_000);
@@ -381,7 +381,7 @@ async fn rewind_counter() -> anyhow::Result<()> {
             Ok(())
         })?;
         let tsc = wait(&session, false);
-        let khz = session.point.as_ref().unwrap().state.processors[0].tsc_khz;
+        let khz = session.point.as_ref().unwrap().0.state.processors[0].tsc_khz;
         assert!(
             tsc.abs_diff(first) < u64::from(khz) * 100,
             "guest TSC drift"

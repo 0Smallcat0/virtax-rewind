@@ -1,6 +1,6 @@
 use super::*;
 
-fn did_of(processes: &FakeProcesses, id: &str) -> Vec<Did> {
+pub(super) fn did_of(processes: &FakeProcesses, id: &str) -> Vec<Did> {
     processes
         .running
         .lock()

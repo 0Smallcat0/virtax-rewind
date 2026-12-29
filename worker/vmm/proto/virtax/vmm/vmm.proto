@@ -17,6 +17,7 @@ service Vmm {
   rpc Pause(PauseRequest) returns (Busy);
   rpc Resume(ResumeRequest) returns (Busy);
   rpc Save(SaveRequest) returns (Saved);
+  rpc Rewind(RewindRequest) returns (Busy);
   rpc Resize(ResizeRequest) returns (Busy);
   rpc Plug(PlugRequest) returns (Busy);
   rpc Unplug(UnplugRequest) returns (Busy);
@@ -200,7 +201,23 @@ message PauseRequest {}
 
 message ResumeRequest {}
 
-message SaveRequest {}
+message SaveRequest {
+  // The point the state is saved for, which the machine may be taken back to
+  // (Rewind) until its next save, whatever that is for. The machine's memory
+  // is to be frozen before it is resumed.
+  optional string point = 1;
+}
+
+// Takes the paused machine back to the point of its last save, and leaves it
+// paused: its memory, its processors and its devices, in place. What its disks
+// hold is its storage server's to put back, while it is held.
+message RewindRequest {
+  string point = 1;
+  // Only say whether it can, and change nothing. After this answers, and
+  // until the machine is resumed, none of its devices reads or writes its
+  // memory or its disks.
+  bool only_check = 2;
+}
 
 message Saved {
   bytes bytes = 1;

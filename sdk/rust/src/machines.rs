@@ -473,6 +473,35 @@ impl MachineHandle {
         }
     }
 
+    /// Takes the running machine back, in place, to the last point taken of it: its memory and its disks are what
+    /// they were then, and it stays the same machine, with its id, addresses and ports. What was written since the
+    /// point is gone. The answer comes once it runs on from there.
+    ///
+    /// # Errors
+    ///
+    /// Refused, with the machine running on untouched, for a point of another machine, for one that is not the last
+    /// taken of it, and once the machine has moved, hibernated or started again since.
+    pub async fn rewind(&self, point: impl Into<PointId>) -> Result<Rewound, Error> {
+        let request = api::RewindRequest {
+            machine: self.id.clone().into(),
+            point: point.into().into(),
+        };
+        let went = self
+            .client
+            .services
+            .machine
+            .clone()
+            .rewind(request)
+            .await?
+            .into_inner();
+        Ok(Rewound {
+            machine: Machine::from_wire(went.machine.unwrap_or_default())?,
+            held_still: Duration::from_micros(went.held_still_us),
+            disks: Duration::from_micros(went.disks_us),
+            memory: Duration::from_micros(went.memory_us),
+        })
+    }
+
     /// Moves a running or a paused machine to another worker without stopping it; the cluster picks the worker
     /// unless [`Move::to`] names one. The answer comes at once, with where it is going.
     pub fn move_(&self) -> Move {
@@ -1344,6 +1373,20 @@ sends!(Capture => Point, |this| {
     let point = this.client.services.machine.clone().capture(request).await?;
     Point::from_wire(point.into_inner())
 });
+
+/// A machine taken back to a point: [`MachineHandle::rewind`].
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Rewound {
+    /// The machine, as the cluster has it.
+    pub machine: Machine,
+    /// How long it was held still.
+    pub held_still: Duration,
+    /// How long of that its disks took to go back.
+    pub disks: Duration,
+    /// How long of that its memory, processors and devices took to go back.
+    pub memory: Duration,
+}
 
 /// Moves a machine to another worker: [`MachineHandle::move_`]. `.await` it for the answer, or
 /// [`wait`](Self::wait) until it runs where it went.

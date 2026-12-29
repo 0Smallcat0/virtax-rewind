@@ -18,6 +18,7 @@ pub struct Reached {
     sockets: Sockets,
     landing: crate::work::Landing,
     runs: crate::work::runs::Runs,
+    asking: tokio::sync::mpsc::Sender<crate::peers::Asking>,
 }
 
 /// The longest a request for a machine that is landing here waits for it to
@@ -28,6 +29,7 @@ pub fn reach(
     sockets: Sockets,
     landing: crate::work::Landing,
     runs: crate::work::runs::Runs,
+    asking: tokio::sync::mpsc::Sender<crate::peers::Asking>,
     check: virtax_cluster::proof::Check,
 ) -> virtax_program::passed::CutIsFailure<
     tonic::service::interceptor::InterceptedService<
@@ -41,6 +43,7 @@ pub fn reach(
             sockets,
             landing,
             runs,
+            asking,
         },
         check,
     ))
@@ -179,6 +182,43 @@ impl Reach for Reached {
             }
         };
         Ok(Response::new(crate::proto::RunsAnswer { runs, view: None }))
+    }
+
+    async fn rewind(
+        &self,
+        request: Request<crate::proto::RewindRequest>,
+    ) -> Result<Response<crate::proto::RewindAnswer>, Status> {
+        use crate::work::rewind::NotBack;
+        let request = request.into_inner();
+        let machine = MachineId::from(request.machine.as_str());
+        if self.socket_now(&machine).is_none() {
+            return Err(Status::failed_precondition(
+                "the machine is not running on its worker now",
+            ));
+        }
+        let (back, went) = tokio::sync::oneshot::channel();
+        let (answer, _) = tokio::sync::oneshot::channel();
+        let asking = crate::peers::Asking {
+            asked: crate::peers::Asked::Rewind {
+                machine,
+                point: crate::names::PointId::from(request.point.as_str()),
+                back,
+            },
+            answer,
+            since: std::time::Instant::now(),
+        };
+        let stops = || Status::unavailable("the machine's worker is stopping");
+        self.asking.send(asking).await.map_err(|_| stops())?;
+        match went.await.map_err(|_| stops())? {
+            Ok(rewound) => Ok(Response::new(crate::proto::RewindAnswer {
+                held_still_us: rewound.held_still_us,
+                disks_us: rewound.disks_us,
+                memory_us: rewound.memory_us,
+            })),
+            Err(NotBack::Refused(why)) => Err(Status::failed_precondition(why)),
+            Err(NotBack::Ended(why)) => Err(Status::data_loss(why)),
+            Err(NotBack::Paused(why)) => Err(Status::aborted(why)),
+        }
     }
 
     async fn progress(
@@ -417,6 +457,7 @@ mod tests {
             sockets,
             landing: crate::work::Landing::default(),
             runs: crate::work::runs::Runs::default(),
+            asking: tokio::sync::mpsc::channel(1).0,
         }
     }
 
@@ -625,6 +666,7 @@ mod tests {
                         sockets,
                         crate::work::Landing::default(),
                         crate::work::runs::Runs::default(),
+                        tokio::sync::mpsc::channel(1).0,
                         virtax_cluster::proof::NodeProof::default().check(),
                     )),
                     "127.0.0.1:7403".parse().unwrap(),

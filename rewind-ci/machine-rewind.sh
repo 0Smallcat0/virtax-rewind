@@ -1,0 +1,135 @@
+#!/bin/bash
+# One machine, made with the documented commands, goes back to its point with
+# one command: every block of its disks, its memory and its running programs
+# are the point's, and its id, address, public port and VMM process stay.
+# What cannot go back is refused, and the machine runs on as it was.
+set -euo pipefail
+source rewind-ci/vx.sh
+out="$RUNNER_TEMP/results"
+trap 'node_logs "$out"' EXIT
+exec > >(tee "$out/machine-rewind.log") 2>&1
+fail() { echo "FAILED: $*"; exit 1; }
+RANGE=$(vx range list --json | jq -r '.ranges[] | select(.use == "ports") | .name' | head -n 1)
+NET=$(vx network create --name web --json | id)
+BOOT=$(vx disk from-image docker.io/library/busybox:1.37 --name web-boot --json | id)
+vx disk wait "$BOOT"
+M=$(vx machine create "$BOOT" --name web-1 --cpus 2 --memory 512M --net "eth0=$NET" --json -- \
+    sh -c 'mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www' | id)
+vx machine wait "$M" running
+PORT=$(vx port allocate "$RANGE" tcp --to "$M:eth0:8080" --json | id)
+AT=$(vx port get "$PORT" --json | jq -r '"\(.address):\(.port)"')
+inside() { timeout 120 vx machine exec "$M" -- sh -c "$1"; }
+answers() { [ "$(outside curl -fsS -m 2 "http://$AT/" 2>/dev/null)" = "$1" ]; }
+until_so 30 answers first
+# Every command in the machine has mounts of its own: /dev/shm is memory they all
+# share.
+memory() { inside 'sha256sum </dev/shm/held; cat /dev/shm/word'; }
+said() { vx machine get "$M" --json | jq -S .; }
+vmm_of() { pgrep -af virtax-vmm; }
+count() { inside 'cat /dev/shm/n'; }
+# How often the machine was given new random numbers, as its kernel logged it.
+given() { inside 'dmesg | grep -c "random bytes given" || true'; }
+
+inside 'head -c 150000000 /dev/urandom >/dev/shm/held && echo point >/dev/shm/word'
+inside 'setsid sh -c "n=0; while :; do n=\$((n+1)); echo \$n >/dev/shm/n.new; mv /dev/shm/n.new /dev/shm/n; usleep 100000; done" >/dev/null 2>&1 </dev/null &'
+sleep 1
+memory >"$out/memory-point.txt"
+inside 'ip addr show eth0; cat /proc/sys/kernel/random/boot_id; pidof httpd' >"$out/inside-point.txt"
+cat "$out/inside-point.txt"
+at_rest || fail "no point to compare with"
+echo "$POINT_DISKS" >"$out/disks-point.txt"
+FROM=$(count)
+GIVEN=$(given)
+POINT=$(vx machine capture "$M" --name before --json | id)
+vx point wait "$POINT"
+TO=$(count)
+said >"$out/machine-point.json"
+vmm_of >"$out/vmm-point.txt"
+cat "$out/vmm-point.txt"
+
+echo "== wrecked, then taken back"
+inside 'head -c 150000000 /dev/urandom >/dev/shm/held; echo after >/dev/shm/word; echo second >/www/index.html; dd if=/dev/urandom of=/more bs=1M count=64 2>/dev/null; sync'
+answers second || fail "the change does not show"
+! disks_stand >"$out/disks-changed.txt" && [ -s "$out/disks-changed.txt" ] || fail "the disks did not change"
+BEFORE=$(count)
+inside 'rm -rf /www /etc /bin' || true
+! answers second || fail "the machine is not wrecked"
+timed rewind vx machine rewind "$M" "$POINT"
+AFTER=$(count) || fail "the machine does not answer"
+until_so 10 answers first || fail "the port does not answer"
+echo "the counter: $FROM to $TO at the point, $BEFORE before the rewind, $AFTER after it"
+[ "$AFTER" -ge "$FROM" ] && [ "$AFTER" -lt "$BEFORE" ] || fail "the running program is not the point's"
+memory | diff "$out/memory-point.txt" - || fail "the memory is not the point's"
+inside 'ip addr show eth0; cat /proc/sys/kernel/random/boot_id; pidof httpd' | diff "$out/inside-point.txt" - || fail "the inside is not the point's"
+disks_stand || fail "the disks are not the point's"
+said | diff "$out/machine-point.json" - || fail "vx machine get says something else"
+vmm_of | diff "$out/vmm-point.txt" - || fail "another VMM process runs"
+echo "disks, memory, programs, id, address, port and VMM process are the point's"
+
+echo "== again and again"
+for round in $(seq 20); do
+    inside "echo $round >/www/index.html; echo $round >/dev/shm/word; sync"
+    answers "$round" || fail "round $round: the change does not show"
+    from=$(now_ms)
+    vx machine rewind "$M" "$POINT" >/dev/null
+    until_so 10 answers first
+    echo "round_ms $round $(($(now_ms) - from))"
+done
+memory | diff "$out/memory-point.txt" - || fail "the memory is not the point's after 21 rewinds"
+disks_stand || fail "the disks are not the point's after 21 rewinds"
+
+echo "== the clock, and what a new start would have"
+inside 'date +%s' | { read -r at; d=$(($(date +%s) - at)); echo "the guest's clock is $d s behind"; [ "${d#-}" -le 2 ]; } || fail "the clock is not right"
+
+again=$(given)
+echo "new random numbers: $GIVEN times at the point, $again times after the last rewind to it"
+[ "$again" = $((GIVEN + 1)) ] || fail "the machine is not given new random numbers"
+
+echo "== refused, and nothing changed"
+refused() {
+    local words=$1 point=$2 said
+    if said=$(vx machine rewind "$M" "$point" 2>&1); then fail "it was not refused: $said"; fi
+    echo "$said"
+    grep -Eq "$words" <<<"$said" || fail "refused in other words than: $words"
+}
+COPY=$(vx disk copy "$(vx point get "$POINT" --json | jq -r '.disks[] | select(.name == "boot") | .disk')" --name web-2-boot --json | id)
+vx disk wait "$COPY"
+M2=$(vx machine create "$COPY" --point "$POINT" --name web-2 --net "eth0=$NET" --json | id)
+vx machine wait "$M2" running
+OTHER=$(vx machine capture "$M2" --name other --json | id)
+vx point wait "$OTHER"
+inside 'echo kept >/www/index.html; echo kept >/dev/shm/word'
+refused 'is of the machine' "$OTHER"
+answers kept || fail "a refusal changed the machine"
+LATER=$(vx machine capture "$M" --name later --json | id)
+vx point wait "$LATER"
+inside 'echo later >/www/index.html'
+refused 'no longer stands on the point' "$POINT"
+answers later || fail "a refusal changed the machine"
+[ "$(inside 'cat /dev/shm/word')" = kept ] || fail "a refusal changed the memory"
+DATA=$(vx disk create 64M --name data --json | id)
+vx disk wait "$DATA"
+said >"$out/machine-unplugged.json"
+vx machine plug "$M" block data "$DATA" --mount /data
+SECONDS=0
+until inside 'grep -q " /data " /proc/mounts'; do [ "$SECONDS" -lt 30 ] || fail "the disk is not plugged in"; sleep 0.2; done
+refused 'are not those it had at the point' "$LATER"
+answers later || fail "a refusal changed the machine"
+inside 'grep -q " /data " /proc/mounts' || fail "a refusal took the disk away"
+vx machine unplug "$M" data
+SECONDS=0
+until said | cmp -s "$out/machine-unplugged.json" - && ! inside 'grep -q " /data " /proc/mounts'; do
+    [ "$SECONDS" -lt 30 ] || { said | diff "$out/machine-unplugged.json" - || true; fail "the disk is not taken out"; }
+    sleep 0.2
+done
+# Refused, with nothing changed, until the machine has let go of the disk's data.
+until_so 30 vx machine rewind "$M" "$LATER" || fail "no rewind once the disk is out"
+until_so 10 answers kept
+vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"
+vx machine stop "$M" --wait
+refused 'not running' "$LATER"
+vx machine start "$M" --wait
+refused 'no longer stands on the point' "$LATER"
+until_so 30 answers first
+only_our_vmms
+echo PROVED machine-rewind

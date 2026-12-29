@@ -2,7 +2,7 @@
 # One-server virtax on this host, reached over SSH to itself. Prints the time of every step.
 set -euo pipefail
 t0=$SECONDS; step(){ echo "== $1 at $((SECONDS-t0)) s"; }
-CARD=$(ip route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p'); ADDR=$(ip route get 1.1.1.1 | sed -n 's/.* src \([^ ]*\).*/\1/p')
+CARD=${CARD:-$(ip route get 1.1.1.1 | sed -n 's/.* dev \([^ ]*\).*/\1/p')}; ADDR=${ADDR:-$(ip route get 1.1.1.1 | sed -n 's/.* src \([^ ]*\).*/\1/p')}
 echo "card $CARD address $ADDR user $USER"
 mkdir -p ~/.ssh ~/one; chmod 700 ~/.ssh
 [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
