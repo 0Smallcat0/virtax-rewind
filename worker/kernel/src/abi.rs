@@ -2,7 +2,7 @@ pub const NAME_SIZE: usize = 64;
 pub const PATH_SIZE: usize = 4096;
 pub const MOST_LAYERS: usize = 64;
 /// The number of this ABI, as abi.h and abi.zig say it.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 pub type Name = [u8; NAME_SIZE];
 pub type Path = [u8; PATH_SIZE];
@@ -193,6 +193,14 @@ pub struct Release {
 }
 
 #[repr(C)]
+pub struct Back {
+    pub layer: Name,
+    pub pages: u64,
+    pub failure: u32,
+    pub look: u32,
+}
+
+#[repr(C)]
 pub struct PutAway {
     pub into: Path,
     pub keep: u64,
@@ -262,6 +270,7 @@ nix::ioctl_readwrite!(regions, b'x', 16, Regions);
 nix::ioctl_readwrite!(take, b'x', 1, Take);
 nix::ioctl_readwrite!(release, b'x', 2, Release);
 nix::ioctl_none!(seal, b'x', 3);
+nix::ioctl_readwrite!(back, b'x', 4, Back);
 nix::ioctl_readwrite!(outgoing, b'x', 1, Open);
 nix::ioctl_readwrite!(incoming, b'x', 2, Open);
 nix::ioctl_readwrite!(pages, b'x', 3, Runs);
