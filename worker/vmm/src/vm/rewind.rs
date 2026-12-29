@@ -453,6 +453,10 @@ pub enum Disks {
     /// Their storage server, at the word of the worker that has the machine
     /// go back: nothing of a disk is here but its queues.
     Served,
+    /// The same, of a machine that is on its way back and was found held whole
+    /// before: a storage server that ended since has nothing of it to answer,
+    /// and its disks are joined again as the machine is resumed.
+    ServedOnTheWay,
 }
 
 /// A point taken of a worker's machine.
@@ -521,7 +525,7 @@ impl Vm {
     }
 
     fn point_now(&self, state: &saved::State) -> anyhow::Result<Point> {
-        self.held_whole()?;
+        self.held_whole(Disks::Served)?;
         self.back.memory()?;
         ensure!(
             state.processors.len() == self.processors.vcpus().len(),
@@ -542,7 +546,7 @@ impl Vm {
 
     /// Has nothing of the paused machine on its way any more, and says
     /// whether each of its devices is one that goes back.
-    fn held_whole(&self) -> anyhow::Result<()> {
+    fn held_whole(&self, disks: Disks) -> anyhow::Result<()> {
         ensure!(*self.paused.borrow(), "it is not held");
         ensure!(
             self.processors.settled(),
@@ -554,7 +558,7 @@ impl Vm {
             root.ending()
         };
         ending.end();
-        self.goes_back(Disks::Served)
+        self.goes_back(disks)
     }
 
     /// Whether the paused machine, which is `now`, can go back to the point of
@@ -562,8 +566,14 @@ impl Vm {
     /// had before the point. Nothing of the machine changes, and once this
     /// answers none of its devices reads or writes its memory or its disks
     /// until it is resumed: what a queue had taken up is done, and answered in
-    /// memory.
-    pub fn check_rewind(&self, name: &str, layers: &[String], now: &Machine) -> anyhow::Result<()> {
+    /// memory. `on_the_way`: it answered so before, and is held since.
+    pub fn check_rewind(
+        &self,
+        name: &str,
+        layers: &[String],
+        now: &Machine,
+        on_the_way: bool,
+    ) -> anyhow::Result<()> {
         let points = self.back.points();
         let (point, had) = Self::kept(&points, name)?;
         ensure!(
@@ -571,7 +581,10 @@ impl Vm {
                 == (now.cpus, now.memory, &now.blocks, &now.nets),
             "its processors, memory, disks or nets are not those it had at the point"
         );
-        self.held_whole()?;
+        self.held_whole(match on_the_way {
+            true => Disks::ServedOnTheWay,
+            false => Disks::Served,
+        })?;
         ensure!(
             lock(&self.root).is_as(&point.state.devices),
             "its devices are not those it had at the point"

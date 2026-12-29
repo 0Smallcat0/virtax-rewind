@@ -19,6 +19,7 @@ impl Back {
 pub enum Disks {
     Here,
     Served,
+    ServedOnTheWay,
 }
 
 #[derive(Default, Debug)]
@@ -31,7 +32,7 @@ impl Vm {
 
     pub fn keep_points(&self, _: &[String]) {}
 
-    pub fn check_rewind(&self, _: &str, _: &[String], _: &Machine) -> anyhow::Result<()> {
+    pub fn check_rewind(&self, _: &str, _: &[String], _: &Machine, _: bool) -> anyhow::Result<()> {
         anyhow::bail!("a machine goes back to a point on x86-64 hosts only")
     }
 

@@ -1629,7 +1629,8 @@ impl vmm_server::Vmm for Orders {
                 return Err(going_back(other));
             }
             let started = std::time::Instant::now();
-            vm.check_rewind(&point, &layers, &held.machine)
+            let on_the_way = held.going_back.is_some();
+            vm.check_rewind(&point, &layers, &held.machine, on_the_way)
                 .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
             if only_check {
                 held.going_back = Some(point);

@@ -1154,8 +1154,8 @@ impl Transport {
             // A worker's machine: its storage server has what its disks hold,
             // vhost-net has nothing of a net but its rings' positions, and
             // its assets only ever gain files, none of which it writes.
-            saved::Kind::Block | saved::Kind::Net | saved::Kind::Assets
-                if disks == Disks::Served => {}
+            saved::Kind::Block | saved::Kind::Net | saved::Kind::Assets if disks != Disks::Here => {
+            }
             saved::Kind::Block => anyhow::ensure!(
                 self.backend.immutable_block(),
                 "the block {name} needs an immutable backing for a rewind"
@@ -1164,7 +1164,7 @@ impl Transport {
             _ => anyhow::bail!("the device {name} is of a kind no rewind puts back"),
         }
         anyhow::ensure!(
-            !self.lost && !self.unjoined && !self.stale,
+            (!self.lost || disks == Disks::ServedOnTheWay) && !self.unjoined && !self.stale,
             "the device {name} is without its host side"
         );
         anyhow::ensure!(
