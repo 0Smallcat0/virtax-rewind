@@ -11,10 +11,19 @@ def marks(take):
         return {name: at for at, name in json.load(file)}
 
 
+def events(cast):
+    with open(os.path.join(HERE, "casts", cast + ".cast")) as file:
+        next(file)
+        return [(at, text) for at, _, text in map(json.loads, file)]
+
+
 def goes_back():
     m = marks("ticks")
     way = [[m["begin"], m["end"], 1]]
-    first = m["rewind"] - m["begin"]
+    point, first = m["point"] - m["begin"], m["rewind"] - m["begin"]
+    after = next(at for at, text in events("ticks-host") if "rewound" in text)
+    tick = next(text for at, text in events("ticks-guest") if at > after and "tick" in text)
+    held = int(tick.split()[1]) - 1
     return {
         "title": "A running Linux guest goes back to a point of its past",
         "panes": [
@@ -22,8 +31,9 @@ def goes_back():
             {"name": "host: the VMM the guest runs in", "cast": "ticks-host", "way": way},
         ],
         "captions": [
-            [0, "Virtax goes back to a point by starting a new machine from it.\n"
+            [0, "Virtax v0.1.25 goes back to a point by starting a new machine from it.\n"
                 "Here the guest goes back in the machine it runs in."],
+            [point, f"The point is taken after tick {held}, while the guest runs."],
             [first, "The same VMM process, KVM machine and vCPU thread, the same shell\n"
                     "and the same open connection. The count goes on from the point."],
         ],
@@ -48,7 +58,7 @@ def wiped():
             [on("wipe"), "The guest writes zeros over the disk it has mounted."],
             [on("gone"), "The file is gone, and the disk has another hash."],
             [on("rewind"), "The rewind. This one is held to compare every page of the memory\n"
-                           "and every sector of the disk with the point."],
+                           "and every sector of the disk with the point; its times leave that out."],
             [on("again"), "The same shell in the same VMM process, and the file is there."],
             [m["fsck"] - begin - skipped,
              "The disk at the point and the disk after the rewind.\n"
@@ -59,11 +69,9 @@ def wiped():
 
 def counters():
     def pane(name, side):
-        with open(os.path.join(HERE, "casts", f"counter-{side}-{side}.cast")) as file:
-            next(file)
-            events = [json.loads(line) for line in file]
-        begin = next(at for at, _, text in events if "clock" in text)
-        end = next(at for at, _, text in events if "median" in text)
+        said = events(f"counter-{side}-{side}")
+        begin = next(at for at, text in said if "clock" in text)
+        end = next(at for at, text in said if "median" in text)
         return {"name": name, "cast": f"counter-{side}-{side}", "way": [[begin, end, 1], [end, end + 4, 0]]}
     return {
         "title": "Back to the same point, as often as it goes",

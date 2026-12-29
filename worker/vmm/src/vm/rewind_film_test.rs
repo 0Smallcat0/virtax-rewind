@@ -72,9 +72,7 @@ async fn shell() -> anyhow::Result<()> {
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666))?;
     let (mut terminal, _) = listener.accept().await?;
     let between =
-        tokio::spawn(
-            async move { tokio::io::copy_bidirectional(&mut guest, &mut terminal).await },
-        );
+        tokio::spawn(async move { tokio::io::copy_bidirectional(&mut guest, &mut terminal).await });
     let vmm = std::process::id();
     print!("\x1b[2J\x1b[H");
     println!("Linux guest, 512 MiB, VMM process {vmm}");
@@ -216,9 +214,7 @@ async fn counter() -> anyhow::Result<()> {
 /// Has the guest write its pages and nothing else, and waits until it has.
 fn worked_only(guest: &GuestMemoryMmap, at: u64, order: u64) {
     let start = Instant::now();
-    guest
-        .write_obj(order, GuestAddress(at + 15 * 8))
-        .unwrap();
+    guest.write_obj(order, GuestAddress(at + 15 * 8)).unwrap();
     while guest.read_obj::<u64>(GuestAddress(at + 16 * 8)).unwrap() != order {
         assert!(start.elapsed() < Duration::from_secs(2), "no work is done");
         std::hint::spin_loop();

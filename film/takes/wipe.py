@@ -53,7 +53,7 @@ steps = [
     ("host", "key", "\x0c"),
     ("-", "sleep", 0.5),
     ("-", "mark", "fsck"),
-    ("host", "type", "sha256sum point.img back.img | cut -c1-16,65-"),
+    ("host", "type", "sha256sum *.img | cut -c1-16,65-"),
     ("host", "wait", r"back.img[\s\S]*host\$ ", 30),
     ("-", "sleep", 1.5),
     ("host", "type", "sudo e2fsck -p back.img"),
