@@ -381,6 +381,64 @@ pub fn runs_no_machine(vcpu: &VcpuFd) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The bits by which a processor is set up to run virtual machines of its own:
+/// CR4's on Intel, EFER's on AMD.
+const CR4_VMXE: u64 = 1 << 13;
+const EFER_SVME: u64 = 1 << 12;
+
+/// Whether `saved`, a processor of another machine, can be set into `vcpu`,
+/// which has run: it is the same model, counts time at the same rate, holds no
+/// register this host's KVM does not know, and runs no machine of its own.
+pub fn is_as_saved(vcpu: &VcpuFd, saved: &saved::Processor, host: &Host) -> anyhow::Result<()> {
+    let sregs: kvm_sregs = read(&saved.sregs, "special registers")?;
+    anyhow::ensure!(
+        sregs.cr4 & CR4_VMXE == 0 && sregs.efer & EFER_SVME == 0,
+        "one of the point's processors is set up to run virtual machines of its own"
+    );
+    let known = |msr: &&saved::Msr| host.msrs.contains(&msr.index);
+    if let Some(unknown) = saved.msrs.iter().find(|msr| !known(msr)) {
+        anyhow::bail!("this host does not take the point's MSR {:#x}", unknown.index);
+    }
+    let here = vcpu.get_tsc_khz().ok();
+    anyhow::ensure!(
+        rate(saved.tsc_khz, here).is_none(),
+        "the point's processors count time at {} kHz and this machine's at {here:?}",
+        saved.tsc_khz
+    );
+    // KVM takes the CPUID of a processor that ran only where it is the one it
+    // has, those bits left aside that it keeps up to date itself
+    // (`kvm_cpuid_check_equal`).
+    let cpuid =
+        CpuId::from_entries(&entries(saved)?).map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    vcpu.set_cpuid2(&cpuid)
+        .context("the point's machine was shown another processor")
+}
+
+/// The clocks a machine's state was saved with, as [`still`] reads a machine's:
+/// the first processor's TSC is every one's, as a restore has it.
+pub fn still_saved(chips: &saved::Chips, processors: &[saved::Processor]) -> anyhow::Result<Still> {
+    let msr = |processor: &saved::Processor, wanted: u32| {
+        processor
+            .msrs
+            .iter()
+            .find(|msr| msr.index == wanted)
+            .map(|msr| msr.data)
+    };
+    let first = processors.first().context("the state has no processor")?;
+    let tsc = msr(first, TSC).context("the state has no TSC")?;
+    Ok(Still {
+        clock: read(&chips.clock, "clock")?,
+        processors: processors
+            .iter()
+            .map(|processor| Held {
+                tsc,
+                deadline: msr(processor, TSC_DEADLINE).unwrap_or(0),
+                offset: 0,
+            })
+            .collect(),
+    })
+}
+
 /// On a used processor the CPUID model and TSC rate are already installed.
 /// Its timer is stopped first: KVM starts the timer anew as it takes the
 /// local APIC, by the deadline it still has, and one from after the point

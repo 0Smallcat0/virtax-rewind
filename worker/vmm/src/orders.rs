@@ -615,6 +615,22 @@ fn bad_place(at: &str, reason: impl std::fmt::Display) -> Status {
     )
 }
 
+/// The point of another machine a machine is asked to go to.
+fn other_point(across: proto::Across) -> Result<crate::vm::rewind::Other, Status> {
+    let never = |error: anyhow::Error| Status::out_of_range(format!("{error:#}"));
+    let proto::Across {
+        state,
+        memory,
+        runs,
+    } = across;
+    Ok(crate::vm::rewind::Other {
+        state: crate::saved::decode(&state).map_err(|error| never(error.into()))?,
+        memory: virtax_host_module::MemoryName::try_from(memory)
+            .map_err(|error| never(error.into()))?,
+        runs: runs.iter().map(|run| (run.start, run.size)).collect(),
+    })
+}
+
 fn unshown(error: Unmade) -> Status {
     Status::unavailable(format!("{:#}", anyhow::Error::from(error)))
 }
@@ -1613,6 +1629,7 @@ impl vmm_server::Vmm for Orders {
             point,
             only_check,
             layers,
+            across,
         } = request.into_inner();
         self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
@@ -1622,6 +1639,14 @@ impl vmm_server::Vmm for Orders {
             if held.ending {
                 return Err(ending());
             }
+            // What the machine's assets are, where it matters below.
+            let assets = match &across {
+                Some(_) => match held.shown(&shared.assets).map_err(unshown)? {
+                    Some(shown) => shown.seen(&shared.assets).map_err(unseen)?.0.to_string(),
+                    None => String::new(),
+                },
+                None => String::new(),
+            };
             let (Phase::Paused, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
             };
@@ -1630,7 +1655,16 @@ impl vmm_server::Vmm for Orders {
             }
             let started = std::time::Instant::now();
             let on_the_way = held.going_back.is_some();
-            vm.check_rewind(&point, &layers, &held.machine, on_the_way)
+            let other = across.map(other_point).transpose()?;
+            if let Some(other) = &other {
+                let taken = &other.state.assets;
+                if *taken != assets {
+                    return Err(Status::out_of_range(format!(
+                        "the point was taken on the assets {taken:?}, and the machine has {assets:?}"
+                    )));
+                }
+            }
+            vm.check_rewind(&point, &layers, other.as_ref(), &held.machine, on_the_way)
                 .map_err(|error| {
                     let why = format!("{error:#}");
                     match error.is::<crate::vm::NotAtRest>() {
@@ -1644,7 +1678,7 @@ impl vmm_server::Vmm for Orders {
                 shared.publish(&holding);
                 return Ok(Response::new(reply));
             }
-            match vm.go_back(&point, &layers, &held.fittings.boot) {
+            match vm.go_back(&point, &layers, other.as_ref(), &held.fittings.boot) {
                 Ok(times) => {
                     held.going_back = None;
                     // The machine is told to drop its side of these.

@@ -22,9 +22,10 @@ pub use layout::{COMEBACK, GENERATION, Stretch, ram};
 pub use legacy::{AcpiTimer as Timer, Clock};
 pub use shown::{NotShown, Shown};
 pub use state::{
-    CacheRanges, Host, Still, cache_ranges, msrs_carried, msrs_here, processor_as, restore_chips,
-    restore_processor, rewind_cache_ranges, rewind_clock, rewind_processor, rewind_wall_clock,
-    run_on, runs_no_machine, save_chips, save_processor, shown_here, shown_saved, still,
+    CacheRanges, Host, Still, cache_ranges, is_as_saved, msrs_carried, msrs_here, processor_as,
+    restore_chips, restore_processor, rewind_cache_ranges, rewind_clock, rewind_processor,
+    rewind_wall_clock, run_on, runs_no_machine, save_chips, save_processor, shown_here,
+    shown_saved, still, still_saved,
 };
 
 pub const ARCHITECTURE: crate::proto::saved::Architecture =

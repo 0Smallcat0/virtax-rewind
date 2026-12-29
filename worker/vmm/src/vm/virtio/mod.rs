@@ -37,7 +37,7 @@ pub const NO_VECTOR: u16 = 0xffff;
 
 const DRIVER_OK: u8 = 4;
 const FEATURES_OK: u8 = 8;
-const NEEDS_RESET: u8 = 0x40;
+pub(super) const NEEDS_RESET: u8 = 0x40;
 
 const COMMON: u64 = 0x0000;
 const COMMON_SIZE: u64 = 0x38;

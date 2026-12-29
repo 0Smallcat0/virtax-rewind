@@ -19,6 +19,9 @@ use super::{
 use crate::fitting::Boot;
 
 pub mod fuzz;
+mod other;
+
+pub use other::Other;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -566,28 +569,36 @@ impl Vm {
     /// had before the point. Nothing of the machine changes, and once this
     /// answers none of its devices reads or writes its memory or its disks
     /// until it is resumed: what a queue had taken up is done, and answered in
-    /// memory. `on_the_way`: it answered so before, and is held since.
+    /// memory. `on_the_way`: it answered so before, and is held since. `other`:
+    /// the point is another machine's, and `layers` the last both have.
     pub fn check_rewind(
         &self,
         name: &str,
         layers: &[String],
+        other: Option<&Other>,
         now: &Machine,
         on_the_way: bool,
     ) -> anyhow::Result<()> {
         let points = self.back.points();
-        let (point, had) = Self::kept(&points, name)?;
-        ensure!(
-            (had.cpus, had.memory, &had.blocks, &had.nets)
-                == (now.cpus, now.memory, &now.blocks, &now.nets),
-            "its processors, memory, disks or nets are not those it had at the point"
-        );
+        let then = match other {
+            Some(other) => &other.state,
+            None => {
+                let (point, had) = Self::kept(&points, name)?;
+                ensure!(
+                    (had.cpus, had.memory, &had.blocks, &had.nets)
+                        == (now.cpus, now.memory, &now.blocks, &now.nets),
+                    "its processors, memory, disks or nets are not those it had at the point"
+                );
+                &point.state
+            }
+        };
         self.held_whole(match on_the_way {
             true => Disks::ServedOnTheWay,
             false => Disks::Served,
         })
         .context(super::NotAtRest)?;
         ensure!(
-            lock(&self.root).is_as(&point.state.devices),
+            lock(&self.root).is_as(&then.devices),
             "its devices are not those it had at the point"
         );
         let present: Vec<u32> = (0u32..)
@@ -595,9 +606,12 @@ impl Vm {
             .filter_map(|(id, present)| present.then_some(id))
             .collect();
         ensure!(
-            present == point.state.present,
+            present == then.present,
             "its processors are not those it had at the point"
         );
+        if let Some(other) = other {
+            self.fits(other)?;
+        }
         let memory = self.back.memory()?;
         for layer in Self::layers(layers)? {
             memory.can_go_back(&layer)?.ok().with_context(|| {
@@ -634,9 +648,19 @@ impl Vm {
     /// leaves it paused; every point kept of it, those after this one too, it
     /// can still go to. A machine this fails on is part of the point and part
     /// not, and must not run again.
-    pub fn go_back(&self, name: &str, layers: &[String], boot: &Boot) -> anyhow::Result<Times> {
+    pub fn go_back(
+        &self,
+        name: &str,
+        layers: &[String],
+        other: Option<&Other>,
+        boot: &Boot,
+    ) -> anyhow::Result<Times> {
         let points = self.back.points();
-        let (point, _) = Self::kept(&points, name)?;
+        let of_other = other.map(|other| self.point_of(other)).transpose()?;
+        let point = match &of_other {
+            Some(point) => point,
+            None => Self::kept(&points, name)?.0,
+        };
         let memory = self.back.memory()?;
         let layers = Self::layers(layers)?;
         let mut times = Times::default();
@@ -645,7 +669,11 @@ impl Vm {
             for layer in &layers {
                 dropped += memory.back(layer)??;
             }
-            Ok(kept::Back { dropped, copied: 0 })
+            let copied = match other {
+                Some(other) => other.lay(memory, &self.maker.guest)?,
+                None => 0,
+            };
+            Ok(kept::Back { dropped, copied })
         })?;
         self.tell_gone_back(boot)?;
         Ok(times)
