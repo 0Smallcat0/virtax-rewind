@@ -536,7 +536,7 @@ async fn a_stop_or_start_in_the_instant_a_machine_ends_itself_waits_until_its_di
     let stopping = orders.clone();
     let stopped = tokio::spawn(async move {
         stopping
-            .stop(Request::new(crate::proto::StopRequest { grace: None }))
+            .stop(Request::new(crate::proto::StopRequest::default()))
             .await
     });
     let starting = orders.clone();
@@ -633,7 +633,7 @@ async fn a_panic_while_a_machine_that_ended_itself_is_let_go_leaves_it_stopped_a
     let stopping = orders.clone();
     let stopped = tokio::spawn(async move {
         stopping
-            .stop(Request::new(crate::proto::StopRequest { grace: None }))
+            .stop(Request::new(crate::proto::StopRequest::default()))
             .await
     });
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -836,6 +836,91 @@ async fn a_machine_that_ended_by_itself_says_why_while_it_is_stopped() {
             Some(String::from("the machine switched itself off"))
         )
     );
+}
+
+/// A machine whose way back to a point was begun runs on only once that is
+/// called off: whoever began it may have ended with its disks back and its
+/// memory not. Stopped so, it says why.
+#[tokio::test]
+async fn a_machine_on_its_way_back_to_a_point_is_not_resumed_and_says_so_when_stopped() {
+    let two = two();
+    let cache = tempfile::tempdir().expect("a directory");
+    let orders = orders_in(cache.path());
+    orders
+        .take(Request::new(taking(&two.first, None, None)))
+        .await
+        .expect("taken");
+    let begun = || {
+        let mut holding = lock(&orders.shared.holding);
+        let Holding::Busy(held) = &mut *holding else {
+            panic!("the machine is taken");
+        };
+        held.phase = Phase::Paused;
+        held.why_ended = None;
+        held.faulted = false;
+        held.going_back = Some(String::from("p-1"));
+    };
+    let resume = async |call_off| {
+        orders
+            .resume(Request::new(proto::ResumeRequest { call_off }))
+            .await
+            .expect_err("nothing of it is built to run")
+    };
+    let stop = async |why: Option<&str>| {
+        orders
+            .stop(Request::new(proto::StopRequest {
+                grace: None,
+                why: why.map(String::from),
+            }))
+            .await
+            .expect("stopped")
+            .into_inner()
+    };
+
+    begun();
+    let refused = resume(false).await;
+    assert!(
+        refused
+            .message()
+            .contains("on its way back to the point p-1"),
+        "{refused:?}"
+    );
+    let saved = orders
+        .save(Request::new(proto::SaveRequest::default()))
+        .await
+        .expect_err("no point is taken of it");
+    assert!(
+        saved.message().contains("on its way back to the point p-1"),
+        "{saved:?}"
+    );
+    let stopped = stop(None).await;
+    assert_eq!(stopped.phase, i32::from(machine::Phase::Stopped));
+    assert!(stopped.faulted && !stopped.going_back, "{stopped:?}");
+    assert!(
+        stopped
+            .why_ended
+            .as_deref()
+            .is_some_and(|why| why.contains("was being taken back to the point p-1")),
+        "{stopped:?}"
+    );
+
+    begun();
+    let stopped = stop(Some("its disk did not go back")).await;
+    assert!(stopped.faulted && !stopped.going_back, "{stopped:?}");
+    assert_eq!(
+        stopped.why_ended.as_deref(),
+        Some("its disk did not go back")
+    );
+
+    begun();
+    let refused = resume(true).await;
+    assert!(
+        !refused.message().contains("on its way back"),
+        "called off: {refused:?}"
+    );
+    assert_eq!(why_ended(&orders).await.1, None);
+    let stopped = stop(None).await;
+    assert_eq!((stopped.why_ended, stopped.faulted), (None, false));
 }
 
 /// The phase the vmm says its machine is in, and why its last run ended by

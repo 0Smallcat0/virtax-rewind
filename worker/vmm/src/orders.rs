@@ -91,6 +91,9 @@ struct Held {
     why_ended: Option<String>,
     /// Whether that end was a fault.
     faulted: bool,
+    /// The point a way back was begun to and is not done: the machine's disks
+    /// may be there and its memory is not, so it does not run on.
+    going_back: Option<String>,
 }
 
 enum Holding {
@@ -146,6 +149,20 @@ fn with_msrs(answered: &mut proto::HoldingAnswer, msrs: Vec<u32>) {
     }
 }
 
+/// What the vmm says of a machine stopped halfway back to `point`.
+fn halfway(point: &str) -> String {
+    format!(
+        "it was being taken back to the point {point}, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on"
+    )
+}
+
+/// The refusal of an order that a machine halfway back to `point` cannot take.
+fn going_back(point: &str) -> Status {
+    Status::failed_precondition(format!(
+        "the machine is on its way back to the point {point}: its disks may be there and its memory is not"
+    ))
+}
+
 /// What the vmm says of a machine that switched itself off.
 const SWITCHED_OFF: &str = "the machine switched itself off";
 
@@ -194,6 +211,7 @@ fn busy(held: &Held) -> proto::Busy {
         reset: held.vm.as_ref().map_or_else(Vec::new, Vm::reset),
         why_ended: held.why_ended.clone(),
         faulted: held.faulted,
+        going_back: held.going_back.is_some(),
     }
 }
 
@@ -904,6 +922,7 @@ impl Shared {
         held.boots += 1;
         held.why_ended = None;
         held.faulted = false;
+        held.going_back = None;
         sized(held);
         let runtime = tokio::runtime::Handle::current();
         let shared = self.clone();
@@ -1242,6 +1261,7 @@ impl vmm_server::Vmm for Orders {
                 ending: false,
                 why_ended: None,
                 faulted: false,
+                going_back: None,
             };
             if let Some(sink) = &shared.telemetry {
                 sink.set_machine(Some(held.machine.id.as_str().to_owned()));
@@ -1427,9 +1447,8 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::StopRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        let grace = request
-            .into_inner()
-            .grace
+        let proto::StopRequest { grace, why } = request.into_inner();
+        let grace = grace
             .filter(|grace| grace.is_finite() && *grace > 0.0)
             .map(Duration::from_secs_f64);
         if let Some(grace) = grace
@@ -1437,7 +1456,7 @@ impl vmm_server::Vmm for Orders {
         {
             return Ok(answer);
         }
-        self.blocking(|shared| {
+        self.blocking(move |shared| {
             let mut holding = shared.settled("a stop");
             let Holding::Busy(held) = &mut *holding else {
                 return Err(unoccupied());
@@ -1453,6 +1472,12 @@ impl vmm_server::Vmm for Orders {
             }
             held.vm = None;
             held.phase = Phase::Stopped;
+            let halfway = held.going_back.take().map(|point| halfway(&point));
+            if let Some(why) = why.or(halfway) {
+                tracing::error!(machine = %held.machine.id, %why, "the machine is stopped for a fault");
+                held.why_ended = Some(why);
+                held.faulted = true;
+            }
             let reply = busy(held);
             shared.publish(&holding);
             Ok(Response::new(reply))
@@ -1493,15 +1518,22 @@ impl vmm_server::Vmm for Orders {
 
     async fn resume(
         &self,
-        _request: Request<proto::ResumeRequest>,
+        request: Request<proto::ResumeRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        self.blocking(|shared| {
+        let proto::ResumeRequest { call_off } = request.into_inner();
+        self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
                 return Err(unoccupied());
             };
             if held.ending {
                 return Err(ending());
+            }
+            if call_off {
+                held.going_back = None;
+            }
+            if let Some(point) = &held.going_back {
+                return Err(going_back(point));
             }
             let (Phase::Paused, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
@@ -1530,6 +1562,9 @@ impl vmm_server::Vmm for Orders {
             };
             if held.ending {
                 return Err(ending());
+            }
+            if let Some(point) = &held.going_back {
+                return Err(going_back(point));
             }
             let (Phase::Paused, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
@@ -1589,10 +1624,14 @@ impl vmm_server::Vmm for Orders {
             vm.check_rewind(&point)
                 .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
             if only_check {
-                return Ok(Response::new(busy(held)));
+                held.going_back = Some(point);
+                let reply = busy(held);
+                shared.publish(&holding);
+                return Ok(Response::new(reply));
             }
             match vm.go_back(&point, &held.fittings.boot) {
                 Ok(times) => {
+                    held.going_back = None;
                     // The machine is told to drop its side of these.
                     held.connections = crate::call::Connections::default();
                     tracing::info!(
@@ -1612,6 +1651,7 @@ impl vmm_server::Vmm for Orders {
                     held.phase = Phase::Stopped;
                     held.why_ended = Some(why.clone());
                     held.faulted = true;
+                    held.going_back = None;
                     shared.publish(&holding);
                     return Err(Status::data_loss(why));
                 }

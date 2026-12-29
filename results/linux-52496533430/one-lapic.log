@@ -1,0 +1,61 @@
+
+running 1 test
+the point: Mail { count: 86, errors: 0, code: 0, monotonic: 943214425, boottime: 943214476, tsc: 3910728012, wakes: 86, reads: 86, readers: [712, 725], writer: 130, wiped: 0, pairs: 0, hung: 0 }
+the point: root Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32546816, avail: 32550912, used: 32551488, position: Some(Position { next_avail: 64, next_used: 64 }) }], started_again: false })
+the point: data Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32563200, avail: 32567296, used: 32567872, position: Some(Position { next_avail: 1528, next_used: 1528 }) }], started_again: false })
+the point: work Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32571392, avail: 32575488, used: 32576064, position: Some(Position { next_avail: 844, next_used: 844 }) }], started_again: false })
+the point: vsock Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4294967296, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 38920192, avail: 38924288, used: 38924864, position: Some(Position { next_avail: 11, next_used: 11 }) }, Queue { size: 256, vector: 2, enabled: true, desc: 38928384, avail: 38932480, used: 38933056, position: Some(Position { next_avail: 36, next_used: 36 }) }, Queue { size: 256, vector: 3, enabled: true, desc: 38936576, avail: 38940672, used: 38941248, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+the point: balloon Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4831838240, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 128, vector: 1, enabled: true, desc: 31739904, avail: 31741952, used: 31742272, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 2, enabled: true, desc: 31748096, avail: 31750144, used: 31750464, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 3, enabled: true, desc: 31752192, avail: 31754240, used: 31754560, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+talk_ns 1 whole 23933549 24555274
+linux_ns 1 whole 0 1698 801129 4298666 1887262 180336 382702 35675356 -113644 173674235
+slow in round 2: Mail { count: 86, errors: 0, code: 0, monotonic: 943214425, boottime: 943214476, tsc: 3910728012, wakes: 86, reads: 86, readers: [712, 725], writer: 130, wiped: 0, pairs: 0, hung: 0 } -> Mail { count: 87, errors: 0, code: 0, monotonic: 974247163, boottime: 974247209, tsc: 3982103192, wakes: 87, reads: 88, readers: [724, 738], writer: 131, wiped: 0, pairs: 0, hung: 1 }
+slow: preemption_other went up by 5 in the last half
+slow: preemption_reported went up by 14 in the last half
+slow: req_event went up by 103 in the last half
+slow: irq_injections went up by 41 in the last half
+slow: insn_emulation went up by 18 in the last half
+slow: host_state_reload went up by 19 in the last half
+slow: irq_exits went up by 53 in the last half
+slow: irq_window_exits went up by 11 in the last half
+slow: exits went up by 945 in the last half
+slow: pf_fixed went up by 563 in the last half
+slow: pf_taken went up by 835 in the last half
+slow: pages_4k went up by 449 in the last half
+slow: remote_tlb_flush_requests went up by 114 in the last half
+slow: remote_tlb_flush went up by 114 in the last half
+slow: host interrupt RES Rescheduling interrupts went up by 16 in the last half
+slow: host interrupt CAL Function call interrupts went up by 41 in the last half
+slow: host interrupt HVS Hyper-V stimer0 interrupts went up by 319 in the last half
+slow: vm::rewind::lin 65448 ran 3986 us and waited 59 us of the last half
+slow: tokio-rt-worker 65449 ran 85 us and waited 55 us of the last half
+slow: tokio-rt-worker 65450 ran 24 us and waited 3 us of the last half
+slow: virtax-cpu-0 65454 ran 20810 us and waited 192 us of the last half
+slow: vm::rewind::lin 65456 ran 122 us and waited 12 us of the last half
+slow: vm::rewind::lin 65457 ran 114 us and waited 1 us of the last half
+slow: vm::rewind::lin 65458 ran 192 us and waited 0 us of the last half
+slow: vm::rewind::lin 65459 ran 173 us and waited 0 us of the last half
+slow: virtax-block 65499 ran 1343 us and waited 7 us of the last half
+slow: virtax-vsock 65501 ran 267 us and waited 5 us of the last half
+talk_ns 2 whole 32471208 23025594
+linux_ns 2 whole 1 927 505595 6486454 1924581 150977 438089 44618897 -80553 380650618
+talk_ns 3 whole 16747173 11046518
+linux_ns 3 whole 1 797 488673 3129382 1969183 161832 440485 21270087 -26009 590949789
+talk_ns 4 whole 8935472 11435803
+linux_ns 4 whole 1 871 493947 5311192 2004574 145198 401306 11701439 -71808 766341786
+talk_ns 5 whole 1781197 10655164
+linux_ns 5 whole 0 830 466659 2612340 1915213 125725 364749 5709855 -57465 917758814
+
+thread 'vm::rewind::linux_tests::rewind_linux' (65448) panicked at worker/vmm/src/vm/rewind_test.rs:238:5:
+
+lapic[0xa0] 0x10 -> 0x20 in round 6
+saved state in round 6
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::rewind_linux ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::rewind_linux
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 360 filtered out; finished in 4.30s
+

@@ -2,6 +2,7 @@
 //! what the worker orders and in which order, and what it refuses.
 
 use super::alter::did_of;
+use super::ended_starting::called_off;
 use super::*;
 use crate::work::rewind::{NotBack, Rewound};
 
@@ -257,4 +258,273 @@ async fn a_storage_server_of_a_build_before_is_given_no_order() {
         (0, vec![])
     );
     bench.end().await;
+}
+
+async fn disk_went_back(here: &Mutex<Here>) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while here.lock().unwrap().rewound.is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the disk is ordered back");
+}
+
+/// What the vmm of `id` keeps, there after the worker let that vmm go too.
+/// Whether it ran its machine is said from now on.
+fn vmm_of(processes: &FakeProcesses, id: &str) -> Arc<Mutex<Held>> {
+    let running = processes.running.lock().unwrap();
+    let kept = running.values().find_map(|(_, vmm)| {
+        let mut held = vmm.0.lock().unwrap();
+        held.holding.as_ref().filter(|(of, _)| of.id == id)?;
+        held.ran = false;
+        Some(Arc::clone(&vmm.0))
+    });
+    kept.expect("a vmm holds the machine")
+}
+
+/// Waits until the cluster has `id` as stopped: its vmm never ran it on, with
+/// its memory of after the point over a disk that may be at the point.
+async fn ends_and_never_ran(local: &Arc<Local>, vmm: &Mutex<Held>, id: &str) {
+    want(local, phase_of(id, Phase::Stopped)).await;
+    let held = vmm.lock().unwrap();
+    assert!(!held.ran, "it ran on");
+    assert!(
+        !held.did.iter().any(|did| matches!(
+            did,
+            Did::AskedBack {
+                only_check: false,
+                ..
+            }
+        )),
+        "its memory was never taken back"
+    );
+}
+
+fn ended(answer: Result<Rewound, NotBack>) -> String {
+    match answer {
+        Err(NotBack::Ended(why)) => {
+            assert!(why.contains("so it was ended"), "{why}");
+            why
+        }
+        other => panic!("not ended: {other:?}"),
+    }
+}
+
+/// The storage server takes the disk back and dies before it says so: nobody
+/// knows whether the disk went back, so the machine does not run on.
+#[tokio::test]
+async fn a_storage_server_that_dies_before_it_answers_ends_the_machine() {
+    let bench = bench().await;
+    runs(&bench, "m-cut").await;
+    captured(&bench, "m-cut", "p").await;
+    let vmm = vmm_of(&bench.processes, "m-cut");
+    bench.here.lock().unwrap().dies_after_rewind = true;
+    let here = bench.here.clone();
+    let dies = async {
+        disk_went_back(&here).await;
+        here.lock().unwrap().dies_after_rewind = false;
+        restart_storage(&here);
+    };
+    let (answer, ()) = tokio::join!(rewound(&bench, "m-cut", "p"), dies);
+    ended(answer);
+    ends_and_never_ran(&bench.local, &vmm, "m-cut").await;
+    bench.end().await;
+}
+
+/// The storage server fails while it takes the only disk back, as when what
+/// carries the order out panics, and does not say that the disk is as it was:
+/// the machine is ended, and the cluster is told why.
+#[tokio::test]
+async fn a_disk_that_failed_on_its_way_back_ends_the_machine_and_says_why() {
+    let bench = bench().await;
+    bench.local.at_the_eleventh_rules();
+    runs(&bench, "m-failed").await;
+    captured(&bench, "m-failed", "p").await;
+    let vmm = vmm_of(&bench.processes, "m-failed");
+    let volume = String::from("m-failed.root");
+    bench.here.lock().unwrap().fails_rewind.insert(volume);
+    let why = ended(rewound(&bench, "m-failed", "p").await);
+    assert!(why.contains("failed while carrying it out"), "{why}");
+    ends_and_never_ran(&bench.local, &vmm, "m-failed").await;
+    let id = MachineId::from("m-failed");
+    let since = Instant::now();
+    loop {
+        let said = called_off(&bench.local, &id);
+        if let Some((doing, said)) = said.first() {
+            assert_eq!((*doing, said), (crate::state::Doing::Run, &why));
+            break;
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(20),
+            "the cluster is told why it ended"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    bench.end().await;
+}
+
+/// The vmm of a machine that did not go back whole does not stop it at once:
+/// it stays held still, and is stopped at a later look.
+#[tokio::test]
+async fn a_machine_not_back_whole_whose_vmm_fails_to_stop_it_never_runs_on() {
+    let bench = bench().await;
+    runs(&bench, "m-stop").await;
+    captured(&bench, "m-stop", "p").await;
+    let volume = String::from("m-stop.root");
+    bench.here.lock().unwrap().fails_rewind.insert(volume);
+    let vmm = vmm_of(&bench.processes, "m-stop");
+    vmm.lock().unwrap().fails_stops = 2;
+    ended(rewound(&bench, "m-stop", "p").await);
+    ends_and_never_ran(&bench.local, &vmm, "m-stop").await;
+    assert_eq!(vmm.lock().unwrap().fails_stops, 0, "it was asked again");
+    bench.end().await;
+}
+
+/// The worker dies after the disk went back and before the memory did. The
+/// worker started again finds the machine held still, and ends it.
+#[tokio::test]
+async fn a_worker_started_again_ends_a_machine_left_halfway_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let local = Arc::new(
+        Local::open(
+            "worker-0".into(),
+            directory.path().join("record.json"),
+            || State::new(64 * MIB, Vec::new()),
+        )
+        .unwrap(),
+    );
+    let stop = CancellationToken::new();
+    let link_at = directory.path().join("link.sock");
+    let here: Arc<Mutex<Here>> = Arc::default();
+    here.lock().unwrap().rewinds = true;
+    let storage = FakeStorage {
+        cluster: local.clone(),
+        kept: Arc::default(),
+        here: here.clone(),
+        lives: Arc::default(),
+    };
+    let (at, serving_stop) = (link_at.clone(), stop.clone());
+    tokio::spawn(async move {
+        virtax_program::serve_unix(
+            tonic::transport::Server::builder().add_service(StorageLinkServer::new(storage)),
+            &at,
+            serving_stop,
+        )
+        .await
+    });
+    let processes = Arc::new(FakeProcesses {
+        serving: Some(tokio::runtime::Handle::current()),
+        ..FakeProcesses::default()
+    });
+    let memory = FakeMemory::default();
+    // One worker on a runtime of its own, which ends as a killed process does.
+    let start = || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (peers, asked) = crate::peers::peers();
+        let asking = peers.asking();
+        let entered = runtime.enter();
+        let worker = Worker::new(Parts {
+            cluster: local.clone(),
+            link: Link::open(link_at.clone(), local.clone()),
+            memory: Arc::new(memory.clone()),
+            processes: processes.clone(),
+            paths: Paths {
+                vmm: "virtax-vmm".into(),
+                vmms: directory.path().join("vmm"),
+                blocks: directory.path().join("blocks.sock"),
+                held: directory.path().join("held.json"),
+                taps: "vx".into(),
+            },
+            spare: 0,
+            sockets: Sockets::default(),
+            maker: None,
+            network: None,
+            nets: nets(),
+        })
+        .unwrap()
+        .answering(asked);
+        runtime.spawn(worker.work(stop.clone()));
+        drop(entered);
+        (runtime, asking)
+    };
+    let (first, asking) = start();
+    want(
+        &local,
+        Want::Volume {
+            volume: "m.root".into(),
+            size: 64 * MIB,
+            over: Vec::new(),
+        },
+    )
+    .await;
+    want(
+        &local,
+        Want::Create {
+            machine: "m".into(),
+            shape: Shape {
+                cpus: 1,
+                memory: 64 * MIB,
+                boot: "root".into(),
+                nets: eth0("10.64.0.3"),
+            },
+            boot: Boot::Kernel {
+                kernel: "/kernel".into(),
+                command_line: String::new(),
+                assets: None,
+            },
+            disks: vec![Disk {
+                name: "root".into(),
+                volume: "m.root".into(),
+            }],
+            begin: None,
+        },
+    )
+    .await;
+    want(&local, phase_of("m", Phase::Running)).await;
+    want(
+        &local,
+        Want::Capture {
+            machine: "m".into(),
+            point: "p".into(),
+        },
+    )
+    .await;
+    want(&local, until(Awaited::Ready { point: "p".into() })).await;
+    let vmm = vmm_of(&processes, "m");
+    here.lock().unwrap().dies_after_rewind = true;
+    let (back, _went) = tokio::sync::oneshot::channel();
+    let (answer, _) = tokio::sync::oneshot::channel();
+    asking
+        .send(crate::peers::Asking {
+            asked: crate::peers::Asked::Rewind {
+                machine: "m".into(),
+                point: "p".into(),
+                back,
+            },
+            answer,
+            since: Instant::now(),
+        })
+        .await
+        .expect("the worker takes what it is asked");
+    disk_went_back(&here).await;
+    first.shutdown_background();
+    let paused = i32::from(machine::Phase::Paused);
+    let phase = |held: &Held| held.holding.as_ref().map(|(_, phase)| *phase);
+    assert_eq!(phase(&vmm.lock().unwrap()), Some(paused));
+    here.lock().unwrap().dies_after_rewind = false;
+
+    let (second, _asking) = start();
+    ends_and_never_ran(&local, &vmm, "m").await;
+    let why = vmm.lock().unwrap().why_ended.clone();
+    assert!(
+        why.is_some_and(|why| why.contains("on its way back to a point")),
+        "its vmm says why it ended"
+    );
+    second.shutdown_background();
+    stop.cancel();
 }

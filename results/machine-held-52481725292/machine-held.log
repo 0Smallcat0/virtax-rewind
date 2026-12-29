@@ -1,0 +1,54 @@
+│ Waiting for the disk dsk_a7534cf02af30683d687…
+The disk dsk_a7534cf02af30683d687 is ready.
+│ Waiting for the machine mch_727da3685a7a22832e48 to be running…
+          ID: mch_727da3685a7a22832e48
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_a7534cf02af30683d687
+              eth0  net  net_f3c93e89ef4af234f454  10.64.0.2  out: everything
+     Command: sleep 1000000
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+the disks are at rest: 2561 lines of hashes, f53894f60ffa44276cb466f6debf9a6349d6cfd39b55d7026b3154ac42740385  -
+│ Waiting for the point pnt_a12814feec1a4d31c6d0…
+The point pnt_a12814feec1a4d31c6d0 is ready.
+the storage server is 9116, its pool on /dev/mapper/cow-root 252:0  
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 1: 8 reads and 4 writes under way, back after 5015 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 2: 20 reads and 4 writes under way, back after 1578 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 3: 15 reads and 6 writes under way, back after 4197 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 4: 8 reads and 4 writes under way, back after 4419 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 5: 16 reads and 4 writes under way, back after 1570 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 6: 6 reads and 4 writes under way, back after 4176 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 7: 20 reads and 4 writes under way, back after 1566 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 8: 11 reads and 5 writes under way, back after 3765 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 9: 4 reads and 4 writes under way, back after 3948 ms, every block and the memory are the point's
+252:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 10: 10 reads and 4 writes under way, back after 3660 ms, every block and the memory are the point's
+stopped 1: 15 reads and 4 writes under way, back after 1552 ms, every block and the memory are the point's
+stopped 2: 19 reads and 6 writes under way, back after 1547 ms, every block and the memory are the point's
+stopped 3: 18 reads and 4 writes under way, back after 1548 ms, every block and the memory are the point's
+stopped 4: 21 reads and 6 writes under way, back after 1548 ms, every block and the memory are the point's
+stopped 5: 19 reads and 4 writes under way, back after 1547 ms, every block and the memory are the point's
+stopped 6: 24 reads and 4 writes under way, back after 1547 ms, every block and the memory are the point's
+stopped 7: 18 reads and 5 writes under way, back after 1548 ms, every block and the memory are the point's
+stopped 8: 21 reads and 4 writes under way, back after 1546 ms, every block and the memory are the point's
+stopped 9: 16 reads and 4 writes under way, back after 1548 ms, every block and the memory are the point's
+stopped 10: 20 reads and 5 writes under way, back after 1545 ms, every block and the memory are the point's
+the VMM 9305 is this tree's
+the VMM 9315 is this tree's
+the VMM 9391 is this tree's
+PROVED machine-held

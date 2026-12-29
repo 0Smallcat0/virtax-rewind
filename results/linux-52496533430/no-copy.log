@@ -1,0 +1,41 @@
+
+running 1 test
+the point: Mail { count: 82, errors: 0, code: 0, monotonic: 944743559, boottime: 944743591, tsc: 3905583590, wakes: 82, reads: 83, readers: [690, 692], writer: 122, wiped: 0, pairs: 0, hung: 0 }
+the point: root Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32579584, avail: 32583680, used: 32584256, position: Some(Position { next_avail: 64, next_used: 64 }) }], started_again: false })
+the point: data Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32587776, avail: 32591872, used: 32592448, position: Some(Position { next_avail: 1470, next_used: 1470 }) }], started_again: false })
+the point: work Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32595968, avail: 32600064, used: 32600640, position: Some(Position { next_avail: 796, next_used: 796 }) }], started_again: false })
+the point: vsock Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4294967296, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 38543360, avail: 38547456, used: 38548032, position: Some(Position { next_avail: 11, next_used: 11 }) }, Queue { size: 256, vector: 2, enabled: true, desc: 38551552, avail: 38555648, used: 38556224, position: Some(Position { next_avail: 36, next_used: 36 }) }, Queue { size: 256, vector: 3, enabled: true, desc: 38559744, avail: 38563840, used: 38564416, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+the point: balloon Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4831838240, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 128, vector: 1, enabled: true, desc: 31772672, avail: 31774720, used: 31775040, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 2, enabled: true, desc: 31780864, avail: 31782912, used: 31783232, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 3, enabled: true, desc: 31784960, avail: 31787008, used: 31787328, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+talk_ns 1 whole 23974834 24023686
+linux_ns 1 whole 0 1651 409669 4243101 2054363 154279 396736 36848441 -10225 164900168
+talk_ns 2 whole 23140133 25263907
+linux_ns 2 whole 1 936 520757 6780800 2052959 148829 475238 35946217 -74166 369918147
+
+thread 'vm::rewind::linux_tests::rewind_linux' (64938) panicked at worker/vmm/src/vm/rewind_linux_test.rs:936:13:
+1438 pages differ in round 3:
+module page 0x103e000 byte 0xa48 0x0 -> 0x2 and 14 more
+module page 0x1068000 byte 0x3c9 0x9e -> 0xb4 and 7 more
+module page 0x1069000 byte 0x40 0x1 -> 0x0 and 19 more
+module page 0x106a000 byte 0x20 0x1d -> 0x91 and 7 more
+module page 0x106b000 byte 0x218 0x9c -> 0x8 and 29 more
+module page 0x107c000 byte 0x302 0x0 -> 0x10 and 25 more
+vmm page 0x103e000 byte 0xa48 0x0 -> 0x2 and 14 more
+vmm page 0x1068000 byte 0x3c9 0x9e -> 0xb4 and 7 more
+vmm page 0x1069000 byte 0x40 0x1 -> 0x0 and 19 more
+vmm page 0x106a000 byte 0x20 0x1d -> 0x91 and 7 more
+vmm page 0x106b000 byte 0x218 0x9c -> 0x8 and 29 more
+vmm page 0x107c000 byte 0x302 0x0 -> 0x10 and 25 more
+module page 0x116e000 byte 0x641 0x39 -> 0x63 and 2 more
+module page 0x1171000 byte 0x2b8 0x13 -> 0x14 and 5 more
+module page 0x1174000 byte 0x18 0x70 -> 0xcf and 0 more
+vmm page 0x116e000 byte 0x641 0x39 -> 0x63 and 2 more
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::rewind_linux ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::rewind_linux
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 360 filtered out; finished in 4.50s
+

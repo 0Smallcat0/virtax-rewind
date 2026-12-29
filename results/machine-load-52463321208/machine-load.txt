@@ -1,8 +1,0 @@
-100 rewinds in the middle of work, none missed
-sectors_written least 2048.0, median 16400.0, 95th percentile 252112.0, most 298272.0
-mib_taken least 1126.0, median 3266.0, 95th percentile 12054.0, most 130410.0
-mib_given least 1125.0, median 3063.5, 95th percentile 9618.0, most 130380.0
-answers_ms least 165.4, median 183.6, 95th percentile 204.7, most 240.0
-held_still_us least 21575.0, median 25139.0, 95th percentile 34816.0, most 39466.0
-disks_us least 358.0, median 526.5, 95th percentile 1103.0, most 1331.0
-memory_us least 17946.0, median 20529.0, 95th percentile 30671.0, most 35396.0

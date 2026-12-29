@@ -54,6 +54,20 @@ MUTATIONS = {
         "machine-held",
         "FAILED: .*: (the (disks|memory) (are|is) not the point's|the machine does not answer)",
     ),
+    "mark": (
+        "worker/vmm/src/orders.rs",
+        "                held.going_back = Some(point);\n",
+        "                let _ = point;\n",
+        "machine-cut",
+        "FAILED: the storage server .*, the worker killed, .*: it ran on",
+    ),
+    "unknown": (
+        "worker/bin/src/work/rewind.rs",
+        "let untouched = at == 0 && heard.read(|heard| heard.not_rewound.contains(volume));",
+        "let untouched = at == 0;",
+        "machine-cut",
+        "FAILED: the storage server .*, the storage killed, .*: it ran on",
+    ),
 }
 
 

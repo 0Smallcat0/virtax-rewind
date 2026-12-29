@@ -8,8 +8,8 @@ use virtax_machine::VolumeName;
 
 use crate::blocks::Blocks;
 use crate::engine::{
-    AnyLayer, DropFor, Engine, EngineError, LayerName, LocalLayer, PointId, PoolName, Refused,
-    SeenFile, Tail, Told,
+    AnyLayer, DropFor, Engine, EngineError, LayerName, LocalLayer, NotRewound, PointId, PoolName,
+    Refused, SeenFile, Tail, Told,
 };
 use crate::link::Link;
 use crate::memory::Module;
@@ -371,6 +371,8 @@ fn only_a_hand_in_s_write_answered_enospc_is_no_room() {
 enum Failed {
     #[error(transparent)]
     Engine(#[from] EngineError),
+    #[error(transparent)]
+    Rewind(#[from] NotRewound),
     #[error("the host module's storage device refused")]
     Module(#[source] std::io::Error),
     #[error(
@@ -609,6 +611,11 @@ impl Orders {
                 }
                 Ok(Err(error)) if matches!(job, Job::Bring(_)) && no_room(&error) => {
                     self.link.failed_for_room(job.ordered(), causes(&error));
+                }
+                Ok(Err(
+                    error @ (Failed::Running { .. } | Failed::Rewind(NotRewound::Untouched(_))),
+                )) => {
+                    self.link.failed_untouched(job.ordered(), causes(&error));
                 }
                 Ok(Err(error)) => self.link.failed_as(
                     job.ordered(),
@@ -1034,12 +1041,30 @@ mod tests {
                 "{}",
                 failed.why
             );
+            assert!(!failed.untouched, "nobody knows what it changed");
             assert!(matches!(
                 failed.order.and_then(|order| order.order),
                 Some(crate::ordered::Order::Save(_))
             ));
         }
         assert!(orders.queues().is_empty(), "nothing waits behind the panic");
+
+        // A rewind refused before anything of the disk changed says so.
+        let volume = VolumeName::from("v-cold");
+        orders.order(Order::Rewind {
+            volume: volume.clone(),
+            live: LayerName::from("v-cold-0"),
+        });
+        while link.failures().len() < 3 {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "answered: {:?}",
+                link.failures()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let refused = link.failures().pop().unwrap();
+        assert!(refused.untouched, "{}", refused.why);
     }
 
     struct HeldWhole;

@@ -483,6 +483,10 @@ pub struct Heard {
     /// The live layer each volume was last told rewound in, since it was last
     /// ordered.
     pub rewound: BTreeMap<VolumeName, LayerName>,
+    /// The volumes whose rewind the storage server refused before it changed
+    /// anything of them, since it was last ordered. One that failed any other
+    /// way, or whose answer never came, may have gone back.
+    pub not_rewound: BTreeSet<VolumeName>,
     /// How far each layer or point's state ordered pinned is on this worker's
     /// own disk, as the storage server last told it on this link.
     pub pinned: BTreeMap<crate::state::AnyLayer, PinnedHere>,
@@ -1409,6 +1413,7 @@ impl Link {
             }),
             Order::Rewind { volume, .. } => self.heard.change(|heard| {
                 heard.rewound.remove(volume);
+                heard.not_rewound.remove(volume);
             }),
             Order::Freeze { .. }
             | Order::Save(_)
@@ -1765,6 +1770,11 @@ async fn hear<C: Cluster>(
                             && failed.no_room
                         {
                             heard.no_room.extend(layers.iter().cloned());
+                        }
+                        if let Order::Rewind { volume, .. } = &order
+                            && failed.untouched
+                        {
+                            heard.not_rewound.insert(volume.clone());
                         }
                         heard.failed.push((order, failed.why));
                     });

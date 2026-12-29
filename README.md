@@ -4,7 +4,7 @@
 $ POINT=$(vx machine capture $M --name before --json | jq -r .id)
 $ vx machine exec $M -- sh -c "rm -rf /var/lib/postgresql/*; pkill -9 postgres"
 $ vx machine rewind $M $POINT
-The machine mch_b15542ff4bce4a3c110a is back at the point pnt_168d746c9a2fb6164ebf. It was held still for 10.6 ms.
+The machine mch_1dff87875f8652d6d3f1 is back at the point pnt_eb2b488493f26ce015f8. It was held still for 12.1 ms.
 ```
 
 The database is there again and its web server answers with the rows of the
@@ -22,20 +22,21 @@ goes back:
 | TCP connections | Go on where neither end has moved since the point; the others are reset |
 | Anything that cannot go back | Refused with a sentence that says why, and the machine runs on |
 
-From the command until a public port gives the point's answer again, both ways
-taking turns on [one hosted runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52463298582)
-(Xeon 8370C), 60 times each, asked every 4 ms from outside
-([raw times](results/machine-rate-52463298582/machine-rate.csv)):
+From the command until a public port gives the point's answer again, the ways
+taking turns on [one hosted runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481717066)
+(Xeon 8573C), 60 times each, asked every 4 ms from outside
+([raw times](results/machine-rate-52481717066/machine-rate.csv)):
 
 | Median (95th percentile), ms | 1 MiB written since | 64 MiB written since |
 | --- | ---: | ---: |
-| `vx machine rewind` | **50.8** (61.1) | **68.3** (83.4) |
-| v0.1.25: copy of the disk, machine from the point, port routed to it | 145.9 (160.7) | 129.1 (143.5) |
+| `vx machine rewind` | **51.7** (62.0) | **63.7** (93.3) |
+| v0.1.25, as documented: copy of the disk, machine from the point, port routed to it | 135.1 (153.4) | 371.6 (441.6) |
+| The same with the copy made before the clock starts | 124.1 (143.7) | 152.3 (333.1) |
 
-As much was written to memory as to disk. Of the 50.8 ms the command takes
-14.7, and in 6.0 of those the machine is held still: 0.3 for the disk and 3.5
-for the memory. The rest passes until the web server in the machine has
-answered.
+Which disk is the point's is looked up before the clock starts too. As much was
+written to memory as to disk. Of the 51.7 ms the command takes 13.9, and in 5.9
+of those the machine is held still: 0.3 for the disk and 3.5 for the memory. The
+rest passes until the web server in the machine has answered.
 
 The [demo](rewind-ci/demo.sh) is a shop on Postgres that loses its database.
 [REWIND.md](REWIND.md#a-machine-on-a-server) has the order of the steps between
@@ -48,11 +49,17 @@ A machine goes back to the last point taken of it, and to no earlier one. It
 does so while its memory still lies over that point: not once it has moved,
 hibernated or been started again, or its worker's program has. Its processors,
 memory, disks and nets have to be those of the point. A machine that boots from
-firmware, or that has room to be given more memory or processors, is refused.
+firmware, that has room to be given more memory or processors, or that is set up
+to run machines of its own, is refused.
 
-A server on which a machine went back must not be given the older release again
-while that machine's disks are on it: v0.1.25 does not know the record that
-takes a disk back. The command is in `vx` and the Rust SDK, not in the others.
+Should the VMM, the worker or the storage server die while a machine goes back,
+the machine is ended and says why. It then starts again from its disks, each of
+them at the point or as it was before.
+
+Every server of a cluster has to run this build before a machine goes back on
+one of them, and none may be given the older release again while there are disks
+of such a machine: v0.1.25 does not know the record that takes a disk back, and
+loses what was written after it. The command is in `vx` and the Rust SDK, not in the others.
 
 ## The proofs on a server
 
@@ -61,11 +68,12 @@ of one with them and uses `vx`. The logs and raw files are beside each run.
 
 | Proof | Result |
 | --- | --- |
-| [machine-rewind · back whole](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52463307391) | A machine with a web server is wrecked and taken back, then 20 times more. [Compared with the point](results/machine-rewind-52463307391/machine-rewind.log): every block of its disk, files held in memory, the running programs, what `vx machine get` says, the VMM process, the answer at the public port. Then every refusal is asked for: a point of another machine, an earlier point, a disk plugged in since, a stopped machine, one started again. Each says why, and the machine runs on. |
-| [machine-load · 1,000 times at work](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52455708106) | 1,000 of 1,000 with Postgres under pgbench, two processors, 64 MiB of its disk and 64 MiB of its memory being written over, and eight callers outside sending and taking bytes. Each time those, the rows and the programs running are the point's; every 100th time every block of the disk is. At the end `e2fsck` finds nothing wrong. Held still for [24.7 ms in the median, 43.6 at most](results/machine-load-52455708106/machine-load.csv). |
-| [machine-held · writes held back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52463315756) | The disk of the storage server is slowed to 250 kB/s, or the storage server stopped, while [9 to 30 reads and writes](results/machine-held-52463315756/machine-held.log) of the machine are under way. The rewind waits for them, 20 of 20 times, and both then and a second later every block of the disk and the 200 MiB of memory the reads could land in are the point's. |
-| machine-mutant · each step taken out | With [the steps](rewind-ci/mutate.py) for [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52453783958), [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52453782513), [the devices](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52453781938), [the processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52453782257) and [the new random numbers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52457714177) taken out one by one, machine-rewind fails each time: the disks are not the point's, the machine does not answer (three times), no new random numbers are given. Without [the wait for what is under way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52467678294), machine-held fails in its first round: a late read has landed in the machine's memory. The storage server and the VMM each wait by themselves, so that one takes the wait out of both; without the storage server's alone the VMM's still holds. |
-| [machine-demo · the shop](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52438583842) | [The recording](results/machine-demo-52438583842/demo-1.cast) of the demo above: 139 ms from the command to the shop's right answer. |
+| [machine-rewind · back whole](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481681428) | A machine with a web server is wrecked and taken back, then 20 times more. [Compared with the point](results/machine-rewind-52481681428/machine-rewind.log): every block of its disk, files held in memory, the running programs, what `vx machine get` says, the VMM process, the answer at the public port. Then every refusal is asked for: a point of another machine, an earlier point, a disk plugged in since, a stopped machine, one started again. Each says why, and the machine runs on. |
+| [machine-load · 1,000 times at work](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945) | 1,000 of 1,000 with Postgres under pgbench, two processors, 64 MiB of its disk and 64 MiB of its memory being written over, and eight callers outside sending and taking bytes. Each time those, the rows and the programs running are the point's; every 100th time every block of the disk is. At the end another machine mounts a copy of its disk, which plays the journal, and `e2fsck` then finds nothing wrong. Held still for [27.4 ms in the median, 50.9 at most](results/machine-load-52481720945/machine-load.csv). |
+| [machine-held · writes held back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481725292) | The disk of the storage server is slowed to 250 kB/s, or the storage server stopped, while [8 to 28 reads and writes](results/machine-held-52481725292/machine-held.log) of the machine are under way. The rewind waits for them, 20 of 20 times, and both then and a second later every block of the disk and the 200 MiB of memory the reads could land in are the point's. |
+| [machine-cut · a program dies on the way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493816780) | The worker's program or the storage server is killed while a rewind is under way. [Twelve times](results/machine-cut-52493816780/machine-cut.log) with the step between the disks and the memory held open, six of them with the first disk back and the second not: the machine is ended, says why, and starts again from its disks; where no disk had been told to go back, it runs on as it was. Then 40 times at any moment. In [three](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493812203) [such runs](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493807459) no machine ran on with a memory that was not that of its disks. |
+| machine-mutant · each step taken out | With [the steps](rewind-ci/mutate.py) for [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493835432), [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493840302), [the devices](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493844929), [the processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493849396) and [the new random numbers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493854063) taken out one by one, machine-rewind fails each time: the disks are not the point's, the machine does not answer (three times), no new random numbers are given. Without [the wait for what is under way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493859082), machine-held fails in its first round: a file in the machine can no longer be read. The storage server and the VMM each wait by themselves, so that one takes the wait out of both; without the storage server's alone the VMM's still holds. Without [the mark on a machine half gone back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493863721), or with [an order whose end is not known taken for one that did nothing](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493868376), machine-cut fails: the machine runs on. |
+| [machine-demo · the shop](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52497234371) | [The recording](results/machine-demo-52497234371/demo-1.cast) of the demo above: 23 ms for the command, 161 ms from the command to the shop's right answer; in [two](results/machine-demo-52497234371/demo-2.txt) [more takes](results/machine-demo-52497234371/demo-3.txt) 24 and 164, 25 and 197. |
 
 That all of the memory and every saved field of the processors and devices are
 the point's is compared in the proofs of the session below, which the machine on
@@ -85,39 +93,41 @@ around it.
 
 A 512 MiB Linux guest is taken back to a point and told to write some pages.
 The time runs from the call until the guest has written them. All of it is
-[one run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402574236)
-on one hosted runner (AMD EPYC 7763), the ways taking turns, 150 to 294 times
-each; the [raw times](results/rate-52402574236/rate.csv) are here.
+[one run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481712607)
+on one hosted runner (AMD EPYC 9V74), the ways taking turns, 150 to 294 times
+each; the [raw times](results/rate-52481712607/rate.csv) are here.
 
 | Median (95th percentile), ms | 16 pages | 512 pages | 8,192 pages |
 | --- | ---: | ---: | ---: |
-| Rewind in place | **1.0** (3.5) | **1.5** (11.8) | **6.4** (7.1) |
-| Rewind in place, no page kept | 8.1 (12.6) | 17.0 (21.4) | 124 (131) |
-| v0.1.25: a machine built beforehand, given the point's state | 6.5 (11.6) | 14.8 (20.4) | 120 (198) |
-| v0.1.25: a machine started from the point | 15.8 (20.8) | 23.0 (27.1) | 127 (204) |
+| Rewind in place | **0.9** (2.6) | **1.4** (8.4) | **5.5** (9.6) |
+| Rewind in place, no page kept | 7.7 (10.3) | 16.1 (21.2) | 102 (106) |
+| v0.1.25: a machine built beforehand, given the point's state | 5.0 (9.8) | 11.3 (54.3) | 94 (176) |
+| v0.1.25: a machine started from the point | 11.4 (15.4) | 18.0 (42.4) | 100 (181) |
 
-| Such rounds in a second | 16 pages | 512 pages | 8,192 pages |
+| Such rounds in a second, until the pages are written | 16 pages | 512 pages | 8,192 pages |
 | --- | ---: | ---: | ---: |
-| Rewind in place | **741** | **314** | **72** |
-| A machine built beforehand | 45 | 33 | 7 |
-| A machine started | 32 | 26 | 6 |
+| Rewind in place | **910** | **409** | **83** |
+| A machine built beforehand | 52 | 34 | 8 |
+| A machine started | 39 | 28 | 8 |
 
-Two more runs of the same code gave 750, 282 and 89 rewinds a second
-([Xeon 8573C](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402558045))
-and 598, 277 and 81
-([Xeon 6975P-C](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402605861)),
-against 40, 33 and 9, and 33, 26 and 6 machines started.
+Counted on until the disk has answered a request of the guest as well:
 
-A machine that was started has to be ended before the next round, about 15 ms,
-which counts in the second table and not in the first. Building one beforehand
-is in neither.
+| Rounds in a second, until the disk has answered | 16 pages | 512 pages | 8,192 pages |
+| --- | ---: | ---: | ---: |
+| Rewind in place | **641** | **353** | **78** |
+| A machine built beforehand | 42 | 30 | 8 |
+| A machine started | 35 | 26 | 8 |
+
+A machine that was started has to be ended before the next round, 13 to 17 ms,
+which counts in the rounds a second and not in the first table. Building one
+beforehand is in none of them.
 
 Most of a round is not the way back but what follows it: every page the guest
 writes again leaves the guest, faults in the module and is copied, about 15 µs
 each on these runners, which are virtual machines themselves. That holds for a
 new machine as for dropped pages. So the pages a guest writes in every round
 [stay its own](worker/vmm/src/vm/kept.rs) and get the point's bytes copied over
-them. The first rounds after a change of work pay in full, up to 0.3 s once for
+them. The first rounds after a change of work pay in full, up to 0.24 s once for
 8,192 pages. The work changes six times for each size in this run, and the 95th
 percentile at 512 pages shows it. A guest that never does the same twice gains
 nothing from this and stays at the second row.
@@ -128,12 +138,12 @@ Every row is one run on a hosted GitHub runner, with its raw files here.
 
 | Proof | Result |
 | --- | --- |
-| [linux · the Linux guest](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402672197) | Kernel 6.8 with an Alpine root, one processor, 512 MiB, its three disks, vsock, timer and console in use. [7,200 of 7,200 rewinds](results/linux-52402672197/linux.csv): 2,200 with every page in both views, every saved field and every sector of the disk compared, 100 of them with a disk request held in flight and 100 just after the guest had wiped its own disk; then 5,000 without a comparison. All of the guest's processes went on each time, after 76 and 67 ms in the first two rounds, when the guest faults on every page it writes, and within 35 ms in all others; 100 ms is a failure. The disk after the last compared one [has the hash of the point's](results/linux-52402672197/disk.txt), and `e2fsck` replays its journal and sets the counts of free blocks and inodes right, as after a power cut; a second pass finds nothing wrong. Eight mutations, each with one step taken out, fail with the expected words. The same on [another AMD](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402657279) and on [an Intel runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402642687): all 7,200 within 35 and 38 ms. |
-| linux · connections over vsock | In the same runs, [every round](results/linux-52402672197/vsock.csv): a program on the host reads an answer again that was unread at the point, asks on over the same connection and gets the answer that follows from the point's state, within 42 ms at most. A stream that had filled its window at the point goes on with the right numbers, a connection opened since is reset, and a new one is taken. Without putting the connections back the first round fails. |
-| linux · several processors | The same proof with [two](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402686995) and with [four processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402702042): 7,200 of 7,200 each, within 43 and 69 ms. Putting back only the first processor fails. |
-| [c · every field](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402767756) | 10,000 of 10,000 rewinds of a [small guest](rewind-ci/counter.S) ([all of them](results/c-52402767756/c.csv)): all memory equal in both views, every saved field equal but the clocks, an interrupt pending at the point delivered once each time, no descriptor or thread left behind. Six mutations fail as expected. |
+| [linux · the Linux guest](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496533430) | Kernel 6.8 with an Alpine root, one processor, 512 MiB, its three disks, vsock, timer and console in use. [7,200 of 7,200 rewinds](results/linux-52496533430/linux.csv): 2,200 with every page in both views, every saved field and every sector of the disk compared, 100 of them with a disk request held in flight and 100 just after the guest had wiped its own disk; then 5,000 without a comparison. All of the guest's processes went on each time, after 58 ms in each of the first two rounds, when the guest faults on every page it writes, and within 27 ms in all others; 100 ms is a failure. The disk after the last compared one [has the hash of the point's](results/linux-52496533430/disk.txt), and `e2fsck` replays its journal and sets the counts of free blocks and inodes right, as after a power cut; a second pass finds nothing wrong. Eight mutations, each with one step taken out, fail with the expected words. That is an Intel Xeon 8573C. The same on [another one](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496544383) and on [an AMD EPYC 9V45](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496538918): all 7,200 within 60 and 40 ms. |
+| linux · connections over vsock | In the same runs, [every round](results/linux-52496533430/vsock.csv): a program on the host reads an answer again that was unread at the point, asks on over the same connection and gets the answer that follows from the point's state, within 35 ms at most. A stream that had filled its window at the point goes on with the right numbers, a connection opened since is reset, and a new one is taken. Without putting the connections back the first round fails. |
+| linux · several processors | The same proof with [two](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496549697) and with [four processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496555165): 7,200 of 7,200 each, within 40 and 33 ms. Putting back only the first processor fails. |
+| [c · every field](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481668363) | 10,000 of 10,000 rewinds of a [small guest](rewind-ci/counter.S) ([all of them](results/c-52481668363/c.csv)): all memory equal in both views, every saved field equal but the clocks, an interrupt pending at the point delivered once each time, no descriptor or thread left behind. Eight mutations fail as expected. A machine that has been set up to run machines itself is refused: seen here on an AMD EPYC 7763 and on [an Intel runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52483262480). |
 | [d · the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52268512715) | The table below: dropping the written pages no longer depends on the size of the machine. |
-| [the module's own suite](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52408674124) | [123 of 123 tests](results/suite-52408674124/suite-tree-1.log) pass on this module. One of them (`giving_up_a_large_layer_mostly_put_away…`) needs something to take at least 20 ms and now and then it is quicker: in that run it failed on the module of v0.1.25, and [alone, 25 times on each](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52408666999), 4 times there and twice here. |
+| [the module's own suite](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52495953673) | [123 of 123 tests](results/suite-52495953673/suite-tree-1.log) pass on this module. One of them (`giving_up_a_large_layer_mostly_put_away…`) needs something to take at least 20 ms and now and then it is quicker: [alone, 25 times on each module](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52408666999), 4 times on that of v0.1.25 and twice on this one. |
 | [b · the release call](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52261687384) | [1,000 releases](results/b-52261687384/b.csv) of 512 scattered pages in 8 MiB, each checked by SHA-256 in both views. Without the release the [first hash differs](results/b-52261687384/no-release.log). |
 | [a · v0.1.25 from source](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52260129598) | [4.2 ms](results/a-52260129598/times.txt) for one Start call to a VMM that was already set up: the way there is without this. |
 
