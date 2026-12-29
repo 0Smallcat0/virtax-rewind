@@ -168,7 +168,8 @@ impl Kept {
     /// Whether the next rewind learns, by how many pages were amiss at this one:
     /// given back, or kept for nothing. It costs that round some faults (the module
     /// protects the pages it tells of), so it is done at once when the guest's
-    /// work changes, and ever more seldom while nothing comes of it.
+    /// work changes, and ever more seldom while nothing comes of it. A few
+    /// pages that are amiss in one round and not in the next are no such change.
     fn learns(&mut self, amiss: u64) -> bool {
         let last = std::mem::replace(&mut self.last, amiss);
         if self.most == 0 {
@@ -178,7 +179,7 @@ impl Kept {
             true => 0,
             false => FEW.max((self.pages.len() / PART) as u64),
         };
-        if !self.varied && (amiss <= few || amiss > last * 4 + few) {
+        if !self.varied && amiss > last.max(few) * 4 {
             self.wait = 0;
             self.then = 1;
         }
@@ -214,8 +215,16 @@ mod tests {
         let learned: Vec<_> = (1..200).filter(|_| kept.learns(100)).collect();
         assert_eq!(learned, [2, 5, 10, 19, 36, 69, 134, 199]);
         assert!(kept.learns(1_000));
-        assert!(!kept.learns(FEW));
-        assert!(kept.learns(FEW + 1));
+    }
+
+    #[test]
+    fn noise_that_comes_and_goes_is_no_change_of_work() {
+        let mut kept = Kept::at_most(100);
+        assert!(kept.learns(200));
+        let learned = (0..300).filter(|round| kept.learns([10, 0, 0][round % 3]));
+        assert_eq!(learned.count(), 6);
+        assert!(!kept.learns(0));
+        assert!(kept.learns(FEW * 4 + 1));
     }
 
     #[test]

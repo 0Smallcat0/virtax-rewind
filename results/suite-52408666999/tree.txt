@@ -1,0 +1,446 @@
+== round 1
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 144.4 ms; beside it, a region made and removed: the slowest of 18802 took 3.00 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 150.8 ms; beside it, a region made and removed: the slowest of 19948 took 3.11 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 141.7 ms; beside it, a region made and removed: the slowest of 18399 took 2.99 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 147.3 ms; beside it, a region made and removed: the slowest of 19591 took 3.15 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 134.9 ms; beside it, a layer handed in: the slowest of 480 took 0.39 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 131.1 ms; beside it, a layer handed in: the slowest of 468 took 0.46 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 137.3 ms; beside it, a layer handed in: the slowest of 515 took 0.55 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 139.6 ms; beside it, a layer handed in: the slowest of 494 took 0.45 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 120.6 ms; beside it, a region frozen: the slowest of 5527 took 3.03 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 173.1 ms; beside it, a region frozen: the slowest of 7992 took 2.13 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 143.0 ms; beside it, a region frozen: the slowest of 6646 took 3.08 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 134.8 ms; beside it, a region frozen: the slowest of 6172 took 3.18 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 121.2 ms; beside it, a region's pages written and read: the slowest of 1665 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 116.8 ms; beside it, a region's pages written and read: the slowest of 1605 took 0.12 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 115.1 ms; beside it, a region's pages written and read: the slowest of 1577 took 0.12 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 113.5 ms; beside it, a region's pages written and read: the slowest of 1543 took 0.14 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 26.84s
+== round 2
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 140.1 ms; beside it, a region made and removed: the slowest of 18393 took 3.10 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 142.9 ms; beside it, a region made and removed: the slowest of 19166 took 1.31 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 116.1 ms; beside it, a region made and removed: the slowest of 15108 took 2.98 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 181.7 ms; beside it, a region made and removed: the slowest of 23862 took 2.20 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 119.3 ms; beside it, a layer handed in: the slowest of 423 took 0.57 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 107.2 ms; beside it, a layer handed in: the slowest of 359 took 0.64 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 140.8 ms; beside it, a layer handed in: the slowest of 491 took 0.50 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 137.8 ms; beside it, a layer handed in: the slowest of 490 took 0.44 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 141.1 ms; beside it, a region frozen: the slowest of 6677 took 1.06 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 105.3 ms; beside it, a region frozen: the slowest of 4750 took 3.01 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 140.1 ms; beside it, a region frozen: the slowest of 6620 took 1.20 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 141.9 ms; beside it, a region frozen: the slowest of 6532 took 3.24 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 126.5 ms; beside it, a region's pages written and read: the slowest of 1761 took 0.13 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 118.7 ms; beside it, a region's pages written and read: the slowest of 1546 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 113.4 ms; beside it, a region's pages written and read: the slowest of 1472 took 0.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 121.4 ms; beside it, a region's pages written and read: the slowest of 1523 took 0.16 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.40s
+== round 3
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 154.9 ms; beside it, a region made and removed: the slowest of 20445 took 3.12 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 105.6 ms; beside it, a region made and removed: the slowest of 13543 took 3.11 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 157.4 ms; beside it, a region made and removed: the slowest of 20697 took 2.20 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 132.3 ms; beside it, a region made and removed: the slowest of 17264 took 3.10 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 113.3 ms; beside it, a layer handed in: the slowest of 391 took 0.50 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 124.9 ms; beside it, a layer handed in: the slowest of 437 took 0.62 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 123.3 ms; beside it, a layer handed in: the slowest of 436 took 0.47 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 136.8 ms; beside it, a layer handed in: the slowest of 457 took 0.44 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 139.5 ms; beside it, a region frozen: the slowest of 6590 took 1.17 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 142.8 ms; beside it, a region frozen: the slowest of 6622 took 3.11 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 158.2 ms; beside it, a region frozen: the slowest of 7370 took 3.05 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 154.2 ms; beside it, a region frozen: the slowest of 7156 took 3.27 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 113.4 ms; beside it, a region's pages written and read: the slowest of 1573 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 101.9 ms; beside it, a region's pages written and read: the slowest of 1412 took 0.13 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 111.2 ms; beside it, a region's pages written and read: the slowest of 1542 took 0.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 122.1 ms; beside it, a region's pages written and read: the slowest of 1683 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.23s
+== round 4
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 164.8 ms; beside it, a region made and removed: the slowest of 21648 took 1.00 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 153.6 ms; beside it, a region made and removed: the slowest of 19646 took 2.33 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 113.5 ms; beside it, a region made and removed: the slowest of 14580 took 3.12 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 165.4 ms; beside it, a region made and removed: the slowest of 21703 took 2.11 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 133.2 ms; beside it, a layer handed in: the slowest of 479 took 0.41 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 133.5 ms; beside it, a layer handed in: the slowest of 461 took 0.47 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 131.5 ms; beside it, a layer handed in: the slowest of 447 took 0.53 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 108.3 ms; beside it, a layer handed in: the slowest of 371 took 0.43 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 173.9 ms; beside it, a region frozen: the slowest of 8015 took 2.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 137.9 ms; beside it, a region frozen: the slowest of 6342 took 3.11 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 105.5 ms; beside it, a region frozen: the slowest of 4761 took 3.13 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 135.7 ms; beside it, a region frozen: the slowest of 6237 took 3.01 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 102.3 ms; beside it, a region's pages written and read: the slowest of 1335 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 114.0 ms; beside it, a region's pages written and read: the slowest of 1491 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 128.1 ms; beside it, a region's pages written and read: the slowest of 1659 took 0.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 157.1 ms; beside it, a region's pages written and read: the slowest of 1978 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 28.30s
+== round 5
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 150.3 ms; beside it, a region made and removed: the slowest of 19753 took 3.06 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 113.2 ms; beside it, a region made and removed: the slowest of 14608 took 2.99 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 136.8 ms; beside it, a region made and removed: the slowest of 17789 took 3.10 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 121.9 ms; beside it, a region made and removed: the slowest of 15866 took 2.99 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 137.6 ms; beside it, a layer handed in: the slowest of 484 took 0.40 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 135.4 ms; beside it, a layer handed in: the slowest of 461 took 1.42 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 128.6 ms; beside it, a layer handed in: the slowest of 455 took 0.57 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 122.1 ms; beside it, a layer handed in: the slowest of 408 took 0.45 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 122.5 ms; beside it, a region frozen: the slowest of 5635 took 3.24 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 144.8 ms; beside it, a region frozen: the slowest of 6633 took 2.66 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 152.5 ms; beside it, a region frozen: the slowest of 7231 took 1.34 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 139.1 ms; beside it, a region frozen: the slowest of 6399 took 2.22 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 123.4 ms; beside it, a region's pages written and read: the slowest of 1652 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 123.5 ms; beside it, a region's pages written and read: the slowest of 1661 took 0.15 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 126.2 ms; beside it, a region's pages written and read: the slowest of 1742 took 0.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 111.9 ms; beside it, a region's pages written and read: the slowest of 1439 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 28.18s
+== round 6
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 137.4 ms; beside it, a region made and removed: the slowest of 18223 took 2.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 142.9 ms; beside it, a region made and removed: the slowest of 18803 took 2.85 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 168.7 ms; beside it, a region made and removed: the slowest of 22201 took 2.12 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 142.0 ms; beside it, a region made and removed: the slowest of 18748 took 3.06 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 135.2 ms; beside it, a layer handed in: the slowest of 484 took 0.43 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 123.3 ms; beside it, a layer handed in: the slowest of 419 took 0.47 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 135.8 ms; beside it, a layer handed in: the slowest of 462 took 0.45 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 138.8 ms; beside it, a layer handed in: the slowest of 488 took 0.44 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 107.9 ms; beside it, a region frozen: the slowest of 4868 took 3.11 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 138.3 ms; beside it, a region frozen: the slowest of 6329 took 3.00 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 127.3 ms; beside it, a region frozen: the slowest of 5992 took 1.16 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 134.5 ms; beside it, a region frozen: the slowest of 6145 took 3.11 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 122.6 ms; beside it, a region's pages written and read: the slowest of 1590 took 0.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 119.9 ms; beside it, a region's pages written and read: the slowest of 1553 took 0.15 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 119.1 ms; beside it, a region's pages written and read: the slowest of 1584 took 0.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 128.5 ms; beside it, a region's pages written and read: the slowest of 1661 took 0.14 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.93s
+== round 7
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 127.9 ms; beside it, a region made and removed: the slowest of 16681 took 2.49 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 116.4 ms; beside it, a region made and removed: the slowest of 15099 took 3.10 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 164.0 ms; beside it, a region made and removed: the slowest of 22224 took 0.80 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 115.9 ms; beside it, a region made and removed: the slowest of 14772 took 3.10 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 124.4 ms; beside it, a layer handed in: the slowest of 425 took 0.66 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 152.0 ms; beside it, a layer handed in: the slowest of 530 took 0.41 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 136.3 ms; beside it, a layer handed in: the slowest of 489 took 0.66 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 119.7 ms; beside it, a layer handed in: the slowest of 408 took 0.66 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 136.2 ms; beside it, a region frozen: the slowest of 6237 took 3.00 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 133.5 ms; beside it, a region frozen: the slowest of 6182 took 1.73 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 141.0 ms; beside it, a region frozen: the slowest of 6456 took 3.02 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 132.9 ms; beside it, a region frozen: the slowest of 6121 took 3.10 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 133.1 ms; beside it, a region's pages written and read: the slowest of 1815 took 0.16 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 122.1 ms; beside it, a region's pages written and read: the slowest of 1574 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 139.8 ms; beside it, a region's pages written and read: the slowest of 1917 took 0.18 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 127.4 ms; beside it, a region's pages written and read: the slowest of 1764 took 0.14 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 29.35s
+== round 8
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 145.6 ms; beside it, a region made and removed: the slowest of 19443 took 1.95 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 143.4 ms; beside it, a region made and removed: the slowest of 19286 took 1.54 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 146.6 ms; beside it, a region made and removed: the slowest of 19604 took 2.12 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 166.1 ms; beside it, a region made and removed: the slowest of 21946 took 2.10 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 133.9 ms; beside it, a layer handed in: the slowest of 484 took 0.57 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 157.5 ms; beside it, a layer handed in: the slowest of 542 took 0.68 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 112.3 ms; beside it, a layer handed in: the slowest of 388 took 0.56 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 140.7 ms; beside it, a layer handed in: the slowest of 480 took 0.78 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 116.0 ms; beside it, a region frozen: the slowest of 5288 took 3.10 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 145.1 ms; beside it, a region frozen: the slowest of 6748 took 0.85 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 144.9 ms; beside it, a region frozen: the slowest of 6870 took 1.19 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 113.7 ms; beside it, a region frozen: the slowest of 5187 took 3.01 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 15.9 ms; beside it, a region's pages written and read: the slowest of 142 took 0.16 ms
+the give-up of 512 MiB, held back, takes long enough to tell: 15.877018ms
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 122 filtered out; finished in 23.73s
+== round 9
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 141.3 ms; beside it, a region made and removed: the slowest of 18988 took 1.32 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 180.7 ms; beside it, a region made and removed: the slowest of 23849 took 1.82 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 142.2 ms; beside it, a region made and removed: the slowest of 18689 took 3.03 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 159.3 ms; beside it, a region made and removed: the slowest of 21247 took 3.20 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 125.4 ms; beside it, a layer handed in: the slowest of 459 took 0.60 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 114.1 ms; beside it, a layer handed in: the slowest of 404 took 0.46 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 126.2 ms; beside it, a layer handed in: the slowest of 442 took 0.42 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 132.8 ms; beside it, a layer handed in: the slowest of 466 took 0.57 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 111.0 ms; beside it, a region frozen: the slowest of 5044 took 3.11 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 136.3 ms; beside it, a region frozen: the slowest of 6287 took 3.00 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 142.2 ms; beside it, a region frozen: the slowest of 6605 took 3.07 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 159.7 ms; beside it, a region frozen: the slowest of 7451 took 3.18 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 114.5 ms; beside it, a region's pages written and read: the slowest of 1479 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 150.6 ms; beside it, a region's pages written and read: the slowest of 2054 took 0.16 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 106.2 ms; beside it, a region's pages written and read: the slowest of 1467 took 0.13 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 105.0 ms; beside it, a region's pages written and read: the slowest of 1375 took 0.14 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 26.75s
+== round 10
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 133.7 ms; beside it, a region made and removed: the slowest of 17379 took 3.21 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 155.0 ms; beside it, a region made and removed: the slowest of 20271 took 2.19 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 153.7 ms; beside it, a region made and removed: the slowest of 20096 took 2.08 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 143.6 ms; beside it, a region made and removed: the slowest of 19006 took 3.23 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 131.2 ms; beside it, a layer handed in: the slowest of 459 took 0.48 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 134.8 ms; beside it, a layer handed in: the slowest of 471 took 0.48 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 138.7 ms; beside it, a layer handed in: the slowest of 482 took 0.51 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 118.9 ms; beside it, a layer handed in: the slowest of 415 took 0.57 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 130.4 ms; beside it, a region frozen: the slowest of 6135 took 1.17 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 140.4 ms; beside it, a region frozen: the slowest of 6454 took 3.01 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 135.1 ms; beside it, a region frozen: the slowest of 6162 took 3.01 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 136.1 ms; beside it, a region frozen: the slowest of 6200 took 3.02 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 105.2 ms; beside it, a region's pages written and read: the slowest of 1352 took 0.13 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 118.4 ms; beside it, a region's pages written and read: the slowest of 1540 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 117.5 ms; beside it, a region's pages written and read: the slowest of 1517 took 0.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 126.9 ms; beside it, a region's pages written and read: the slowest of 1608 took 0.16 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 28.04s
+== round 11
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 134.0 ms; beside it, a region made and removed: the slowest of 17929 took 1.17 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 178.8 ms; beside it, a region made and removed: the slowest of 23489 took 1.93 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 125.1 ms; beside it, a region made and removed: the slowest of 16495 took 2.94 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 136.9 ms; beside it, a region made and removed: the slowest of 18062 took 3.09 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 134.3 ms; beside it, a layer handed in: the slowest of 485 took 0.57 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 125.0 ms; beside it, a layer handed in: the slowest of 415 took 0.65 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 106.0 ms; beside it, a layer handed in: the slowest of 364 took 0.46 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 128.4 ms; beside it, a layer handed in: the slowest of 422 took 0.53 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 137.8 ms; beside it, a region frozen: the slowest of 6392 took 3.11 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 161.0 ms; beside it, a region frozen: the slowest of 7477 took 3.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 143.3 ms; beside it, a region frozen: the slowest of 6632 took 3.10 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 154.2 ms; beside it, a region frozen: the slowest of 7125 took 3.32 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 114.8 ms; beside it, a region's pages written and read: the slowest of 1486 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 120.5 ms; beside it, a region's pages written and read: the slowest of 1570 took 0.16 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 112.7 ms; beside it, a region's pages written and read: the slowest of 1423 took 0.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 124.4 ms; beside it, a region's pages written and read: the slowest of 1562 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.26s
+== round 12
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 113.3 ms; beside it, a region made and removed: the slowest of 14551 took 3.01 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 128.9 ms; beside it, a region made and removed: the slowest of 16487 took 3.00 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 125.6 ms; beside it, a region made and removed: the slowest of 16390 took 3.12 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 149.8 ms; beside it, a region made and removed: the slowest of 19823 took 3.04 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 137.9 ms; beside it, a layer handed in: the slowest of 490 took 0.50 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 138.6 ms; beside it, a layer handed in: the slowest of 490 took 0.64 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 126.7 ms; beside it, a layer handed in: the slowest of 440 took 0.48 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 137.6 ms; beside it, a layer handed in: the slowest of 460 took 0.47 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 125.3 ms; beside it, a region frozen: the slowest of 5767 took 3.19 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 165.6 ms; beside it, a region frozen: the slowest of 7654 took 2.09 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 131.9 ms; beside it, a region frozen: the slowest of 6069 took 3.11 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 142.1 ms; beside it, a region frozen: the slowest of 6501 took 3.20 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 14.9 ms; beside it, a region's pages written and read: the slowest of 141 took 0.16 ms
+the give-up of 512 MiB, held back, takes long enough to tell: 14.941711ms
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 122 filtered out; finished in 21.84s
+== round 13
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 154.7 ms; beside it, a region made and removed: the slowest of 20396 took 3.00 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 141.4 ms; beside it, a region made and removed: the slowest of 18684 took 3.19 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 126.0 ms; beside it, a region made and removed: the slowest of 16956 took 1.16 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 160.6 ms; beside it, a region made and removed: the slowest of 21269 took 2.15 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 125.5 ms; beside it, a layer handed in: the slowest of 423 took 0.78 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 115.1 ms; beside it, a layer handed in: the slowest of 385 took 0.46 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 127.5 ms; beside it, a layer handed in: the slowest of 454 took 0.66 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 109.3 ms; beside it, a layer handed in: the slowest of 367 took 0.60 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 141.1 ms; beside it, a region frozen: the slowest of 6524 took 3.09 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 155.1 ms; beside it, a region frozen: the slowest of 7199 took 3.20 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 112.8 ms; beside it, a region frozen: the slowest of 5275 took 1.35 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 112.7 ms; beside it, a region frozen: the slowest of 5110 took 3.01 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 148.1 ms; beside it, a region's pages written and read: the slowest of 2021 took 0.18 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 120.3 ms; beside it, a region's pages written and read: the slowest of 1637 took 0.16 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 115.8 ms; beside it, a region's pages written and read: the slowest of 1588 took 0.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 134.3 ms; beside it, a region's pages written and read: the slowest of 1835 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.27s
+== round 14
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 129.0 ms; beside it, a region made and removed: the slowest of 16812 took 3.01 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 144.7 ms; beside it, a region made and removed: the slowest of 19137 took 3.12 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 147.2 ms; beside it, a region made and removed: the slowest of 19603 took 1.90 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 103.1 ms; beside it, a region made and removed: the slowest of 13183 took 3.08 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 118.0 ms; beside it, a layer handed in: the slowest of 415 took 0.52 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 115.4 ms; beside it, a layer handed in: the slowest of 370 took 0.61 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 134.0 ms; beside it, a layer handed in: the slowest of 466 took 0.46 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 138.3 ms; beside it, a layer handed in: the slowest of 457 took 0.59 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 137.5 ms; beside it, a region frozen: the slowest of 6343 took 3.02 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 137.4 ms; beside it, a region frozen: the slowest of 6343 took 3.01 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 148.6 ms; beside it, a region frozen: the slowest of 6856 took 2.09 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 147.8 ms; beside it, a region frozen: the slowest of 6872 took 3.11 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 111.4 ms; beside it, a region's pages written and read: the slowest of 1519 took 0.16 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 117.9 ms; beside it, a region's pages written and read: the slowest of 1623 took 0.16 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 111.5 ms; beside it, a region's pages written and read: the slowest of 1539 took 0.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 120.3 ms; beside it, a region's pages written and read: the slowest of 1668 took 0.14 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.17s
+== round 15
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 125.9 ms; beside it, a region made and removed: the slowest of 16305 took 3.09 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 146.8 ms; beside it, a region made and removed: the slowest of 19376 took 3.23 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 149.4 ms; beside it, a region made and removed: the slowest of 19855 took 3.08 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 153.9 ms; beside it, a region made and removed: the slowest of 20120 took 2.18 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 129.3 ms; beside it, a layer handed in: the slowest of 453 took 0.58 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 125.0 ms; beside it, a layer handed in: the slowest of 414 took 0.56 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 109.5 ms; beside it, a layer handed in: the slowest of 374 took 0.45 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 130.3 ms; beside it, a layer handed in: the slowest of 457 took 0.51 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 114.7 ms; beside it, a region frozen: the slowest of 5195 took 3.02 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 124.1 ms; beside it, a region frozen: the slowest of 5647 took 3.28 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 104.7 ms; beside it, a region frozen: the slowest of 4732 took 3.01 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 120.4 ms; beside it, a region frozen: the slowest of 5488 took 3.01 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 115.1 ms; beside it, a region's pages written and read: the slowest of 1524 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 119.1 ms; beside it, a region's pages written and read: the slowest of 1556 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 126.6 ms; beside it, a region's pages written and read: the slowest of 1685 took 0.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 129.7 ms; beside it, a region's pages written and read: the slowest of 1697 took 0.14 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 26.42s
+== round 16
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 132.3 ms; beside it, a region made and removed: the slowest of 17669 took 1.18 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 133.5 ms; beside it, a region made and removed: the slowest of 17420 took 3.00 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 135.0 ms; beside it, a region made and removed: the slowest of 17754 took 3.08 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 138.6 ms; beside it, a region made and removed: the slowest of 18519 took 1.55 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 137.3 ms; beside it, a layer handed in: the slowest of 488 took 0.44 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 106.5 ms; beside it, a layer handed in: the slowest of 362 took 0.49 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 141.4 ms; beside it, a layer handed in: the slowest of 490 took 0.56 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 115.3 ms; beside it, a layer handed in: the slowest of 386 took 0.48 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 135.8 ms; beside it, a region frozen: the slowest of 6306 took 2.91 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 130.0 ms; beside it, a region frozen: the slowest of 5962 took 3.16 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 138.2 ms; beside it, a region frozen: the slowest of 6452 took 2.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 148.1 ms; beside it, a region frozen: the slowest of 6844 took 3.23 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 131.7 ms; beside it, a region's pages written and read: the slowest of 1824 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 113.2 ms; beside it, a region's pages written and read: the slowest of 1516 took 0.17 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 139.7 ms; beside it, a region's pages written and read: the slowest of 1895 took 0.16 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 102.9 ms; beside it, a region's pages written and read: the slowest of 1414 took 0.18 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.59s
+== round 17
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 192.6 ms; beside it, a region made and removed: the slowest of 25276 took 2.44 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 124.6 ms; beside it, a region made and removed: the slowest of 16377 took 2.13 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 144.6 ms; beside it, a region made and removed: the slowest of 19162 took 3.06 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 106.8 ms; beside it, a region made and removed: the slowest of 13690 took 3.12 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 134.2 ms; beside it, a layer handed in: the slowest of 451 took 0.65 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 120.2 ms; beside it, a layer handed in: the slowest of 407 took 0.64 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 123.8 ms; beside it, a layer handed in: the slowest of 426 took 0.62 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 133.4 ms; beside it, a layer handed in: the slowest of 465 took 0.58 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 145.4 ms; beside it, a region frozen: the slowest of 6744 took 3.09 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 161.2 ms; beside it, a region frozen: the slowest of 7495 took 3.21 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 141.2 ms; beside it, a region frozen: the slowest of 6501 took 3.34 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 131.6 ms; beside it, a region frozen: the slowest of 6000 took 3.12 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 104.0 ms; beside it, a region's pages written and read: the slowest of 1322 took 0.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 120.1 ms; beside it, a region's pages written and read: the slowest of 1660 took 0.16 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 115.9 ms; beside it, a region's pages written and read: the slowest of 1604 took 0.16 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 108.7 ms; beside it, a region's pages written and read: the slowest of 1410 took 0.21 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 26.46s
+== round 18
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 128.1 ms; beside it, a region made and removed: the slowest of 16650 took 3.00 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 123.2 ms; beside it, a region made and removed: the slowest of 16032 took 2.99 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 166.3 ms; beside it, a region made and removed: the slowest of 21972 took 3.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 134.3 ms; beside it, a region made and removed: the slowest of 17520 took 3.18 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 141.7 ms; beside it, a layer handed in: the slowest of 508 took 0.48 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 132.9 ms; beside it, a layer handed in: the slowest of 475 took 0.46 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 132.3 ms; beside it, a layer handed in: the slowest of 445 took 0.52 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 114.8 ms; beside it, a layer handed in: the slowest of 374 took 0.64 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 124.4 ms; beside it, a region frozen: the slowest of 5719 took 3.23 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 140.6 ms; beside it, a region frozen: the slowest of 6476 took 3.00 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 124.7 ms; beside it, a region frozen: the slowest of 5710 took 3.01 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 136.3 ms; beside it, a region frozen: the slowest of 6269 took 1.44 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 129.1 ms; beside it, a region's pages written and read: the slowest of 1792 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 125.2 ms; beside it, a region's pages written and read: the slowest of 1738 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 163.3 ms; beside it, a region's pages written and read: the slowest of 2220 took 0.16 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 137.9 ms; beside it, a region's pages written and read: the slowest of 1816 took 0.17 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 26.36s
+== round 19
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 152.9 ms; beside it, a region made and removed: the slowest of 20224 took 3.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 159.2 ms; beside it, a region made and removed: the slowest of 20957 took 2.20 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 111.5 ms; beside it, a region made and removed: the slowest of 14396 took 3.01 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 141.5 ms; beside it, a region made and removed: the slowest of 18584 took 3.13 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 132.7 ms; beside it, a layer handed in: the slowest of 420 took 5.49 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 126.2 ms; beside it, a layer handed in: the slowest of 412 took 1.24 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 136.6 ms; beside it, a layer handed in: the slowest of 456 took 0.63 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 117.9 ms; beside it, a layer handed in: the slowest of 386 took 0.40 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 124.6 ms; beside it, a region frozen: the slowest of 5736 took 3.07 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 137.7 ms; beside it, a region frozen: the slowest of 6300 took 2.18 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 155.0 ms; beside it, a region frozen: the slowest of 7342 took 1.17 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 159.5 ms; beside it, a region frozen: the slowest of 7431 took 3.10 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 113.7 ms; beside it, a region's pages written and read: the slowest of 1456 took 0.14 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 130.9 ms; beside it, a region's pages written and read: the slowest of 1663 took 1.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 114.9 ms; beside it, a region's pages written and read: the slowest of 1456 took 0.13 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 150.6 ms; beside it, a region's pages written and read: the slowest of 1889 took 0.17 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 28.92s
+== round 20
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 191.3 ms; beside it, a region made and removed: the slowest of 25146 took 2.13 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 137.1 ms; beside it, a region made and removed: the slowest of 17955 took 2.99 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 140.5 ms; beside it, a region made and removed: the slowest of 18789 took 1.27 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 173.9 ms; beside it, a region made and removed: the slowest of 23043 took 2.06 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 119.1 ms; beside it, a layer handed in: the slowest of 417 took 0.64 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 133.7 ms; beside it, a layer handed in: the slowest of 450 took 0.51 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 115.2 ms; beside it, a layer handed in: the slowest of 384 took 0.63 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 122.3 ms; beside it, a layer handed in: the slowest of 407 took 0.48 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 146.9 ms; beside it, a region frozen: the slowest of 6803 took 3.08 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 147.4 ms; beside it, a region frozen: the slowest of 6822 took 3.25 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 169.9 ms; beside it, a region frozen: the slowest of 7827 took 2.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 187.2 ms; beside it, a region frozen: the slowest of 8639 took 2.14 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 116.4 ms; beside it, a region's pages written and read: the slowest of 1609 took 0.16 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 101.6 ms; beside it, a region's pages written and read: the slowest of 1324 took 0.19 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 109.3 ms; beside it, a region's pages written and read: the slowest of 1411 took 0.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 128.5 ms; beside it, a region's pages written and read: the slowest of 1763 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.10s
+== round 21
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 141.2 ms; beside it, a region made and removed: the slowest of 18988 took 1.13 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 145.3 ms; beside it, a region made and removed: the slowest of 19071 took 2.99 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 132.6 ms; beside it, a region made and removed: the slowest of 17929 took 1.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 141.0 ms; beside it, a region made and removed: the slowest of 18694 took 2.16 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 123.1 ms; beside it, a layer handed in: the slowest of 415 took 0.63 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 118.5 ms; beside it, a layer handed in: the slowest of 413 took 0.61 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 110.5 ms; beside it, a layer handed in: the slowest of 370 took 0.62 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 138.7 ms; beside it, a layer handed in: the slowest of 439 took 0.52 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 139.0 ms; beside it, a region frozen: the slowest of 6376 took 2.22 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 138.6 ms; beside it, a region frozen: the slowest of 6402 took 1.01 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 138.6 ms; beside it, a region frozen: the slowest of 6399 took 3.01 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 139.7 ms; beside it, a region frozen: the slowest of 6437 took 3.02 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 126.0 ms; beside it, a region's pages written and read: the slowest of 1627 took 0.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 112.0 ms; beside it, a region's pages written and read: the slowest of 1447 took 0.13 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 121.4 ms; beside it, a region's pages written and read: the slowest of 1680 took 0.13 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 117.0 ms; beside it, a region's pages written and read: the slowest of 1508 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 27.31s
+== round 22
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 127.6 ms; beside it, a region made and removed: the slowest of 16548 took 3.16 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 140.7 ms; beside it, a region made and removed: the slowest of 18504 took 3.00 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 134.9 ms; beside it, a region made and removed: the slowest of 17835 took 3.11 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 134.7 ms; beside it, a region made and removed: the slowest of 17619 took 3.08 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 129.0 ms; beside it, a layer handed in: the slowest of 425 took 0.65 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 146.9 ms; beside it, a layer handed in: the slowest of 522 took 0.57 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 106.2 ms; beside it, a layer handed in: the slowest of 343 took 0.61 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 128.4 ms; beside it, a layer handed in: the slowest of 440 took 0.53 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 113.1 ms; beside it, a region frozen: the slowest of 5170 took 3.01 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 117.2 ms; beside it, a region frozen: the slowest of 5362 took 3.01 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 125.3 ms; beside it, a region frozen: the slowest of 5782 took 3.02 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 146.3 ms; beside it, a region frozen: the slowest of 6803 took 3.41 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 142.2 ms; beside it, a region's pages written and read: the slowest of 1914 took 0.17 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 119.2 ms; beside it, a region's pages written and read: the slowest of 1543 took 0.15 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 137.1 ms; beside it, a region's pages written and read: the slowest of 1727 took 0.22 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 123.7 ms; beside it, a region's pages written and read: the slowest of 1600 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 26.22s
+== round 23
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 122.9 ms; beside it, a region made and removed: the slowest of 16131 took 3.04 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 128.6 ms; beside it, a region made and removed: the slowest of 17269 took 0.95 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 169.4 ms; beside it, a region made and removed: the slowest of 22734 took 1.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 147.7 ms; beside it, a region made and removed: the slowest of 19782 took 3.07 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 112.7 ms; beside it, a layer handed in: the slowest of 392 took 0.59 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 151.2 ms; beside it, a layer handed in: the slowest of 525 took 0.56 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 111.1 ms; beside it, a layer handed in: the slowest of 386 took 0.40 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 145.8 ms; beside it, a layer handed in: the slowest of 504 took 0.52 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 124.6 ms; beside it, a region frozen: the slowest of 5732 took 3.02 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 124.3 ms; beside it, a region frozen: the slowest of 5749 took 3.16 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 149.7 ms; beside it, a region frozen: the slowest of 6915 took 3.01 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 141.2 ms; beside it, a region frozen: the slowest of 6544 took 3.02 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 140.8 ms; beside it, a region's pages written and read: the slowest of 1831 took 0.18 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 111.3 ms; beside it, a region's pages written and read: the slowest of 1447 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 107.0 ms; beside it, a region's pages written and read: the slowest of 1460 took 0.14 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 112.1 ms; beside it, a region's pages written and read: the slowest of 1515 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 28.68s
+== round 24
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 125.5 ms; beside it, a region made and removed: the slowest of 16299 took 3.01 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 118.6 ms; beside it, a region made and removed: the slowest of 15341 took 2.39 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 137.7 ms; beside it, a region made and removed: the slowest of 18273 took 0.98 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 131.8 ms; beside it, a region made and removed: the slowest of 17260 took 2.99 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 113.6 ms; beside it, a layer handed in: the slowest of 393 took 0.51 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 113.6 ms; beside it, a layer handed in: the slowest of 337 took 0.52 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 138.5 ms; beside it, a layer handed in: the slowest of 474 took 0.56 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 126.6 ms; beside it, a layer handed in: the slowest of 420 took 0.47 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 130.6 ms; beside it, a region frozen: the slowest of 6114 took 1.19 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 131.6 ms; beside it, a region frozen: the slowest of 5990 took 3.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 118.8 ms; beside it, a region frozen: the slowest of 5357 took 3.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 145.1 ms; beside it, a region frozen: the slowest of 6680 took 3.11 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 124.1 ms; beside it, a region's pages written and read: the slowest of 1607 took 0.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 111.2 ms; beside it, a region's pages written and read: the slowest of 1453 took 0.14 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 119.9 ms; beside it, a region's pages written and read: the slowest of 1566 took 0.15 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 140.2 ms; beside it, a region's pages written and read: the slowest of 1827 took 0.13 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 30.15s
+== round 25
+test giving_up::giving_up_a_large_layer_mostly_put_away_holds_up_no_other_machines_work_in_the_module ... virtax-try: Layer of 512 MiB, mostly put away, was given up in 112.4 ms; beside it, a region made and removed: the slowest of 14993 took 1.29 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 145.8 ms; beside it, a region made and removed: the slowest of 19476 took 2.15 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 142.0 ms; beside it, a region made and removed: the slowest of 18813 took 2.87 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 124.4 ms; beside it, a region made and removed: the slowest of 16288 took 3.00 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 115.8 ms; beside it, a layer handed in: the slowest of 400 took 0.56 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 143.4 ms; beside it, a layer handed in: the slowest of 503 took 0.59 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 114.8 ms; beside it, a layer handed in: the slowest of 397 took 0.65 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 132.3 ms; beside it, a layer handed in: the slowest of 461 took 0.73 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 130.5 ms; beside it, a region frozen: the slowest of 6055 took 3.06 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 133.3 ms; beside it, a region frozen: the slowest of 6152 took 3.19 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 133.9 ms; beside it, a region frozen: the slowest of 6183 took 3.01 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 194.6 ms; beside it, a region frozen: the slowest of 8817 took 3.06 ms
+virtax-try: Layer of 512 MiB, mostly put away, was given up in 136.9 ms; beside it, a region's pages written and read: the slowest of 1688 took 0.15 ms
+virtax-try: Region of 512 MiB, mostly put away, was given up in 118.3 ms; beside it, a region's pages written and read: the slowest of 1536 took 0.13 ms
+virtax-try: Held of 512 MiB, mostly put away, was given up in 104.5 ms; beside it, a region's pages written and read: the slowest of 1355 took 0.13 ms
+virtax-try: Chain of 512 MiB, mostly put away, was given up in 114.3 ms; beside it, a region's pages written and read: the slowest of 1463 took 0.15 ms
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 122 filtered out; finished in 28.10s

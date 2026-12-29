@@ -1,0 +1,23 @@
+
+running 1 test
+the point: Mail { count: 86, errors: 0, code: 0, monotonic: 1157706321, boottime: 1157706381, tsc: 5051283364, wakes: 86, reads: 87, readers: [606, 587], writer: 95, wiped: 0, pairs: 0, hung: 0 }
+the point: root Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32432128, avail: 32436224, used: 32436800, position: Some(Position { next_avail: 64, next_used: 64 }) }], started_again: false })
+the point: data Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32448512, avail: 32452608, used: 32453184, position: Some(Position { next_avail: 1285, next_used: 1285 }) }], started_again: false })
+the point: work Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32456704, avail: 32460800, used: 32461376, position: Some(Position { next_avail: 624, next_used: 624 }) }], started_again: false })
+the point: vsock Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4294967296, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 38731776, avail: 38735872, used: 38736448, position: Some(Position { next_avail: 12, next_used: 12 }) }, Queue { size: 256, vector: 2, enabled: true, desc: 38739968, avail: 38744064, used: 38744640, position: Some(Position { next_avail: 36, next_used: 36 }) }, Queue { size: 256, vector: 3, enabled: true, desc: 38748160, avail: 38752256, used: 38752832, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+the point: balloon Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4831838240, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 128, vector: 1, enabled: true, desc: 31621120, avail: 31623168, used: 31623488, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 2, enabled: true, desc: 31633408, avail: 31635456, used: 31635776, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 3, enabled: true, desc: 31637504, avail: 31639552, used: 31639872, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+
+thread 'vm::rewind::linux_tests::rewind_linux' (65189) panicked at worker/vmm/src/vm/rewind_linux_test.rs:936:13:
+2 pages differ in round 1:
+module page 0x1ae01000 byte 0x0 0x2 -> 0x6 and 4 more
+vmm page 0x1ae01000 byte 0x0 0x2 -> 0x6 and 4 more
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::rewind_linux ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::rewind_linux
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 359 filtered out; finished in 4.07s
+
