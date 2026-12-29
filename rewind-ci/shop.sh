@@ -31,7 +31,7 @@ while :; do dd if=/dev/urandom of=/dev/shm/held bs=1M count=64 conv=notrunc; don
 exec pgbench -U postgres -n -c 4 -j 2 -T 600 postgres
 END
 chmod +x /*.sh
-docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d -c bgwriter_lru_maxpages=0 &
+docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d -c bgwriter_lru_maxpages=0 -c wal_level=minimal -c max_wal_senders=0 &
 nc -lk -p 9090 -e /gives.sh &
 nc -lk -p 9091 -e /takes.sh &
 exec nc -lk -p 8080 -e /shop.sh'

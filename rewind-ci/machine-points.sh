@@ -33,7 +33,7 @@ else
 fi
 END
 chmod +x /*.sh
-docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d -c bgwriter_lru_maxpages=0 &
+docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d -c bgwriter_lru_maxpages=0 -c wal_level=minimal -c max_wal_senders=0 &
 exec nc -lk -p 8080 -e /shop.sh'
 M=$(vx machine create "$BOOT" --name shop --cpus 2 --memory 1G --net "eth0=$NET" \
     --env POSTGRES_PASSWORD=demo --json -- sh -c "$START" | id)
