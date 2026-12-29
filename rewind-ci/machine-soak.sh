@@ -4,9 +4,11 @@
 # its work and with callers outside giving and taking bytes; now and then a
 # fourth is taken where it is, and the one before it removed. Beside it another
 # machine of the same server is captured, and a machine is started from each of
-# its points, compared and removed. Each rewind is compared with its point: the
-# blocks and the memory the work writes, the rows, the programs; every five
-# minutes every block of the disks. What the module, the kernel and the
+# its points, compared and removed; after ten points it makes way for a new one,
+# for as in v0.1.25 the disks of a removed point keep their room in the pool
+# while the machine's own disk has them below. Each rewind is compared with its
+# point: the blocks and the memory the work writes, the rows, the programs;
+# every five minutes every block of the disks. What the module, the kernel and the
 # programs hold is read after three minutes of the same, and again at the end.
 set -euo pipefail
 source rewind-ci/vx.sh
@@ -40,15 +42,25 @@ coproc NETLOAD { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/net-load.p
 moved() { echo >&"${NETLOAD[1]}"; read -r TAKEN GIVEN CALLS <&"${NETLOAD[0]}"; }
 
 # The machine beside it.
-SIDE_BOOT=$(vx disk from-image docker.io/library/busybox:1.37 --name side-boot --json | id)
-vx disk wait "$SIDE_BOOT"
-SIDE=$(vx machine create "$SIDE_BOOT" --name side --cpus 1 --memory 256M --net "eth0=$NET" --json -- sleep infinity | id)
-vx machine wait "$SIDE" running >/dev/null
+SIDE=""
+side_made() {
+    local boot
+    if [ -n "$SIDE" ]; then
+        vx machine stop "$SIDE" --wait >/dev/null
+        vx machine remove "$SIDE" --disks all >/dev/null
+    fi
+    boot=$(vx disk from-image docker.io/library/busybox:1.37 --name "side-boot-$1" --json | id)
+    vx disk wait "$boot" >/dev/null
+    SIDE=$(vx machine create "$boot" --name side --cpus 1 --memory 256M --net "eth0=$NET" --json -- sleep infinity | id)
+    vx machine wait "$SIDE" running >/dev/null
+    until_so 60 timeout 60 vx machine exec "$SIDE" -- true
+}
 side() {
     local round=0 point copy new was
     local look='sha256sum </dev/shm/held; sha256sum </held; pidof sleep'
     while [ ! -e "$RUNNER_TEMP/enough" ]; do
         round=$((round + 1))
+        if [ $((round % 10)) = 1 ]; then side_made "$1-$round"; fi
         timeout 60 vx machine exec "$SIDE" -- sh -c 'head -c 16777216 /dev/urandom >/dev/shm/held; head -c 16777216 /dev/urandom >/held; sync'
         was=$(timeout 60 vx machine exec "$SIDE" -- sh -c "$look")
         point=$(vx machine capture "$SIDE" --name "side-$1-$round" --json | id)
@@ -63,6 +75,9 @@ side() {
         vx point remove "$point" >/dev/null
         echo "$round" >"$RUNNER_TEMP/side"
     done
+    # The next phase begins without it.
+    vx machine stop "$SIDE" --wait >/dev/null
+    vx machine remove "$SIDE" --disks all >/dev/null
 }
 echo "phase,round,to,answers_ms,held_still_us,disks_us,memory_us" >"$out/machine-soak.csv"
 rounds=0
@@ -95,7 +110,7 @@ soak() {
         if [ "$SECONDS" -ge "$full" ]; then
             POINT_DISKS=${DISKS[$to]}
             disks_stand || fail "$1, round $round, $last to $to: the disks are not the point's"
-            echo "round $round at $SECONDS s: every block is the point's; $(cat "$RUNNER_TEMP/side") machines from points beside it"
+            echo "round $round at $SECONDS s: every block is the point's; $(cat "$RUNNER_TEMP/side") machines from points beside it; the pool holds $(vx cluster pool --json | jq '[.volumes[].used | tonumber] | add / 1048576 | floor') MiB"
             full=$((SECONDS + 300))
         fi
         if [ $((round % 25)) = 0 ]; then

@@ -4,7 +4,9 @@
 # the two. It is then captured, a new machine is made from that point, and the
 # machine itself is hibernated and woken. Each time the memory, a program that
 # has run all along and every block of the second disk are compared, on the
-# machine and on the new one.
+# machine and on the new one. Every ten rounds begin with a new machine: as in
+# v0.1.25, what a removed point's disks hold takes its room in the pool for as
+# long as the machine's own disk has it below, and the pool here is small.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -17,18 +19,25 @@ sudo apt-get install -y -q libssl-dev >"$out/apt.log" 2>&1
 # shellcheck disable=SC2046
 gcc -O2 -Wall -static rewind-ci/blocks.c -o "$RUNNER_TEMP/blocks" $(pkg-config --static --libs libcrypto)
 NET=$(vx network create --name after --json | id)
-BOOT=$(vx disk from-image docker.io/library/busybox:1.37 --name after-boot --json | id)
-DATA=$(vx disk create 512M --name after-data --json | id)
-vx disk wait "$BOOT"
-vx disk wait "$DATA"
-M=$(vx machine create "$BOOT" --name after --cpus 2 --memory 512M --net "eth0=$NET" --block "data=$DATA" --json -- sleep infinity | id)
-vx machine wait "$M" running >/dev/null
 inside() { timeout 180 vx machine exec "$M" -- sh -c "$1"; }
-until_so 60 inside true
-vx machine fs write "$M" /blocks --input "$RUNNER_TEMP/blocks" --mode 755
-D=$(inside 'for d in /sys/block/vd*; do [ "$(cat $d/size)" != 1048576 ] || echo "/dev/${d##*/}"; done')
-[ "$(wc -w <<<"$D")" = 1 ] || fail "which disk is the second: $D"
-CHECK="cat /dev/shm/word /word; sha256sum </dev/shm/held; sha256sum </held; pidof sleep; cat /proc/sys/kernel/random/boot_id; /blocks $D"
+M=""
+fresh() {
+    if [ -n "$M" ]; then
+        vx machine stop "$M" --wait >/dev/null
+        vx machine remove "$M" --disks all >/dev/null
+    fi
+    BOOT=$(vx disk from-image docker.io/library/busybox:1.37 --name "after-boot-$1" --json | id)
+    DATA=$(vx disk create 512M --name "after-data-$1" --json | id)
+    vx disk wait "$BOOT"
+    vx disk wait "$DATA"
+    M=$(vx machine create "$BOOT" --name after --cpus 2 --memory 512M --net "eth0=$NET" --block "data=$DATA" --json -- sleep infinity | id)
+    vx machine wait "$M" running >/dev/null
+    until_so 60 inside true
+    vx machine fs write "$M" /blocks --input "$RUNNER_TEMP/blocks" --mode 755
+    D=$(inside 'for d in /sys/block/vd*; do [ "$(cat $d/size)" != 1048576 ] || echo "/dev/${d##*/}"; done')
+    [ "$(wc -w <<<"$D")" = 1 ] || fail "which disk is the second: $D"
+    CHECK="cat /dev/shm/word /word; sha256sum </dev/shm/held; sha256sum </held; pidof sleep; cat /proc/sys/kernel/random/boot_id; /blocks $D"
+}
 stands() { inside "$CHECK" || fail "$1: the machine does not answer"; }
 # Writes the word $1 and random bytes over 16 MiB each of the memory, the first
 # disk's file system and a random place of the second disk.
@@ -50,6 +59,7 @@ disk_of() { vx point get "$1" --json | jq -r --arg name "$2" '.disks[] | select(
 echo "round,to,rewind_ms,capture_ms,new_machine_ms,hibernate_and_wake_ms" >"$out/machine-after.csv"
 SECONDS=0
 for round in $(seq "$rounds"); do
+    if [ $((round % 10)) = 1 ]; then fresh "$round"; fi
     declare -a point=() was=()
     for n in 0 1; do
         work "round-$round-$n"
