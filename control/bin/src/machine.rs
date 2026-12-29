@@ -14,8 +14,8 @@ use virtax_control_api::machine::{
     BackRequest, CaptureRequest, Chunk, ConsoleRequest, CreateRequest, EgressRequest, GetRequest,
     HibernateRequest, ListAnswer, ListRequest, MoveRequest, MovingRequest, NamesRequest,
     NotArriving, NotHeard, NotSettled, PauseRequest, PlugRequest, RemoveAnswer, RemoveRequest,
-    ResizeRequest, ResumeRequest, StartRequest, StopRequest, UnplugRequest, UpdateRequest,
-    WakeRequest, console_request,
+    ResizeRequest, ResumeRequest, RewindRequest, Rewound, StartRequest, StopRequest, UnplugRequest,
+    UpdateRequest, WakeRequest, console_request,
 };
 use virtax_machine::proto::{
     Device, NoSuchMachine, NotOfTheNetwork, Point, Size, Start, device, start,
@@ -743,6 +743,21 @@ impl Service for Api {
         captured(self, request.into_inner())
             .await
             .map(crate::answered::answer)
+    }
+
+    /// Nothing of it is agreed by the cluster: the machine's record is as true
+    /// after it as before. The disks keep their volumes and layers, the
+    /// machine its worker, and only its worker knows what its memory stands on.
+    async fn rewind(&self, request: Request<RewindRequest>) -> Result<Response<Rewound>, Status> {
+        let request = request.into_inner();
+        crate::given::Given::given(&request)?;
+        let went = self.rewound(&request.machine, &request.point).await?;
+        Ok(crate::answered::answer(Rewound {
+            machine: Some(self.machine(&request.machine)?),
+            held_still_us: went.held_still_us,
+            disks_us: went.disks_us,
+            memory_us: went.memory_us,
+        }))
     }
 
     async fn r#move(&self, request: Request<MoveRequest>) -> Result<Response<Placed>, Status> {

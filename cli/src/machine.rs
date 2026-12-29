@@ -56,6 +56,10 @@ pub enum Machine {
     Wait(Wait),
     #[command(about = "Capture a point: the machine's memory and disks at one instant")]
     Capture(Capture),
+    #[command(
+        about = "Take a running machine back, in place, to the last point captured of it: what was written since is gone"
+    )]
+    Rewind(Rewind),
     #[command(about = "Move a running machine to another worker without stopping it")]
     Move(Move),
     #[command(about = "Bring back a machine that was moved to a worker which has not run it")]
@@ -120,6 +124,7 @@ impl Machine {
             Self::Wake(id) => lifecycle(Lifecycle::Wake, id, cx).await,
             Self::Wait(command) => command.run(cx).await,
             Self::Capture(command) => command.run(cx).await,
+            Self::Rewind(command) => command.run(cx).await,
             Self::Move(command) => command.run(cx).await,
             Self::Back(command) => command.run(cx).await,
             Self::Resize(command) => command.run(cx).await,
@@ -884,6 +889,31 @@ impl Capture {
         let point = described!(capture, &self.describe).await?;
         cx.out.answer(answer(&point), point_item(&point));
         Ok(0)
+    }
+}
+
+#[derive(Args)]
+pub struct Rewind {
+    #[arg(help = "the machine", add = completion::thing(Thing::Machine))]
+    pub machine: String,
+    #[arg(help = "the point", add = completion::thing(Thing::Point))]
+    pub point: String,
+}
+
+impl Rewind {
+    async fn run(self, cx: &mut Cx) -> Ran {
+        let client = cx.client().await?.clone();
+        let went = client
+            .machine(self.machine)
+            .rewind(self.point.as_str())
+            .await?;
+        let view = View::Text(format!(
+            "The machine {} is back at the point {}. It was held still for {:.1} ms.",
+            went.machine.id,
+            self.point,
+            went.held_still.as_secs_f64() * 1e3
+        ));
+        placed_answer(cx, &went.machine, view)
     }
 }
 

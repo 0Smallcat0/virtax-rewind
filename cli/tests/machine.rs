@@ -907,6 +907,7 @@ fn the_group_lists_its_commands() {
         "hibernate",
         "wake",
         "capture",
+        "rewind",
         "move",
         "resize",
         "plug",
