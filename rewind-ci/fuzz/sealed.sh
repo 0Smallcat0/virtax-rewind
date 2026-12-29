@@ -1,14 +1,15 @@
 # For a target that other people run. This log and the results are public, and
 # a crash may be a bug nobody knows. What is public of a campaign is how much
 # it ran and which bugs it found that a public commit has mended. All else is
-# kept sealed: private.cms is written by every run, whatever it found.
+# kept sealed: private.cms is written by every run, whatever it found. The
+# certificate it is sealed with is public; the key to open it is not in here.
 # Goes after common.sh.
 private="$RUNNER_TEMP/private"
 mkdir -p "$private"
 seal() {
     sudo chown -R "$USER" "$private"
     find "$private" -name '*.o' -prune -exec rm -rf {} +
-    tar -cJ -C "$private" . | openssl cms -encrypt -binary -stream -aes256 -outform DER -out "$out/private.cms" rewind-ci/fuzz/lwip/private.pem
+    tar -cJ -C "$private" . | openssl cms -encrypt -binary -stream -aes256 -outform DER -out "$out/private.cms" rewind-ci/fuzz/sealing-certificate.pem
 }
 trap seal EXIT
 
