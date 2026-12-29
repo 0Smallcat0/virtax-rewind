@@ -115,7 +115,8 @@ until said | cmp -s "$out/machine-unplugged.json" - && ! inside 'grep -q " /data
     [ "$SECONDS" -lt 30 ] || { said | diff "$out/machine-unplugged.json" - || true; fail "the disk is not taken out"; }
     sleep 0.2
 done
-vx machine rewind "$M" "$LATER"
+# Refused, with nothing changed, until the machine has let go of the disk's data.
+until_so 30 vx machine rewind "$M" "$LATER" || fail "no rewind once the disk is out"
 until_so 10 answers kept
 vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"
 vx machine stop "$M" --wait

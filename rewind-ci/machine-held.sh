@@ -48,9 +48,14 @@ for how in slow stopped; do
             sleep 1
             held=$(under_way)
         else
-            held=$(under_way)
+            # Asked for before the server is stopped, counted after: what is
+            # under way then can not come to its end.
+            inside 'echo ready; usleep 700000; cat /sys/block/vd*/inflight' >"$RUNNER_TEMP/inflight" &
+            counts=$!
+            until_so 10 grep -q ready "$RUNNER_TEMP/inflight"
             sudo kill -STOP "$STORAGE"
-            sleep 0.2
+            wait "$counts" || fail "$how $round: the guest does not count"
+            held=$(awk '{s += $1 + $2} END {print s + 0}' "$RUNNER_TEMP/inflight")
         fi
         [ "$held" -gt 0 ] || fail "$how $round: nothing was under way"
         from=$(now_ms)

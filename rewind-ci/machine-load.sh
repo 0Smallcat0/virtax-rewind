@@ -70,8 +70,9 @@ if pidof pgbench dd; then echo "work of after the point runs"; fi'
 STANDS=$(inside "$CHECK")
 tee "$out/stands.txt" <<<"$STANDS"
 # After the first check, which leaves its own marks: when a file was first read,
-# what the database noted of its rows.
-inside 'psql -qU postgres -c checkpoint'
+# what the database noted of its rows. The scripts the callers outside start are
+# read here too: their first call after a rewind would leave such a mark.
+inside '/gives.sh | head -c 1 >/dev/null; /takes.sh </dev/null; psql -qU postgres -c checkpoint'
 at_rest || fail "no point to compare with"
 echo "$POINT_DISKS" >"$out/disks-point.txt"
 POINT=$(vx machine capture "$M" --name before --json | id)
