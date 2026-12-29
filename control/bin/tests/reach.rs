@@ -152,6 +152,7 @@ impl Reach for Fake {
         request: Request<worker::RewindRequest>,
     ) -> Result<Response<worker::RewindAnswer>, Status> {
         let asked = request.into_inner();
+        assert!(asked.at > 0, "it says what its asker has seen agreed");
         match asked.point.as_str() {
             "pnt_held" => Err(detailed(
                 Code::FailedPrecondition,

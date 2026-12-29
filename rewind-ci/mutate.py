@@ -82,6 +82,13 @@ MUTATIONS = {
         "machine-cut",
         "FAILED: the storage server .*, the storage killed, .*: it ran on",
     ),
+    "copy": (
+        "worker/bin/src/work/rewind.rs",
+        "    let mut steps = super::steps(&found.frozen, Some(here), live);\n",
+        "    let _ = live;\n    let mut steps: Vec<LayerName> = Vec::new();\n",
+        "machine-rewind",
+        "FAILED: the copy . is not the disk as it was copied",
+    ),
     "checkpoint": (
         "worker/storage/src/engine/layer.rs",
         "        snapshot.below,\n        &snapshot.extents,\n",

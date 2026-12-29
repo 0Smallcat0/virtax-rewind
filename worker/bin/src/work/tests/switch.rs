@@ -452,6 +452,16 @@ async fn a_switch_whose_storage_server_does_not_know_release_is_called_off_at_on
     assert_eq!(phases, vec![machine::Phase::Running as i32]);
 }
 
+/// A machine whose switch was called off after its state was saved for it can
+/// still go back to the points taken of it before.
+#[tokio::test]
+async fn a_machine_whose_switch_is_called_off_can_still_go_back_to_its_points() {
+    let Handed { points, phases, .. } =
+        hand_over_ending("prepared-refused-captured", Some(built()), "worker-0").await;
+    assert_eq!(phases, vec![machine::Phase::Running as i32]);
+    assert_eq!(points, vec![String::from("p")]);
+}
+
 /// A switch the cluster refuses after the disk was let go takes the disk
 /// back as it was let go, and the machine runs on here.
 #[tokio::test]

@@ -1269,6 +1269,8 @@ impl States {
 struct StartsOf {
     refusing: std::sync::atomic::AtomicBool,
     refusing_resume: std::sync::atomic::AtomicBool,
+    /// The vmms do not take the word that a way back is called off.
+    refusing_call_off: std::sync::atomic::AtomicBool,
     /// The vmms' machines end as they start, before they run, with this
     /// reason, none as a vmm of an older build gives.
     ending: Mutex<Option<Option<String>>>,
@@ -1726,6 +1728,9 @@ impl Vmm for FakeVmm {
         {
             let mut held = self.0.lock().unwrap();
             if request.into_inner().call_off {
+                if (self.6.refusing_call_off).load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(Status::unavailable("the vmm does not answer now"));
+                }
                 held.going_back = None;
             }
             if held.going_back.is_some() {

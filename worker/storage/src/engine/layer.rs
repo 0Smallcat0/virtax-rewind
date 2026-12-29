@@ -764,10 +764,10 @@ impl Layer {
         // holds already is no write of this run.
         let opened_at = log.end;
         map.count_in(store.segment_size());
-        let went_back = match map.below() {
-            Below::Next => 0,
-            Below::Layer(_) | Below::Nothing => log.end,
-        };
+        // A record of a rewind may be anywhere in the log found here, also
+        // where the map says nothing of it, as one that went back to the next
+        // layer after it had gone further.
+        let went_back = log.end;
         Arc::new(Self {
             tag: tag(name.as_str()),
             name,

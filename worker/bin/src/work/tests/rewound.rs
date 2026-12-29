@@ -41,6 +41,16 @@ async fn captured(bench: &Bench, machine: &str, point: &str) {
 }
 
 async fn rewound(bench: &Bench, machine: &str, point: &str) -> Result<Rewound, NotBack> {
+    rewound_at(bench, machine, point, 0).await
+}
+
+/// As [`rewound`], asked by one that has seen the cluster at `at`.
+async fn rewound_at(
+    bench: &Bench,
+    machine: &str,
+    point: &str,
+    at: u64,
+) -> Result<Rewound, NotBack> {
     let (back, went) = tokio::sync::oneshot::channel();
     let (answer, _) = tokio::sync::oneshot::channel();
     bench
@@ -49,6 +59,7 @@ async fn rewound(bench: &Bench, machine: &str, point: &str) -> Result<Rewound, N
             asked: crate::peers::Asked::Rewind {
                 machine: machine.into(),
                 point: point.into(),
+                at,
                 back,
             },
             answer,
@@ -515,6 +526,162 @@ async fn past_many_points_it_still_goes_to_the_newest_of_them() {
     bench.end().await;
 }
 
+/// A machine with a few points, whose memory gets many more layers after them
+/// than it may have, as from the points the worker takes for itself: the
+/// layers between and over the points are merged, and it goes to each of them.
+#[tokio::test]
+async fn however_many_layers_come_after_its_points_it_still_goes_to_them() {
+    let bench = bench().await;
+    runs(&bench, "m-deep").await;
+    let layers = || {
+        bench.local.state().machines[&MachineId::from("m-deep")].regions[0]
+            .layers
+            .len()
+    };
+    let half = super::super::MOST_LAYERS / 2;
+    for n in 0..half + 4 {
+        let point = format!("p-{n}");
+        captured(&bench, "m-deep", &point).await;
+        if ![0, 3, 9].contains(&n) {
+            let own = PointId::from(point.as_str());
+            bench
+                .local
+                .change(|state| {
+                    let point = state.points.get_mut(&own).expect("it is taken");
+                    point.kept = Kept::ForTheMachineAlone;
+                })
+                .expect("the stand-in keeps its state");
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while bench.memory.0.lock().unwrap().merged == 0 || layers() > half {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the layers between are merged");
+    let vmm = vmm_of(&bench.processes, "m-deep");
+    for point in ["p-0", "p-9", "p-3", "p-0"] {
+        rewound(&bench, "m-deep", point)
+            .await
+            .unwrap_or_else(|error| panic!("{point}: {error:?}"));
+        assert_eq!(memory_of(&vmm.lock().unwrap()).as_deref(), Some(point));
+    }
+    bench.end().await;
+}
+
+/// The cluster has frozen the machine's disk, as for a copy just made of it,
+/// and the storage server still writes the layer the copy reads: the machine
+/// goes back only once that layer is frozen, in the one written after it.
+#[tokio::test]
+async fn a_disk_the_cluster_has_frozen_is_frozen_here_before_it_goes_back() {
+    let bench = bench().await;
+    runs(&bench, "m-copied").await;
+    captured(&bench, "m-copied", "p").await;
+    let before = live(&bench, "m-copied");
+    bench.here.lock().unwrap().freezing_slowly = true;
+    bench
+        .local
+        .change(|state| {
+            let volume = state.volumes.get_mut(&VolumeName::from("m-copied.root"));
+            let volume = volume.expect("its disk");
+            let copied = volume.live.replace("m-copied.root-after".into());
+            volume.frozen.extend(copied);
+        })
+        .expect("the stand-in keeps its state");
+    let here = bench.here.clone();
+    let freezes = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut here = here.lock().unwrap();
+        assert!(here.rewound.is_empty(), "the layer the copy reads is left");
+        here.freezing_slowly = false;
+    };
+    let (answer, ()) = tokio::join!(rewound(&bench, "m-copied", "p"), freezes);
+    answer.expect("it goes back once the disk is frozen");
+    let written: Vec<String> = (disks_back(&bench).into_iter())
+        .map(|(_, live, ..)| live)
+        .collect();
+    assert_eq!(written, ["m-copied.root-after"], "not to {before}");
+    bench.end().await;
+}
+
+/// A worker that has not heard yet what the asker of a rewind has seen agreed
+/// may know nothing of a copy just made: it orders nothing.
+#[tokio::test]
+async fn a_worker_behind_the_one_that_asks_takes_nothing_back() {
+    let bench = bench().await;
+    runs(&bench, "m-behind").await;
+    captured(&bench, "m-behind", "p").await;
+    let ahead = bench.local.position() + 1000;
+    let words = why(rewound_at(&bench, "m-behind", "p", ahead).await);
+    assert!(words.contains("has not heard yet"), "{words}");
+    assert_eq!(disks_back(&bench), vec![]);
+    assert!(asked_back(&bench, "m-behind").is_empty());
+    assert_eq!(bench.phase("m-behind"), Phase::Running);
+    let seen = bench.local.position();
+    rewound_at(&bench, "m-behind", "p", seen)
+        .await
+        .expect("it has heard so far");
+    bench.end().await;
+}
+
+/// The caller removes the point while the machine is halfway back to it: what
+/// the point was is known here, and the way back is finished.
+#[tokio::test]
+async fn a_point_removed_while_the_machine_is_on_its_way_to_it_is_still_reached() {
+    let bench = bench().await;
+    runs(&bench, "m-gone-point").await;
+    captured(&bench, "m-gone-point", "p").await;
+    let vmm = vmm_of(&bench.processes, "m-gone-point");
+    bench.here.lock().unwrap().dies_after_rewind = true;
+    let here = bench.here.clone();
+    let dies = async {
+        disk_went_back(&here).await;
+        (bench.local)
+            .change(|state| state.points.remove(&PointId::from("p")))
+            .expect("the point is taken out");
+        here.lock().unwrap().dies_after_rewind = false;
+        restart_storage(&here);
+    };
+    let (answer, ()) = tokio::join!(rewound(&bench, "m-gone-point", "p"), dies);
+    answer.expect("it is finished");
+    assert_eq!(memory_of(&vmm.lock().unwrap()).as_deref(), Some("p"));
+    assert_eq!(bench.phase("m-gone-point"), Phase::Running);
+    bench.end().await;
+}
+
+/// Nothing of the machine went back, and its vmm does not let it run on at
+/// once: the caller is told that it is untouched and paused, and so it runs on
+/// as it is, never to the point after all.
+#[tokio::test]
+async fn a_machine_told_untouched_runs_on_untouched_once_its_vmm_lets_it() {
+    let bench = bench().await;
+    runs(&bench, "m-untouched").await;
+    captured(&bench, "m-untouched", "p").await;
+    let volume = String::from("m-untouched.root");
+    let vmm = vmm_of(&bench.processes, "m-untouched");
+    let refusing = &bench.processes.starts.refusing_call_off;
+    refusing.store(true, std::sync::atomic::Ordering::SeqCst);
+    (bench.here.lock().unwrap())
+        .refuses_rewind
+        .insert(volume.clone());
+    match rewound(&bench, "m-untouched", "p").await {
+        Err(NotBack::Paused(why)) => {
+            assert!(why.contains("nothing of the machine went back"), "{why}");
+        }
+        other => panic!("not told that it is paused: {other:?}"),
+    }
+    bench.here.lock().unwrap().refuses_rewind.remove(&volume);
+    refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+    vmm_until(&vmm, "it runs again", runs_now).await;
+    assert_eq!(disks_back(&bench).len(), 1, "no disk was asked for again");
+    assert_eq!(memory_of(&vmm.lock().unwrap()), None);
+    rewound(&bench, "m-untouched", "p")
+        .await
+        .expect("and it can go to the point again");
+    bench.end().await;
+}
+
 /// The storage server takes the disk back and dies before it says so: nobody
 /// knows whether the disk went back, so it is asked to again once it is there,
 /// and the caller hears of nothing but a longer wait.
@@ -799,6 +966,7 @@ async fn left_halfway(then: impl FnOnce(&mut Here)) -> LeftHalfway {
             asked: crate::peers::Asked::Rewind {
                 machine: "m".into(),
                 point: "p".into(),
+                at: 0,
                 back,
             },
             answer,

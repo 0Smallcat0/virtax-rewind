@@ -119,6 +119,26 @@ until_so 10 answers kept || fail "at the later point: the port does not answer"
 at=$(memory) || fail "at the later point: the machine does not answer"
 { cat "$out/memory-later.txt"; echo kept; } | diff - <(echo "$at") || fail "at the later point: the memory is not its own"
 vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"
+
+echo "== the running machine's disk is copied, and the machine goes back at once"
+copies=() hashes=()
+for round in 1 2 3 4 5; do
+    inside 'head -c 32000000 /dev/urandom >/blob; sync'
+    hashes+=("$(inside 'sha256sum </blob')")
+    copies+=("$(vx disk copy "$BOOT" --name "copy-$round" --json | id)")
+    vx machine rewind "$M" "$LATER" >/dev/null || fail "no rewind after a copy"
+    ! inside 'ls /blob' >/dev/null 2>&1 || fail "the disks are not the later point's"
+done
+for round in 1 2 3 4 5; do
+    vx disk wait "${copies[round - 1]}"
+    C=$(vx machine create "${copies[round - 1]}" --name "copied-$round" --cpus 1 --memory 256M --net "eth0=$NET" --json | id)
+    vx machine wait "$C" running || fail "the copy $round is not the disk as it was copied: no machine runs from it"
+    got=$(timeout 120 vx machine exec "$C" -- sh -c 'sha256sum </blob') || got="no such file"
+    [ "$got" = "${hashes[round - 1]}" ] || fail "the copy $round is not the disk as it was copied: $got"
+    vx machine stop "$C" --wait
+done
+echo "each of 5 copies is the disk as it was copied"
+until_so 10 answers kept || fail "after the copies: the port does not answer"
 inside 'echo later >/www/index.html'
 DATA=$(vx disk create 64M --name data --json | id)
 vx disk wait "$DATA"

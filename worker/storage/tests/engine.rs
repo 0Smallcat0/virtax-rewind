@@ -10915,6 +10915,80 @@ fn a_layer_passed_over_is_taken_out_once_no_point_is_read_from_it() {
     }
 }
 
+/// A volume that went back to one point and on to its last is opened again
+/// before the second way is in the pool: another worker would open it from
+/// there as it was at the first, and read the layer the second passed over.
+/// So that layer is told only once the second way is in the pool too.
+#[test]
+fn a_layer_passed_over_is_not_told_before_the_way_that_passed_it_is_in_the_pool() {
+    let place = Place::small();
+    let size = 16 * MIB;
+    let volume = VolumeName::from("v");
+    let record = |frozen: &[&str], live: &str| {
+        place
+            .record
+            .put("v", size, frozen, Some(live), Some("worker-0"));
+    };
+    record(&[], "v-0");
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    gated.let_go();
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    let mut model = Model::new(size);
+    let freeze = |frozen: &[&str], live: &str| {
+        engine
+            .freeze(&volume, LayerName::from(live))
+            .expect("freeze");
+        record(frozen, live);
+    };
+    let back = |live: &str, to: &str| {
+        engine
+            .rewind(&volume, &LayerName::from(live), &point_of(to))
+            .expect("rewind");
+    };
+    model.write(&disk, 0, &pattern(1, MIB as usize));
+    freeze(&["v-0"], "v-1");
+    model.write(&disk, 0, &pattern(2, MIB as usize));
+    freeze(&["v-0", "v-1"], "v-2");
+    back("v-2", "v-0");
+    model.write(&disk, 0, &pattern(3, MIB as usize));
+    freeze(&["v-0", "v-1", "v-2"], "v-3");
+    back("v-3", "v-1");
+    disk.flush().expect("a flush");
+    settle(&engine);
+    gated.fail();
+    back("v-3", "v-2");
+    disk.flush().expect("a flush");
+    model.check(&disk);
+    drop(disk);
+    let _ = engine.stop();
+
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm again");
+    model.check(&disk);
+    let (_, passed) = engine.passed_over(&volume).expect("told");
+    assert!(
+        passed.layers.is_empty() && passed.more_later,
+        "the pool still has the way before, which reads it: {:?}",
+        passed.layers
+    );
+    drop(disk);
+    let _ = engine.stop();
+
+    let engine = place.worker("worker-0");
+    let disk = engine.warm(&volume).expect("warm once more");
+    disk.flush().expect("a flush");
+    settle(&engine);
+    let (_, passed) = engine.passed_over(&volume).expect("told");
+    let told: Vec<&str> = passed
+        .layers
+        .iter()
+        .map(|(layer, _)| layer.as_str())
+        .collect();
+    assert_eq!(told, ["v-1"], "it is told once the way is in the pool");
+    model.check(&disk);
+}
+
 /// Rules 10: a freeze ordered only if written leaves a live layer unwritten
 /// since it was made as it is, told so, with a frozen layer under it or none,
 /// and freezes it as before when it was written. Said by the layer's own log:

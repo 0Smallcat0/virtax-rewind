@@ -259,17 +259,32 @@ const MERGE_AGAIN: Duration = Duration::from_secs(60);
 /// such lie one on the other. A point, of the machine's own or of another
 /// machine alike, holds its layers back only while the region, its own
 /// layer counted, has at most half of [`MOST_LAYERS`], that is while `under`
-/// has fewer: past that all but the [`POINTS_KEEP`] highest are merged too, and
-/// the point goes on naming the layers it had, which stay in the pool while it
-/// names them. The highest are the newest points', which the machine can go
-/// back to only while its own region stands on them. Another machine's region
-/// always holds its layers back.
+/// has fewer: past that they are merged too, and the point goes on naming the
+/// layers it had, which stay in the pool while it names them. Past that only
+/// the last layer of each of the [`POINTS_KEEP`] newest points its callers
+/// keep of the machine is held back, which is what the machine needs to go
+/// back to them, however many other layers lie between and over those.
+/// Another machine's region always holds its layers back.
 fn mergeable(state: &State, id: &MachineId, under: &[MemoryLayerName]) -> Vec<MemoryLayerName> {
-    let held_from = match under.len() < MOST_LAYERS / 2 {
-        true => 0,
-        false => under.len().saturating_sub(POINTS_KEEP),
+    let held: BTreeSet<&MemoryLayerName> = match under.len() < MOST_LAYERS / 2 {
+        true => under.iter().collect(),
+        false => {
+            let last: BTreeSet<&MemoryLayerName> = (state.points.values())
+                .filter(|point| point.of == *id && point.kept == Kept::ForCallers && !point.failed)
+                .filter_map(|point| point.taken.as_ref())
+                .flat_map(|taken| {
+                    taken
+                        .memory
+                        .iter()
+                        .filter_map(|region| region.layers.last())
+                })
+                .collect();
+            (under.iter().rev())
+                .filter(|layer| last.contains(layer))
+                .take(POINTS_KEEP)
+                .collect()
+        }
     };
-    let held: BTreeSet<&MemoryLayerName> = under.iter().skip(held_from).collect();
     let elsewhere: BTreeSet<&MemoryLayerName> = state
         .points
         .values()
@@ -370,8 +385,8 @@ fn brought(
 /// How many layers the host module lets a region of memory have under it.
 const MOST_LAYERS: usize = 64;
 
-/// How many of the highest layers under a region points hold back from a merge
-/// however many it has: the machine can always go to its newest points.
+/// How many of a machine's newest points it can go back to however many layers
+/// its memory has.
 const POINTS_KEEP: usize = MOST_LAYERS / 4;
 
 /// A freeze of a machine's memory in words: the host module refuses one
@@ -3418,12 +3433,12 @@ async fn caught_up<C: Cluster + ?Sized>(cluster: &C, position: u64) -> bool {
         true => tracing::info!(
             position,
             behind,
-            "this worker applied the position at which the worker a machine moves from saw the move, and answers it"
+            "this worker applied the position at which the one that asks saw the cluster, and answers it"
         ),
         false => tracing::warn!(
             position,
             at = cluster.position(),
-            "this worker did not apply within {} s the position at which the worker a machine moves from saw the move: it answers from what it sees",
+            "this worker did not apply within {} s the position at which the one that asks saw the cluster: it answers from what it sees",
             CATCHING_UP.as_secs()
         ),
     }
@@ -9010,7 +9025,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 going_back,
             )) if held == *id => {
                 crate::vmm::answered_look(&running.socket);
-                let halfway = running.halfway.is_some();
+                let halfway = (running.halfway.as_ref()).is_some_and(rewind::Halfway::goes);
                 left = going_back.filter(|_| phase == Phase::Paused);
                 if left.as_ref().is_some_and(|point| point.0.is_empty()) {
                     left = None;
@@ -9152,9 +9167,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Asked::Rewind {
                 machine,
                 point,
+                at,
                 back,
             } => {
-                let _ = back.send(self.rewind(&machine, &point).await);
+                let went = match caught_up(&*self.parts.cluster, at).await {
+                    true => self.rewind(&machine, &point).await,
+                    false => Err(rewind::NotBack::Refused(String::from(
+                        "the machine's worker has not heard yet all that the cluster agreed on before",
+                    ))),
+                };
+                let _ = back.send(went);
                 Ok(())
             }
         }
@@ -12226,7 +12248,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     Some(sent) => taken.state = sent,
                     None => {
                         let stopping = self.stopping.clone();
-                        match unless_stopped(&stopping, self.state_again()).await {
+                        match unless_stopped(&stopping, self.state_again(id)).await {
                             Ok(again) => taken.state = again,
                             Err(error) if stopping.is_cancelled() => return Err(error),
                             Err(error) => return self.call_off(state, id, &point, &error).await,
@@ -12424,7 +12446,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// cluster's state, so a hibernation that is carried on and that this
     /// worker did not send them for itself, as after a restart, takes them
     /// again; the vmm is given [`STATE_AGAIN`] to give them.
-    async fn state_again(&mut self) -> anyhow::Result<Saved> {
+    async fn state_again(&mut self, id: &MachineId) -> anyhow::Result<Saved> {
+        let again = self.saved_for_no_point(id);
         let running = self
             .running
             .as_mut()
@@ -12435,20 +12458,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let since = Instant::now();
         loop {
             let left = STATE_AGAIN.saturating_sub(since.elapsed());
-            let why =
-                match tokio::time::timeout(left, running.orders.save(vmm::SaveRequest::default()))
-                    .await
-                {
-                    Ok(Ok(saved)) if !saved.get_ref().bytes.is_empty() => {
-                        return Ok(Saved(saved.into_inner().bytes));
-                    }
-                    Ok(Ok(_)) => "its vmm gave it empty".to_owned(),
-                    Ok(Err(status)) => format!("its vmm did not give it: {}", status.message()),
-                    Err(_) => format!(
-                        "its vmm did not give it within {} seconds",
-                        STATE_AGAIN.as_secs()
-                    ),
-                };
+            let why = match tokio::time::timeout(left, running.orders.save(again.clone())).await {
+                Ok(Ok(saved)) if !saved.get_ref().bytes.is_empty() => {
+                    return Ok(Saved(saved.into_inner().bytes));
+                }
+                Ok(Ok(_)) => "its vmm gave it empty".to_owned(),
+                Ok(Err(status)) => format!("its vmm did not give it: {}", status.message()),
+                Err(_) => format!(
+                    "its vmm did not give it within {} seconds",
+                    STATE_AGAIN.as_secs()
+                ),
+            };
             if since.elapsed() + ASKING >= STATE_AGAIN {
                 bail!(why);
             }

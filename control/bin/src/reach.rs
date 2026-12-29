@@ -308,10 +308,12 @@ impl Api {
             ));
         }
         let (mut reach, at) = self.worker_of(machine, placed.on.as_ref())?;
+        let (agreed, _) = self.cluster.repository().agreed();
         reach
             .rewind(proto::RewindRequest {
                 machine: machine.to_owned(),
                 point: point.to_owned(),
+                at: agreed.0,
             })
             .await
             .map(tonic::Response::into_inner)

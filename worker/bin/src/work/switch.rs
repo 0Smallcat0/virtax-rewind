@@ -494,13 +494,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         self.shared
             .redirect(id, wanted, to, still + at_most, carrying)
             .await?;
+        let for_no_point = self.saved_for_no_point(id);
         let running = self
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
         let state = running
             .orders
-            .save(vmm::SaveRequest::default())
+            .save(for_no_point)
             .await
             .map_err(refused("save"))?
             .into_inner();
@@ -919,13 +920,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 "the cluster no longer has it on {to} (it was brought back): its state is not sent again"
             );
         }
+        let for_no_point = self.saved_for_no_point(id);
         let running = self
             .running
             .as_mut()
             .ok_or_else(|| anyhow!("it has no vmm on this worker"))?;
         let saved = running
             .orders
-            .save(vmm::SaveRequest::default())
+            .save(for_no_point)
             .await
             .map_err(refused("save"))?
             .into_inner();
