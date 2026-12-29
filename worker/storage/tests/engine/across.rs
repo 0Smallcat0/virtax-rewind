@@ -340,7 +340,9 @@ fn a_power_loss_in_the_middle_leaves_the_disk_before_or_at_the_point() {
         std::fs::create_dir_all(&root).expect("the worker's disk");
         virtax_storage::durable::watch(&root);
         let (_, mut second, theirs) = two(&place, 32 * MIB);
-        let engine = place.worker("worker-1");
+        let gated = Arc::new(WritesHeld::new(place.base()));
+        gated.let_go();
+        let engine = place.worker_on("worker-1", Arc::clone(&gated) as Arc<dyn PoolIo>);
         let disk = engine.warm(&second.name).expect("warm");
         scribble(&mut second.model, &disk, 61 + round, 12);
         disk.flush().expect("a flush");
@@ -361,6 +363,9 @@ fn a_power_loss_in_the_middle_leaves_the_disk_before_or_at_the_point() {
             thread::sleep(Duration::from_millis(3 * round));
             Some(going)
         };
+        // Nothing of this worker reaches the pool any more either: what its
+        // program still does until it is stopped, no power loss would let it.
+        gated.fail();
         let loss = virtax_storage::durable::PowerLoss::cut(&root);
         let at_cut = engine.log_stats(&second.live());
         drop(disk);

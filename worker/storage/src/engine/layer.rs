@@ -3202,10 +3202,29 @@ impl Replay {
             }
             EntryKind::Zero | EntryKind::Back { .. } | EntryKind::AsideZero => true,
         });
-        Ok(match sound {
-            true => Batch::Whole(descriptor),
-            false => Batch::Torn,
-        })
+        if !sound {
+            return Ok(Batch::Torn);
+        }
+        self.lays_all(&descriptor)?;
+        Ok(Batch::Whole(descriptor))
+    }
+
+    /// Whether the log has all that a rewind in `descriptor` says was set
+    /// aside before it: a disk with only some of it is of no point.
+    fn lays_all(&self, descriptor: &Descriptor) -> Result<(), StoreError> {
+        let mut has = self.aside.len();
+        for entry in &descriptor.entries {
+            match entry.kind {
+                EntryKind::Aside { .. } | EntryKind::AsideZero => has += 1,
+                EntryKind::Back { aside: says, .. } if says as usize > has => {
+                    let at = self.at;
+                    return Err(StoreError::AsideShort { at, says, has });
+                }
+                EntryKind::Back { .. } => has = 0,
+                EntryKind::Data { .. } | EntryKind::Zero => {}
+            }
+        }
+        Ok(())
     }
 
     fn apply(&mut self, descriptor: &Descriptor) {
@@ -6448,6 +6467,28 @@ mod tests {
             found.through_end(&cut).expect("reads");
             assert_eq!(place(&found.map.extents()), expected, "cut after {index}");
         }
+        // One that says more was set aside than there is, is no end of the
+        // log to read on from: the layer is refused.
+        let descriptor = Descriptor {
+            tag: 5,
+            seq: 0,
+            payload_blocks: 0,
+            entries: vec![entry(64, EntryKind::AsideZero), entry(0, back)],
+        };
+        let mut short = InMemory(vec![0; BLOCK]);
+        short.0.extend(descriptor.encode().expect("encodes"));
+        let refused = Replay::starting(5, 1 << 26, None).through_end(&short);
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::AsideShort {
+                    at: BLOCK_U64,
+                    says: 3,
+                    has: 1
+                })
+            ),
+            "{refused:?}"
+        );
     }
 
     /// Where batch `index` begins, from where each ends.
