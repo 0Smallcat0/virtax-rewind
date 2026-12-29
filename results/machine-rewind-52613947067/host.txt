@@ -43,13 +43,13 @@ Vulnerability Srbds:                     Not affected
 Vulnerability Tsa:                       Vulnerable: No microcode
 Vulnerability Tsx async abort:           Not affected
 Vulnerability Vmscape:                   Not affected
-0888e316fd24275ec52528cb3e9960525ceea458
-cad6b4ea204bf4aebfc270e79971fa43a3eccd8c
-5da270bba39cce2f734195f0a7cfa2d8decdfd55f05d6105cc886ccb529f6088  virtax-control
-507694f38be57c7b8ae64c81cd87248200f233a8c4eb0ed6186e397ea36fd1f5  virtax-worker
-9569ea01f6f89817fb06178fe6f7a96f347a0a6057b7c89f18d5e3ef57e6fbb7  virtax-vmm
-4b80061d5f160fb63f228d93c9b63f28149acf90faca506af13d010455da1c97  virtax-ingress
-79973c4ee67e44303c8dfbcd50996f9ab7399139415ff53f56495b6a03c0a937  vx
+edbff57650484b501c525561a9a2244e0897dfaa
+cf211d009b99842ed2e8be63c8a887e100d56352
+535ffc2f7553b10aceda3d298e1b5f8b6a0cf7e0638bdb984949c25d8ccc1c9c  virtax-control
+20856008834bf7862d04d007f9f26598fb58c5d3556b39e41fd1cd0586aaca52  virtax-worker
+fe90d64d897e27c6267dd14d3869f3959ce33740ad25b546c1a02b3fe8883fde  virtax-vmm
+e62c8f0fc2c42250282e232c09f88c8bb6703c5a8d3ce2a8d5bb8b829d5a1e55  virtax-ingress
+b21001d8885651d8344f53db48d85996b5e5867c844d38baee22259b4d6bb05a  vx
 2a6066a248d52ee21bc31f0b4d541f852b92dd30abad1a28cd9ce034103936ad  virtax_host.ko
 bfd1c4e097c31d86ec2cd63807f2a769596d61e795812366dbe7138d4075c5f9  library
 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152  guest/init/2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152

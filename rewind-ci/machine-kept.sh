@@ -160,10 +160,10 @@ for n in $(seq 40); do
     inside "echo $n >/dev/shm/word"
     vx point wait "$(vx machine capture "$M" --name "more-$n" --json | id)" >/dev/null
 done
-merged() { ! vx machine rewind "$M" "${POINT[1]}" >"$RUNNER_TEMP/said" 2>&1 && grep -q 'merged with' "$RUNNER_TEMP/said"; }
-inside 'echo runs on >/dev/shm/word'
+# It is started from a point whose memory is merged, and goes to others in place.
+merged() { vx machine rewind "$M" "${POINT[1]}" --json >"$RUNNER_TEMP/said" && [ "$(jq -r .started "$RUNNER_TEMP/said")" = true ]; }
 merged || { sleep 20; merged; } || { cat "$RUNNER_TEMP/said"; fail "the memory of the first point is not merged"; }
-[ "$(inside 'cat /dev/shm/word')" = "runs on" ] || fail "a refusal changed the machine"
+is_at 1 "started from the first point"
 again killed
 new_from 1
 only_our_vmms

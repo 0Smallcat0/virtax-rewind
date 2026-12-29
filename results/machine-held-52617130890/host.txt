@@ -13,8 +13,8 @@ Thread(s) per core:                      2
 Core(s) per socket:                      2
 Socket(s):                               1
 Stepping:                                1
-BogoMIPS:                                5192.28
-Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology tsc_reliable nonstop_tsc cpuid extd_apicid aperfmperf tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw topoext vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves user_shstk avx512_bf16 clzero xsaveerptr rdpru arat npt nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold v_vmsave_vmload avx512vbmi umip avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid fsrm
+BogoMIPS:                                5192.27
+Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl tsc_reliable nonstop_tsc cpuid extd_apicid aperfmperf tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw topoext vmmcall fsgsbase bmi1 avx2 smep bmi2 erms invpcid rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 xsaves user_shstk clzero xsaveerptr rdpru arat npt nrip_save tsc_scale vmcb_clean flushbyasid decodeassists pausefilter pfthreshold v_vmsave_vmload umip vaes vpclmulqdq rdpid fsrm
 Virtualization:                          AMD-V
 Hypervisor vendor:                       Microsoft
 Virtualization type:                     full
@@ -43,13 +43,13 @@ Vulnerability Srbds:                     Not affected
 Vulnerability Tsa:                       Vulnerable: No microcode
 Vulnerability Tsx async abort:           Not affected
 Vulnerability Vmscape:                   Not affected
-59398efbab234e883c5cf192aa9489b4e75c8dc9
-cad6b4ea204bf4aebfc270e79971fa43a3eccd8c
-5da270bba39cce2f734195f0a7cfa2d8decdfd55f05d6105cc886ccb529f6088  virtax-control
-507694f38be57c7b8ae64c81cd87248200f233a8c4eb0ed6186e397ea36fd1f5  virtax-worker
-9569ea01f6f89817fb06178fe6f7a96f347a0a6057b7c89f18d5e3ef57e6fbb7  virtax-vmm
-4b80061d5f160fb63f228d93c9b63f28149acf90faca506af13d010455da1c97  virtax-ingress
-79973c4ee67e44303c8dfbcd50996f9ab7399139415ff53f56495b6a03c0a937  vx
+7b36cd8b11e8c2dcee1d2202bf77bc367aae8240
+cf211d009b99842ed2e8be63c8a887e100d56352
+535ffc2f7553b10aceda3d298e1b5f8b6a0cf7e0638bdb984949c25d8ccc1c9c  virtax-control
+20856008834bf7862d04d007f9f26598fb58c5d3556b39e41fd1cd0586aaca52  virtax-worker
+fe90d64d897e27c6267dd14d3869f3959ce33740ad25b546c1a02b3fe8883fde  virtax-vmm
+e62c8f0fc2c42250282e232c09f88c8bb6703c5a8d3ce2a8d5bb8b829d5a1e55  virtax-ingress
+b21001d8885651d8344f53db48d85996b5e5867c844d38baee22259b4d6bb05a  vx
 2a6066a248d52ee21bc31f0b4d541f852b92dd30abad1a28cd9ce034103936ad  virtax_host.ko
 bfd1c4e097c31d86ec2cd63807f2a769596d61e795812366dbe7138d4075c5f9  library
 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152  guest/init/2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152

@@ -481,8 +481,7 @@ impl MachineHandle {
     /// # Errors
     ///
     /// [`Conflict::NotRewound`](crate::Conflict::NotRewound), with what the machine is now: untouched for a point of
-    /// another machine, for one taken before the machine last moved, woke or started, and for one whose layers were
-    /// merged with later ones.
+    /// a machine that has nothing in common with it.
     pub async fn rewind(&self, point: impl Into<PointId>) -> Result<Rewound, Error> {
         let request = api::RewindRequest {
             machine: self.id.clone().into(),
@@ -501,6 +500,7 @@ impl MachineHandle {
             held_still: Duration::from_micros(went.held_still_us),
             disks: Duration::from_micros(went.disks_us),
             memory: Duration::from_micros(went.memory_us),
+            started: went.started,
         })
     }
 
@@ -1388,6 +1388,9 @@ pub struct Rewound {
     pub disks: Duration,
     /// How long of that its memory, processors and devices took to go back.
     pub memory: Duration,
+    /// Whether it was stopped and started from the point, as it could not go there in place: `held_still` is then
+    /// how long it did not run, and `disks` and `memory` are nothing.
+    pub started: bool,
 }
 
 /// Moves a machine to another worker: [`MachineHandle::move_`]. `.await` it for the answer, or

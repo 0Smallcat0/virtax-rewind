@@ -44,6 +44,17 @@ pub enum Ending {
     Crash(String),
 }
 
+/// Marks why a machine does not go back to a point now, of what may pass: it may
+/// go there once it is asked again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotAtRest;
+
+impl std::fmt::Display for NotAtRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the machine cannot be held as it is now")
+    }
+}
+
 /// How a machine's vmm ended by a fault, in words a person can act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault<'a> {

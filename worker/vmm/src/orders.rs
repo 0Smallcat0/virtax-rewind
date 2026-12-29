@@ -1634,7 +1634,13 @@ impl vmm_server::Vmm for Orders {
             let started = std::time::Instant::now();
             let on_the_way = held.going_back.is_some();
             vm.check_rewind(&point, &layers, &held.machine, on_the_way)
-                .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
+                .map_err(|error| {
+                    let why = format!("{error:#}");
+                    match error.is::<crate::vm::NotAtRest>() {
+                        true => Status::failed_precondition(why),
+                        false => Status::out_of_range(why),
+                    }
+                })?;
             if only_check {
                 held.going_back = Some(point);
                 let reply = busy(held);

@@ -488,6 +488,9 @@ class Rewound:
     """Of that, taking its disks back."""
     memory: timedelta
     """Of that, taking its memory, processors and devices back."""
+    started: bool
+    """Whether it was stopped and started from the point, as it could not go there in place: `held_still` is then how
+    long it did not run, and `disks` and `memory` are nothing."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

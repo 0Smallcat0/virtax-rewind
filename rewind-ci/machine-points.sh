@@ -6,8 +6,8 @@
 # memory, its rows and its programs are those of that point, and its public
 # port, its id and its VMM process are the ones it always had. After that a new
 # machine from each point is right, and so are a point taken after a jump and a
-# new machine from that one. At last the points it cannot go to any more: each
-# is refused in a sentence, and nothing of the machine changes.
+# new machine from that one. At last the points it does not stand on any more,
+# as their memory was merged or it was hibernated: it is started from those.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -169,9 +169,9 @@ point 6 3
 for to in 5 6 1 6; do go "$to" "with the sixth taken from the second"; done
 new_from 6 "taken after a jump"
 
-echo "== the points it cannot go to any more"
-# The memory of many points is merged from below, and one whose memory is
-# merged with that of later ones is none to go back to.
+echo "== the points it does not stand on any more"
+# The memory of many points is merged from below, and to one whose memory is
+# merged with that of later ones no machine goes in place.
 for n in $(seq 7 50); do
     inside "echo $n >/dev/shm/word; sync"
     POINT[$n]=$(vx machine capture "$M" --name "point-$n" --json | id)
@@ -183,23 +183,20 @@ refused() {
     grep -Eq "$words" <<<"$said" || fail "refused in other words than '$words': $said"
     echo "$(tail -n 1 <<<"$said")"
 }
-gone=0 went=0
-inside 'echo runs on >/dev/shm/word'
-for n in 1 2 3 4 5 6; do
+# Whether the machine was started from the point, and did not go in place.
+from_there() {
+    vx machine rewind "$M" "${POINT[$1]}" --json >"$RUNNER_TEMP/said" || fail "no rewind to point $1 of 50"
+    [ "$(jq -r .started "$RUNNER_TEMP/said")" = true ]
+}
+begun=0 went=0
+for n in 6 5 4 3 2 1; do
+    inside 'echo runs on >/dev/shm/word'
     # The layers are merged one after the other for some time after a point.
-    if vx machine rewind "$M" "${POINT[$n]}" >"$RUNNER_TEMP/said" 2>&1; then
-        is_at "$n" "with 50 points taken, at point $n"
-        went=$((went + 1))
-        inside 'echo runs on >/dev/shm/word'
-    else
-        grep -q 'merged with' "$RUNNER_TEMP/said" || { cat "$RUNNER_TEMP/said"; fail "point $n is refused for another reason"; }
-        [ "$(inside 'cat /dev/shm/word')" = "runs on" ] || fail "a refusal changed the machine"
-        tail -n 1 "$RUNNER_TEMP/said"
-        gone=$((gone + 1))
-    fi
+    if from_there "$n"; then begun=$((begun + 1)); else went=$((went + 1)); fi
+    is_at "$n" "with 50 points taken, at point $n"
 done
-echo "of the first 6 of 50 points it goes to $went, and $gone are refused"
-[ "$gone" -gt 0 ] || fail "no point was merged with later ones"
+echo "to the first 6 of 50 points it went $went times in place, and was started from the point $begun times"
+[ "$begun" -gt 0 ] || fail "no point was merged with later ones"
 for n in 50 36 45; do
     vx machine rewind "$M" "${POINT[$n]}" >/dev/null || fail "no rewind to point $n of 50"
     [ "$(inside 'cat /dev/shm/word')" = "$n" ] || fail "the memory is not that of point $n"
@@ -210,9 +207,7 @@ refused 'no such point|is not known|not found' "${POINT[45]}"
 vx machine hibernate "$M" --wait >/dev/null
 vx machine wake "$M" --wait >/dev/null
 [ "$(inside 'cat /dev/shm/word')" = 45 ] || fail "it did not wake as it was"
-# The worker says so if the memory changed under it, and else the VMM, which is
-# another one by now.
-refused 'moved, hibernated or started again|since it last started, woke or moved' "${POINT[50]}"
-[ "$(inside 'cat /dev/shm/word')" = 45 ] || fail "a refusal changed the machine"
+from_there 50 || fail "it went in place to a point of before it was hibernated"
+[ "$(inside 'cat /dev/shm/word')" = 50 ] || fail "the memory is not that of point 50"
 only_our_vmms
 echo PROVED machine-points

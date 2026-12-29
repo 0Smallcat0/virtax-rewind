@@ -240,6 +240,21 @@ message StartMachine {
   string on = 2;
 }
 
+// A stopped machine becomes what it, or another machine of its tree, was at a
+// point, and starts from there: its disks take the point's layers, each under
+// a new live one, and it keeps its id, its nets and all that names it. From
+// the fourteenth rules.
+message GoToPoint {
+  message NewLive {
+    string disk = 1;
+    string live = 2;
+  }
+  string machine = 1;
+  string point = 2;
+  // One for each of the machine's disks.
+  repeated NewLive disks = 3;
+}
+
 message StopMachine {
   string machine = 1;
   bool force = 2;

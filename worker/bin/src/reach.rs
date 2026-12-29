@@ -237,6 +237,16 @@ impl Reach for Reached {
                 memory_us: rewound.memory_us,
             })),
             Err(NotBack::Refused(why)) => Err(not_rewound(&request, Left::Untouched, why)),
+            // Its own code tells the asker that the machine can still be
+            // started from the point.
+            Err(NotBack::Elsewhere(why)) => {
+                let refused = not_rewound(&request, Left::Untouched, why);
+                Err(Status::with_details(
+                    tonic::Code::OutOfRange,
+                    refused.message(),
+                    refused.details().to_vec().into(),
+                ))
+            }
             Err(NotBack::Held(why)) => Err(not_rewound(&request, Left::Held, why)),
             Err(NotBack::Paused(why)) => Err(not_rewound(&request, Left::Paused, why)),
             Err(NotBack::Ended(why)) => Err(not_rewound(&request, Left::Ended, why)),

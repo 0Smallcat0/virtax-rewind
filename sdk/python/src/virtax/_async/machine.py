@@ -720,9 +720,12 @@ class AsyncMachines:
         return point_of(await self._wire.unary(_point.READY, point_pb2.ReadyRequest(point=taken.id)))
 
     async def rewind(self, machine: MachineRef, point: Point | str) -> Rewound:
-        """Takes the running machine, in place, to any point of it that is still kept, earlier or later, and answers
-        once it runs on from there: its memory and its disks are what they were at the point, and it stays the same
-        machine, with its id, addresses and ports. What was written since is gone; the points of it stay whole.
+        """Takes the machine to any point of it that is still kept, earlier or later, and answers once it runs on from
+        there: its memory and its disks are what they were at the point, and it stays the same machine, with its id,
+        addresses and ports. What was written since is gone; the points of it stay whole.
+
+        A running machine goes there in place. One that does not run, or can no longer go there in place, is started
+        from the point, and so is one sent to a point of another machine of its tree.
 
         A failure is NotRewound, and its `left` says what the machine is now."""
         request = machine_pb2.RewindRequest(machine=ref(machine, "machine"), point=ref(point, "point"))
@@ -732,6 +735,7 @@ class AsyncMachines:
             held_still=timedelta(microseconds=went.held_still_us),
             disks=timedelta(microseconds=went.disks_us),
             memory=timedelta(microseconds=went.memory_us),
+            started=went.started,
         )
 
     async def _move(

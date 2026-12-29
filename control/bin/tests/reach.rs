@@ -164,6 +164,16 @@ impl Reach for Fake {
                     left: Left::Held.into(),
                 },
             )),
+            "pnt_elsewhere" => Err(detailed(
+                Code::OutOfRange,
+                "the machine no longer stands on the point",
+                "virtax.machine.NotRewound",
+                &virtax_machine::proto::NotRewound {
+                    machine: asked.machine,
+                    point: asked.point,
+                    left: Left::Untouched.into(),
+                },
+            )),
             "pnt_lost" => Err(Status::unavailable("the machine's worker is stopping")),
             _ => Ok(Response::new(worker::RewindAnswer {
                 held_still_us: 11_000,
@@ -553,7 +563,12 @@ async fn files_and_the_console_reach_a_machine_through_its_worker() {
             (went.held_still_us, went.disks_us, went.memory_us),
             (11_000, 2_000, 3_000)
         );
-        for (point, left) in [("pnt_held", Left::Held), ("pnt_lost", Left::Unknown)] {
+        for (point, left) in [
+            ("pnt_held", Left::Held),
+            ("pnt_lost", Left::Unknown),
+            // It cannot be started from there either: there is no such point.
+            ("pnt_elsewhere", Left::Untouched),
+        ] {
             let failed = rewound(point).await.unwrap_err();
             assert_eq!(failed.code(), Code::FailedPrecondition, "{failed:?}");
             assert_eq!(

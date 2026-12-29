@@ -745,18 +745,47 @@ impl Service for Api {
             .map(crate::answered::answer)
     }
 
-    /// Nothing of it is agreed by the cluster: the machine's record is as true
-    /// after it as before. The disks keep their volumes and layers, the
-    /// machine its worker, and only its worker knows what its memory stands on.
+    /// Of a rewind in place nothing is agreed by the cluster: the machine's
+    /// record is as true after it as before. The disks keep their volumes and
+    /// layers, the machine its worker, and only its worker knows what its
+    /// memory stands on. A machine that does not stand on the point, or does
+    /// not run, is started from it instead, which the cluster agrees on.
     async fn rewind(&self, request: Request<RewindRequest>) -> Result<Response<Rewound>, Status> {
         let request = request.into_inner();
         crate::given::Given::given(&request)?;
-        let went = self.rewound(&request.machine, &request.point).await?;
+        let now = self.machine(&request.machine)?;
+        let mut elsewhere = None;
+        if to_point::may_go_in_place(&self.state(), &now, &request.point) {
+            match self.rewound(&request.machine, &request.point).await {
+                Ok(went) => {
+                    return Ok(crate::answered::answer(Rewound {
+                        machine: Some(self.machine(&request.machine)?),
+                        held_still_us: went.held_still_us,
+                        disks_us: went.disks_us,
+                        memory_us: went.memory_us,
+                        started: false,
+                    }));
+                }
+                Err(status) if status.code() == Code::OutOfRange => elsewhere = Some(status),
+                Err(status) => return Err(status),
+            }
+        }
+        // On its own, so that a caller who goes away does not leave the machine
+        // stopped halfway.
+        let (api, machine, point) = (
+            self.clone(),
+            request.machine.clone(),
+            request.point.clone(),
+        );
+        let went =
+            tokio::spawn(async move { api.started_at(&machine, &point, elsewhere).await }).await;
+        let held_still = went.map_err(|error| Status::internal(error.to_string()))??;
         Ok(crate::answered::answer(Rewound {
             machine: Some(self.machine(&request.machine)?),
-            held_still_us: went.held_still_us,
-            disks_us: went.disks_us,
-            memory_us: went.memory_us,
+            held_still_us: u64::try_from(held_still.as_micros()).unwrap_or(u64::MAX),
+            disks_us: 0,
+            memory_us: 0,
+            started: true,
         }))
     }
 
@@ -980,6 +1009,8 @@ fn listed(state: &virtax_cluster::state::State, request: &ListRequest) -> Vec<Pl
             .filter(|machine| matches(*machine, request.matching.as_ref()))
             .cloned().collect()
 }
+
+mod to_point;
 
 #[cfg(test)]
 mod held_still_tests;

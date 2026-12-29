@@ -584,7 +584,8 @@ impl Vm {
         self.held_whole(match on_the_way {
             true => Disks::ServedOnTheWay,
             false => Disks::Served,
-        })?;
+        })
+        .context(super::NotAtRest)?;
         ensure!(
             lock(&self.root).is_as(&point.state.devices),
             "its devices are not those it had at the point"

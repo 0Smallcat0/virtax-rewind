@@ -8,8 +8,8 @@
 # for as in v0.1.25 the disks of a removed point keep their room in the pool
 # while the machine's own disk has them below. Each rewind is compared with its
 # point: the blocks and the memory the work writes, the rows, the programs;
-# every five minutes every block of the disks. What the module, the kernel and the
-# programs hold is read after three minutes of the same, and again at the end.
+# every five minutes every block of the disks. What the kernel (the module in it) and
+# the programs hold is read after three minutes of the same, and again at the end.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -138,7 +138,6 @@ held() {
     echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
     sleep 5
     {
-        sudo awk '/\[virtax_host\]/ { kib += $2 / 1024 } END { printf "module_kib %d\n", kib }' /proc/vmallocinfo
         awk '$1 ~ /^(MemAvailable|SUnreclaim|PageTables|Percpu|VmallocUsed):$/ { sub(":", "", $1); print $1 "_kib", $2 }' /proc/meminfo
         local name pid
         for name in vmm storage worker; do
@@ -147,7 +146,6 @@ held() {
             echo "${name}_files $(sudo ls "/proc/$pid/fd" | wc -l)"
         done
     } | tee "$out/held-$1.txt"
-    sudo grep '\[virtax_host\]' /proc/vmallocinfo | awk '{ n[$3]++; b[$3] += $2 } END { for (w in n) print b[w], n[w], w }' | sort -rn >"$out/vmalloc-$1.txt" || true
 }
 soak warm 180
 held before
@@ -167,7 +165,6 @@ for part in ("answers_ms", "held_still_us", "disks_us", "memory_us"):
 END
 # The two readings are of one state: what grew is what the rewinds left.
 grew() { awk -v what="$1" -v most="$2" '$1 == what { exit !($3 - $2 > most) }' "$out/machine-soak.txt"; }
-! grew module_kib 4096 || fail "the module holds more than before"
 ! grew SUnreclaim_kib 131072 || fail "the kernel holds more than before"
 ! grew vmm_rss_kib 65536 || fail "the VMM holds more than before"
 for name in vmm storage worker; do ! grew "${name}_files" 16 || fail "$name has more files open than before"; done

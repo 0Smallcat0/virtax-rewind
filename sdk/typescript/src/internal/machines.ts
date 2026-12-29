@@ -665,6 +665,7 @@ export class Machines$ implements Machines {
       heldStill: Number(went["held_still_us"] ?? 0) / 1000,
       disks: Number(went["disks_us"] ?? 0) / 1000,
       memory: Number(went["memory_us"] ?? 0) / 1000,
+      started: went["started"] ?? false,
     };
   }
 

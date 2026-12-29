@@ -19,16 +19,22 @@ service Machine {
   rpc Hibernate(HibernateRequest) returns (virtax.cluster.Wanted);
   rpc Wake(WakeRequest) returns (virtax.cluster.Wanted);
   rpc Capture(CaptureRequest) returns (virtax.machine.Point);
-  // Takes a running machine, in place, to any point of it that is still kept,
-  // and answers once it runs on from there: its memory and its disks are what
-  // they were at the point, and it stays the same machine, on its worker, with
-  // its id, addresses and ports. What was written since is gone; the points
-  // taken of it, later ones too, stay whole, and it can go to each of them.
+  // Takes a machine to any point of it that is still kept, and answers once it
+  // runs on from there: its memory and its disks are what they were at the
+  // point, and it stays the same machine, with its id, addresses and ports.
+  // What was written since is gone; the points taken of it, later ones too,
+  // stay whole, and it can go to each of them.
   //
-  // Refused for a point of another machine, for one taken before the machine
-  // last moved, woke or started, and for one whose layers were merged with
-  // later ones. Every failure says in virtax.machine.NotRewound what the
-  // machine is now.
+  // A running machine goes there in place, on its worker, in the vmm it has.
+  // One that does not run is started from the point, and so is one that can no
+  // longer go there in place: to a point from before it last moved, woke or
+  // started, to one whose layers were merged with later ones, and to a point
+  // of another machine of the same tree, that is, one that came from a point
+  // this one has in its past too. It is stopped first, and what is connected
+  // to it is cut off, as by a stop and a start.
+  //
+  // Refused for a point of a machine that has nothing in common with it. Every
+  // failure says in virtax.machine.NotRewound what the machine is now.
   rpc Rewind(RewindRequest) returns (Rewound);
   rpc Move(MoveRequest) returns (virtax.cluster.Placed);
   rpc Back(BackRequest) returns (virtax.cluster.Placed);
@@ -133,6 +139,10 @@ message Rewound {
   uint64 held_still_us = 2;
   uint64 disks_us = 3;
   uint64 memory_us = 4;
+  // Whether it was stopped and started from the point, as it could not go
+  // there in place: held_still_us is then how long it did not run, and the
+  // two others are 0.
+  bool started = 5;
 }
 
 message MoveRequest {

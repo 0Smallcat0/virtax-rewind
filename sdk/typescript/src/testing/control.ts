@@ -1358,9 +1358,11 @@ export async function control(options: ControlOptions = {}): Promise<Control> {
       const m = machine(request["machine"]);
       const refused = (reason: string) => new Failed("conflict", reason, { machine: m["id"], point: request["point"], left: "LEFT_UNTOUCHED" }, "virtax.machine.NotRewound");
       const point = get("point", state.points, request["point"]);
-      if (m["phase"] !== "PHASE_RUNNING") throw refused("the machine is not running: only a running machine is taken back to a point");
       if (point["of"] !== m["id"]) throw refused("the point is of another machine");
-      return { machine: m, held_still_us: 11500, disks_us: 2000, memory_us: 3000 };
+      if (m["phase"] === "PHASE_RUNNING") return { machine: m, held_still_us: 11500, disks_us: 2000, memory_us: 3000 };
+      m["on"] = "worker-1";
+      setPhase(m, "PHASE_RUNNING");
+      return { machine: m, held_still_us: 900000, started: true };
     },
     "Machine.Move": ({ request }) => {
       const span = request["held_still_at_most"];

@@ -126,6 +126,7 @@ fn subjects(change: &cluster::Change) -> Vec<Subject> {
         C::RemoveMachine(c) => vec![machine(&c.machine)],
         C::StartMachine(c) => vec![machine(&c.machine)],
         C::StopMachine(c) => vec![machine(&c.machine)],
+        C::GoToPoint(c) => vec![machine(&c.machine)],
         C::PauseMachine(c) => vec![machine(&c.machine)],
         C::ResumeMachine(c) => vec![machine(&c.machine)],
         C::HibernateMachine(c) => vec![machine(&c.machine)],
