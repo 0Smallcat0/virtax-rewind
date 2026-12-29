@@ -8,10 +8,13 @@ point.
 
 ```console
 $ POINT=$(vx machine capture $M --name before --json | jq -r .id)
+$ vx point wait $POINT
 $ vx machine exec $M -- sh -c "rm -rf /var/lib/postgresql/*; pkill -9 postgres"
 $ vx machine rewind $M $POINT
 The machine mch_1dff87875f8652d6d3f1 is back at the point pnt_eb2b488493f26ce015f8. It was held still for 12.1 ms.
 ```
+
+`capture` returns before the point is taken, so wait for the point before you go on.
 
 [Watch it, or run it in a fork with one command](#see-it).
 
@@ -38,7 +41,7 @@ The machine has 512 MiB and answers with a small web server.
   outside sending and taking bytes ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945)).
 - **A fuzzer inside the VMM** takes its guest back the same way after every input.
   It found bugs of Linux 6.6 squashfs and of lwIP 2.2.1 again that are already
-  fixed upstream. It ran 15.8 and 36.8 times as many inputs a second as with a new
+  fixed upstream. It ran 16.0 and 37.0 times as many inputs a second as with a new
   machine for each one, started without the platform around it
   ([how that was measured](#the-fuzzer)).
 
@@ -78,7 +81,7 @@ gh workflow run rewind.yml -R YOU/virtax-rewind -f proof=machine-demo -f host=ub
 ```
 
 It builds every program of this tree, installs a cluster of one on the runner and
-works with `vx` alone.
+works with `vx` alone. It takes about 18 minutes, most of them the build.
 
 ## What comes back and what stays
 
@@ -87,7 +90,7 @@ works with `vx` alone.
 | Id, name, address, public ports, console, VMM process | The same ones. They are never let go. |
 | Disks, memory, running programs, devices | As at the point. |
 | Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. |
-| Open TCP connections | One goes on if nothing was sent over it since the point. The others are reset. This follows from the memory being the point's. The proofs test it over vsock and not over TCP. |
+| Open TCP connections | One that was idle since the point goes on. One used since then hangs until it times out, so the caller has to connect again. New ones work at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582425425)). The proofs below test vsock and not TCP. |
 | Points | All of them stay. The machine can go to any point of its own that is kept: an earlier one, and then a later one again. |
 | Whatever cannot go back | Is refused with a sentence that says why, and the machine runs on. |
 
@@ -136,7 +139,7 @@ others test the VMM or the module by itself.
 | --- | --- | --- |
 | Wrecked and taken back<br>`machine-rewind` | Every block of the disk, files held in memory, the programs, the id, the address and the answer at the port are the point's. Each refusal names its reason. | Right the first time and 20 times after it ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52579791326), EPYC 9V45) |
 | Any point it has<br>`machine-points` | A shop on Postgres has five points and jumps from one to another, earlier and later. The checks are the same, with the database's rows. A new machine from each point is right afterwards. | **200 of 200**, the right answer after [130 ms in the median](results/machine-points-52582724337/machine-points.txt), however many points lie between ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582724337), EPYC 9V74) |
-| Under load<br>`machine-load` | Postgres runs pgbench while 64 MiB of disk and 64 MiB of memory are written over. The database's rows, those bytes and the programs are compared each time, and every block of the disk each 100th time. | **1,000 of 1,000**, held still for [27.4 ms in the median, 50.9 at most](results/machine-load-52481720945/machine-load.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945), EPYC 7763) |
+| Under load<br>`machine-load` | Postgres runs pgbench while 64 MiB of disk and of memory are being written over (6 MiB of disk per round in the median). The database's rows, those bytes and the programs are compared each time, and every block of the disk each 100th time. | **1,000 of 1,000**, held still for [27.4 ms in the median, 50.9 at most](results/machine-load-52481720945/machine-load.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945), EPYC 7763) |
 | Slow storage<br>`machine-held` | The storage is slowed to 250 kB/s, its reads alone or its writes too, or it is stopped, with 10 to 27 reads and writes under way. The rewind waits until they are over, and none lands later. | 30 of 30 ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52585529011), EPYC 9V74) |
 | A program killed on the way<br>`machine-cut` | The worker or the storage server is killed during a rewind, 18 times at a chosen step and 40 times at any moment. The next one finishes the rewind, or the machine had never set out. | [No machine ended](results/machine-cut-52579716360/machine-cut.log), and none ran on with memory and disks that do not belong together ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52579716360), EPYC 9V74) |
 | Each step taken out<br>`machine-mutant` | The proofs above fail when a step of the rewind is missing. | [13 of 13](#what-happens-without-a-step) |
@@ -181,7 +184,7 @@ runner of its own.
 | An input is | a disk image | the frames that arrive |
 | Inputs a second, with the rewind | 260 | 2,251 |
 | Inputs a second, with a machine started | 18 | 60 |
-| Times as many: median of each seed's own ratio (lowest to highest) | **15.8** (13.9 to 21.8) | **36.8** (35.5 to 45.9) |
+| Times as many: median of each seed's own ratio (lowest to highest) | **16.0** (14.2 to 21.3) | **37.0** (35.5 to 45.6) |
 | Known bugs found again, with the rewind | 4, each by all five seeds | 11, of which 8 by all five seeds |
 | Known bugs found again, with a machine started | 4, one of them by four seeds | 10 |
 | Crashes that came again from a fresh guest, both ways | 20 of 20, 19 of 19 | 46 of 46, 43 of 43 |
@@ -189,7 +192,7 @@ runner of its own.
 
 One of the Linux bugs is [CVE-2024-26982](https://nvd.nist.gov/vuln/detail/CVE-2024-26982).
 With seed 1, on an EPYC 9V74, it came at input 7,166 both ways: after 7.2 s with
-the rewind and after 329.0 s with machines started. That gap is wider than 15.8,
+the rewind and after 329.0 s with machines started. That gap is wider than 16.0,
 because the rate falls during a run, and more with the rewind.
 [FUZZER.md](FUZZER.md) has every bug with its fix, where the time goes, and
 [how much to believe](FUZZER.md#how-much-to-believe).
@@ -219,11 +222,27 @@ because the rate falls during a run, and more with the rewind.
 Every proof runs in GitHub Actions of a fork, with the command under
 [See it](#see-it). Its name in the table above goes after `proof=`, and its files
 are kept as an artifact. The [workflow](.github/workflows/rewind.yml) clears disks
-and changes the network of its runner, so use a disposable one. The words for the
-fuzzer's targets are in [FUZZER.md](FUZZER.md#run-it).
+and changes the network of its runner, so use a disposable one. The fuzzer is
+`fuzz`, and its command is in [FUZZER.md](FUZZER.md#run-it).
 
-If you have a Virtax server that runs this tree's programs, set up `vx` for it and
-run `bash rewind-ci/demo.sh` from another computer.
+For a server of your own, take a disposable x86-64 one with Ubuntu 26.04, KVM,
+50 GB of free disk, `sudo` without a password, `jq` and a signed-in `gh`. `RUN` is
+the number of your fork's `machine-demo` run. Its programs are kept for seven days.
+
+```sh
+git clone https://github.com/YOU/virtax-rewind && cd virtax-rewind
+source rewind-ci/caller.sh        # a caller outside the server, in a network namespace
+bash rewind-ci/one-server.sh      # installs Virtax 0.1.25 as a cluster of one
+curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+gh run download RUN -R YOU/virtax-rewind -n programs -D programs
+bash rewind-ci/ours.sh programs   # puts this tree's programs in
+export PATH="$HOME/.local/bin:$PATH" VIRTAX_API="$ADDR" VIRTAX_API_KEY="$(cat ~/one/.virtax-state/api-key)"
+CALL="sudo ip netns exec caller curl" bash rewind-ci/demo.sh
+```
+
+It has to be 0.1.25. A cluster of the newer 0.1.26 has rules these programs do not
+know, and `virtax-control` stops. `bash rewind-ci/build.sh programs` builds the
+programs instead of fetching them, with the tools a hosted runner has.
 
 ## Licence
 

@@ -121,15 +121,23 @@ at=$(memory) || fail "at the later point: the machine does not answer"
 vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"
 
 echo "== the running machine's disk is copied, and the machine goes back at once"
+# The worker is stopped for a moment, so that it hears of the copy and of the
+# rewind at the same time: it must not take back what the copy is to read.
+trap 'sudo systemctl kill -s CONT virtax-worker || true; node_logs "$out"' EXIT
 copies=() hashes=()
-for round in 1 2 3 4 5; do
+for round in $(seq 10); do
     inside 'head -c 32000000 /dev/urandom >/blob; sync'
     hashes+=("$(inside 'sha256sum </blob')")
-    copies+=("$(vx disk copy "$BOOT" --name "copy-$round" --json | id)")
-    vx machine rewind "$M" "$LATER" >/dev/null || fail "no rewind after a copy"
+    sudo systemctl kill -s STOP virtax-worker
+    copies+=("$(timeout 20 vx disk copy "$BOOT" --name "copy-$round" --json | id)")
+    vx machine rewind "$M" "$LATER" >"$RUNNER_TEMP/said" 2>&1 &
+    asked=$!
+    sleep 0.5
+    sudo systemctl kill -s CONT virtax-worker
+    wait "$asked" || { cat "$RUNNER_TEMP/said"; fail "no rewind after a copy"; }
     ! inside 'ls /blob' >/dev/null 2>&1 || fail "the disks are not the later point's"
 done
-for round in 1 2 3 4 5; do
+for round in $(seq 10); do
     vx disk wait "${copies[round - 1]}"
     C=$(vx machine create "${copies[round - 1]}" --name "copied-$round" --cpus 1 --memory 256M --net "eth0=$NET" --json -- sleep infinity | id)
     vx machine wait "$C" running || fail "the copy $round is not the disk as it was copied: no machine runs from it"
@@ -137,7 +145,7 @@ for round in 1 2 3 4 5; do
     [ "$got" = "${hashes[round - 1]}" ] || fail "the copy $round is not the disk as it was copied: $got"
     vx machine stop "$C" --wait
 done
-echo "each of 5 copies is the disk as it was copied"
+echo "each of 10 copies is the disk as it was copied"
 until_so 10 answers kept || fail "after the copies: the port does not answer"
 inside 'echo later >/www/index.html'
 DATA=$(vx disk create 64M --name data --json | id)
