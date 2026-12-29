@@ -81,13 +81,19 @@ side() {
 }
 echo "phase,round,to,answers_ms,held_still_us,disks_us,memory_us" >"$out/machine-soak.csv"
 rounds=0
+NEXT=0
+rss() {
+    [ "$SECONDS" -ge "$NEXT" ] || return 0
+    NEXT=$((SECONDS + 60))
+    echo "held at $SECONDS s, round $round, $(cat "$RUNNER_TEMP/side") beside: storage $(awk '/^RssAnon:/ { print $2 }' "/proc/$(systemctl show -p MainPID --value virtax-storage)/status"), worker $(awk '/^RssAnon:/ { print $2 }' "/proc/$(systemctl show -p MainPID --value virtax-worker)/status") KiB"
+}
 # soak PHASE SECONDS
 soak() {
     local end=$((SECONDS + $2)) full=$((SECONDS + 300)) round=0 to from stands old side_pid last=1
     local taken given
     rm -f "$RUNNER_TEMP/enough"
     echo 0 >"$RUNNER_TEMP/side"
-    side "$1" &
+    if [ "${MUTANT:-}" = rewinds ]; then while [ ! -e "$RUNNER_TEMP/enough" ]; do sleep 1; done & else side "$1" & fi
     side_pid=$!
     moved
     taken=$TAKEN given=$GIVEN
@@ -95,11 +101,19 @@ soak() {
         round=$((round + 1))
         kill -0 "$side_pid" 2>/dev/null || fail "$1, round $round: the machine beside it, or a machine from its point, is not right"
         to=$((RANDOM % (${POINT[4]:+1} + 3) + 1))
+        [ "${MUTANT:-}" = beside ] && [ "$round" -gt 1 ] ||
         inside "psql -qU postgres -c 'insert into orders values (0)' || exit 1
             setsid /work.sh >/dev/null 2>&1 </dev/null &
             usleep $((RANDOM % 400 + 20))000" >/dev/null || fail "$1, round $round: the work did not start"
-        echo "$SHOP ${ROWS[$to]}" >&"${RIGHT[1]}"
+        [ "${MUTANT:-}" = beside ] || echo "$SHOP ${ROWS[$to]}" >&"${RIGHT[1]}"
         from=$(date +%s%N)
+        # Only the machine beside it, to see what of the growth is whose.
+        if [ "${MUTANT:-}" = beside ]; then
+            sleep 2
+            rss
+            continue
+        fi
+        rss
         vx machine rewind "$M" "${POINT[$to]}" --json >"$RUNNER_TEMP/said" || fail "$1, round $round, $last to $to: the rewind"
         read -r WHEN <&"${RIGHT[0]}"
         [ "$WHEN" != none ] || fail "$1, round $round, $last to $to: the shop does not answer rightly"
@@ -155,7 +169,7 @@ soak hour $((minutes * 60))
 held after
 echo "== before and after $minutes minutes and $rounds rewinds"
 join <(sort "$out/held-before.txt") <(sort "$out/held-after.txt") | tee "$out/machine-soak.txt"
-python3 -I - "$out/machine-soak.csv" <<'END' | tee -a "$out/machine-soak.txt"
+[ "${MUTANT:-}" = beside ] || python3 -I - "$out/machine-soak.csv" <<'END' | tee -a "$out/machine-soak.txt"
 import csv, statistics, sys
 rows = [r for r in csv.DictReader(open(sys.argv[1])) if r["phase"] == "hour"]
 tenth = max(1, len(rows) // 10)
