@@ -75,6 +75,11 @@ disks_stand() {
     now=$(disks) || return 1
     [ "$now" != "$POINT_DISKS" ] || return 0
     diff <(echo "$POINT_DISKS") <(echo "$now") | head -n 30 || true
+    # The first of them as they are now, to see what was written.
+    local d n
+    while read -r d n _; do
+        inside "dd if=/dev/$d bs=4M skip=$n count=1 2>/dev/null | gzip -1 | base64" | base64 -d >"$RUNNER_TEMP/results/changed-$d-$n.gz" || true
+    done < <(diff <(echo "$POINT_DISKS") <(echo "$now") | sed -n 's/^> //p' | grep -v sectors | head -n 3)
     return 1
 }
 # Fails unless every VMM on the host runs this tree's program.

@@ -930,7 +930,8 @@ impl Known {
 
     /// Writes the name servers of every net to resolv.conf. One that says so
     /// already is left as it is: a machine told the same again, as one that
-    /// goes back to a point is, has nothing written to its disk.
+    /// goes back to a point is, has nothing written to its disk, not even
+    /// when the file was last read.
     pub fn name_servers(&self, root: &Path) -> io::Result<()> {
         let mut servers: Vec<&str> = Vec::new();
         for server in self.set.values().flat_map(|net| net.servers.iter()) {
@@ -947,8 +948,7 @@ impl Known {
         }
         let etc = root.join("etc");
         let at = etc.join("resolv.conf");
-        let is_file = std::fs::symlink_metadata(&at).is_ok_and(|found| found.is_file());
-        if is_file && std::fs::read(&at).is_ok_and(|found| found == text) {
+        if says(&at, &text) {
             return Ok(());
         }
         std::fs::create_dir_all(&etc)?;
@@ -956,6 +956,24 @@ impl Known {
         std::fs::write(&staged, text)?;
         std::fs::rename(staged, at)
     }
+}
+
+/// Whether the file `at`, and no link in its place, holds `text`, read without
+/// a trace in its access time.
+fn says(at: &Path, text: &[u8]) -> bool {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::symlink_metadata(at).is_ok_and(|found| found.is_file())
+        && std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOATIME | libc::O_NOFOLLOW)
+            .open(at)
+            .and_then(|mut file| {
+                let mut found = Vec::new();
+                file.read_to_end(&mut found)?;
+                Ok(found == text)
+            })
+            .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1185,6 +1203,8 @@ mod tests {
         let mut known = known();
         known.set.insert("a".into(), wanted("a", "10.64.0.2"));
         known.name_servers(root.path()).unwrap();
+        // Longer than a tick of the clock files are stamped with.
+        std::thread::sleep(std::time::Duration::from_millis(30));
         let first = std::fs::metadata(&at).unwrap();
         known.name_servers(root.path()).unwrap();
         let again = std::fs::metadata(&at).unwrap();
@@ -1192,6 +1212,7 @@ mod tests {
             (first.ino(), first.ctime(), first.ctime_nsec()),
             (again.ino(), again.ctime(), again.ctime_nsec())
         );
+        assert_eq!(first.accessed().unwrap(), again.accessed().unwrap());
         std::fs::write(&at, "nameserver 9.9.9.9\n").unwrap();
         known.name_servers(root.path()).unwrap();
         assert_eq!(
