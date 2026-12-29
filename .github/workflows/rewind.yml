@@ -5,7 +5,7 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, rate, build, tests, suite, machine, machine-rewind]
+        options: [a, b, c, d, linux, rate, build, tests, suite, machine, machine-rewind, machine-demo]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation
