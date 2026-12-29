@@ -219,11 +219,27 @@ because the rate falls during a run, and more with the rewind.
 Every proof runs in GitHub Actions of a fork, with the command under
 [See it](#see-it). Its name in the table above goes after `proof=`, and its files
 are kept as an artifact. The [workflow](.github/workflows/rewind.yml) clears disks
-and changes the network of its runner, so use a disposable one. The words for the
-fuzzer's targets are in [FUZZER.md](FUZZER.md#run-it).
+and changes the network of its runner, so use a disposable one. The fuzzer is
+`fuzz`, and its command is in [FUZZER.md](FUZZER.md#run-it).
 
-If you have a Virtax server that runs this tree's programs, set up `vx` for it and
-run `bash rewind-ci/demo.sh` from another computer.
+For a server of your own, take a disposable x86-64 one with Ubuntu 26.04, KVM,
+`sudo` without a password, `jq` and a signed-in `gh`. `RUN` is the number of your
+fork's `machine-demo` run, which keeps its programs for seven days.
+
+```sh
+git clone https://github.com/YOU/virtax-rewind && cd virtax-rewind
+source rewind-ci/caller.sh        # a caller outside the server, in a network namespace
+bash rewind-ci/one-server.sh      # installs Virtax 0.1.25 as a cluster of one
+curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+gh run download RUN -R YOU/virtax-rewind -n programs -D programs
+bash rewind-ci/ours.sh programs   # puts this tree's programs in
+export PATH="$HOME/.local/bin:$PATH" VIRTAX_API="$ADDR" VIRTAX_API_KEY="$(cat ~/one/.virtax-state/api-key)"
+CALL="sudo ip netns exec caller curl" bash rewind-ci/demo.sh
+```
+
+It has to be 0.1.25. A cluster of the newer 0.1.26 has rules these programs do not
+know, and `virtax-control` stops. `bash rewind-ci/build.sh programs` builds the
+programs instead of fetching them, with the tools a hosted runner has.
 
 ## Licence
 
