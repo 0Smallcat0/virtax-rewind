@@ -1,6 +1,7 @@
 //! A machine taken back, in place, to a point its caller took of it: any one
 //! that is still kept, an earlier or a later one than the machine came from
-//! last. The machine stays, with its id, its addresses, its ports and its vmm;
+//! last. One of another machine begun from the same point is gone to the same
+//! way, once what the two do not share is ready to be copied ([`across`]). The machine stays, with its id, its addresses, its ports and its vmm;
 //! what it holds in memory, in its processors and devices and on its disks is
 //! what it held at the point. Every other point stays as it is, so that the
 //! machine can go to any of them next.
@@ -36,6 +37,8 @@ use std::time::{Duration, Instant};
 
 use virtax_vmm as vmm;
 
+use across::Across;
+
 use super::passed_over::GoingBack;
 use super::{
     After, Cluster, FREEZING, Given, Hand, HeldRegion, Moment, Processes, Refused, TOLD_WARM,
@@ -44,6 +47,8 @@ use super::{
 use crate::link::{Heard, Order, STARTED_AGAIN};
 use crate::names::*;
 use crate::state::{Disk, Kept, Machine, Phase, Region, State};
+
+mod across;
 
 /// How long one try after another is made to finish a way back before what
 /// holds it up is told, and the machine is looked at again later.
@@ -69,6 +74,7 @@ struct Back {
     /// The last layer each region of its memory had at the point.
     layers: Vec<MemoryLayerName>,
     disks: Vec<BackDisk>,
+    across: Option<Arc<Across>>,
 }
 
 /// What a point is, whatever became of its record since: the last layer each
@@ -78,6 +84,9 @@ struct Back {
 struct Target {
     layers: Vec<MemoryLayerName>,
     disks: Vec<(VolumeName, Option<LayerName>)>,
+    /// For a point the machine does not stand on: `layers` are then the last
+    /// the two share, and what the disks go to is in here.
+    across: Option<Arc<Across>>,
 }
 
 /// A disk on its way to a point.
@@ -88,6 +97,8 @@ struct BackDisk {
     live: LayerName,
     /// The last layer it had at the point; none of a disk that had none.
     to: Option<LayerName>,
+    /// The layers of the point's disk, when that is not this one.
+    like: Vec<LayerName>,
 }
 
 /// A machine left on its way back to a point.
@@ -126,6 +137,10 @@ enum Unaimed {
     Never(String),
     /// What this worker has to know for it is not told yet.
     Yet(String),
+}
+
+fn no_way<T>(why: impl Into<String>) -> Result<T, Unaimed> {
+    Err(Unaimed::Never(why.into()))
 }
 
 impl From<Unaimed> for NotBack {
@@ -230,6 +245,7 @@ fn asked(point: &PointId, back: &Back, only_check: bool) -> vmm::RewindRequest {
         point: point.0.clone(),
         only_check,
         layers: back.layers.iter().map(|layer| layer.0.clone()).collect(),
+        across: back.across.as_ref().map(|across| across.asked()),
     }
 }
 
@@ -317,7 +333,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
 
     /// What `point` is for the machine `id`, as the cluster records both.
     fn target(&self, id: &MachineId, point: &PointId) -> Result<(Machine, Target), Unaimed> {
-        let never = |why: String| Err(Unaimed::Never(why));
+        let never = |why: String| no_way(why);
         let state = self.parts.cluster.state();
         let Some(found) = state.machines.get(id) else {
             return never(format!("no such machine {id}"));
@@ -373,7 +389,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             }
             disks.push((volume.clone(), to));
         }
-        Ok((found.clone(), Target { layers, disks }))
+        let target = Target {
+            layers,
+            disks,
+            across: None,
+        };
+        Ok((found.clone(), target))
     }
 
     /// The layer the storage server writes `volume` to, if it has said so.
@@ -416,11 +437,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 volume: volume.clone(),
                 live,
                 to: to.clone(),
+                like: (target.across.as_ref())
+                    .map(|across| across.like(volume))
+                    .unwrap_or_default(),
             });
         }
         Ok(Back {
             layers: target.layers.clone(),
             disks,
+            across: target.across.clone(),
         })
     }
 
@@ -459,10 +484,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         Ok(())
     }
 
-    /// Whether `id` can be taken back to `point`, as far as this worker
-    /// knows, and what the point is. Its vmm and its storage server are asked
-    /// after, once it is paused.
-    fn can_go_back(&self, id: &MachineId, point: &PointId) -> Result<(Machine, Target), NotBack> {
+    /// Whether `id` can be taken back to a point now, whatever point it is, as
+    /// far as this worker knows. Its vmm and its storage server are asked after,
+    /// once it is paused.
+    fn can_go_back(&self, id: &MachineId) -> Result<(), NotBack> {
         if let Some(why) = self.parts.cluster.held() {
             return Err(no(format!(
                 "its worker cannot follow the cluster, so no machine is held still on it: {why}"
@@ -504,10 +529,32 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if let Some(why) = alter::change_under_way(&running.has, running.phase, found) {
             return Err(no(why));
         }
-        (self.target(id, point)).map_err(|unaimed| match unaimed {
-            Unaimed::Never(why) => NotBack::Elsewhere(why),
-            Unaimed::Yet(_) => NotBack::from(unaimed),
-        })
+        Ok(())
+    }
+
+    /// What `point` is for the machine `id`, which can go back now: one it
+    /// stands on, or else one it can reach across, with what that needs ready.
+    async fn point_for(
+        &mut self,
+        id: &MachineId,
+        point: &PointId,
+    ) -> Result<(Machine, Target), NotBack> {
+        let why = match self.target(id, point) {
+            Ok(stands) => return Ok(stands),
+            Err(Unaimed::Never(why)) => why,
+            Err(yet) => return Err(yet.into()),
+        };
+        match self.across(id, point).await {
+            Ok(ready) => {
+                // It ran on meanwhile, and may have been asked to do more.
+                self.can_go_back(id)?;
+                Ok(ready)
+            }
+            Err(Unaimed::Never(across) | Unaimed::Yet(across)) => {
+                tracing::info!(%id, %point, "the machine does not go to the point in place: {across}");
+                Err(NotBack::Elsewhere(why))
+            }
+        }
     }
 
     /// Takes `id` back to `point`, in place, and lets it run on.
@@ -517,7 +564,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         point: &PointId,
     ) -> Result<Rewound, NotBack> {
         let _going = GoingBack::begun(&self.shared, id);
-        let (found, target) = self.can_go_back(id, point)?;
+        self.can_go_back(id)?;
+        let (found, target) = self.point_for(id, point).await?;
         (self.frozen_as_agreed(&target).await).map_err(|error| {
             no(format!(
                 "its disks are not frozen yet as the cluster has them: {error:#}"
@@ -732,7 +780,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let known = halfway.and_then(|halfway| halfway.target.clone());
         let (found, target) = match (known, state.machines.get(id)) {
             (Some(target), Some(found)) => (found.clone(), target),
-            _ => self.target(id, point)?,
+            _ => match self.target(id, point) {
+                Err(Unaimed::Never(why)) => (self.across(id, point).await).map_err(|unaimed| {
+                    match unaimed {
+                        Unaimed::Never(across) => Unaimed::Never(format!("{why}; {across}")),
+                        yet => yet,
+                    }
+                })?,
+                known => known?,
+            },
         };
         if let Some(halfway) = (self.running.as_mut()).and_then(|running| running.halfway.as_mut())
         {
@@ -787,37 +843,57 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// Has the storage server take every disk of `back` back. What failed,
     /// and whether every disk is as it was.
     async fn disks_back(&self, back: &Back) -> Result<(), (anyhow::Error, bool)> {
-        let heard = &self.parts.link.heard;
-        for (at, BackDisk { volume, live, to }) in back.disks.iter().enumerate() {
-            let before =
-                |order: &Order| matches!(order, Order::Rewind { volume: of, .. } if of == volume);
-            while heard.failure(&before).is_some() {}
-            // An order for the same disk that another worker, or this one,
-            // gave before may be answered first: only the answer to this one
-            // says that none is still to come.
-            let this = fresh(&volume.0);
-            self.parts.link.order(Order::Rewind {
-                volume: volume.clone(),
-                live: live.clone(),
-                to: to.clone(),
-                asked: this.clone(),
-            });
-            self.until_heard(
-                FREEZING,
-                "its disk to go back",
-                |order| matches!(order, Order::Rewind { asked, .. } if *asked == this),
-                |heard| heard.rewound.get(volume) == Some(&this),
-            )
-            .await
-            .map_err(|error| {
-                // Only the storage server knows whether the disk went back. It
-                // may have, when it failed on the way, ended before it
-                // answered or gave no answer at all.
-                let refused = heard.read(|heard| heard.not_rewound.get(volume) == Some(&this));
-                (error, at == 0 && refused)
-            })?;
+        for (at, disk) in back.disks.iter().enumerate() {
+            (self.disk_ordered(disk, false).await)
+                .map_err(|(error, untouched)| (error, at == 0 && untouched))?;
         }
         Ok(())
+    }
+
+    /// Has the storage server take one disk back, or only read `ahead` what it
+    /// needs for it. What failed, and whether the server says that the disk is
+    /// as it was.
+    async fn disk_ordered(
+        &self,
+        disk: &BackDisk,
+        ahead: bool,
+    ) -> Result<(), (anyhow::Error, bool)> {
+        let BackDisk {
+            volume,
+            live,
+            to,
+            like,
+        } = disk;
+        let heard = &self.parts.link.heard;
+        let before =
+            |order: &Order| matches!(order, Order::Rewind { volume: of, .. } if of == volume);
+        while heard.failure(&before).is_some() {}
+        // An order for the same disk that another worker, or this one, gave
+        // before may be answered first: only the answer to this one says that
+        // none is still to come.
+        let this = fresh(&volume.0);
+        self.parts.link.order(Order::Rewind {
+            volume: volume.clone(),
+            live: live.clone(),
+            to: to.clone(),
+            like: like.clone(),
+            ahead,
+            asked: this.clone(),
+        });
+        self.until_heard(
+            FREEZING,
+            "its disk to go back",
+            |order| matches!(order, Order::Rewind { asked, .. } if *asked == this),
+            |heard| heard.rewound.get(volume) == Some(&this),
+        )
+        .await
+        .map_err(|error| {
+            // Only the storage server knows whether the disk went back. It may
+            // have, when it failed on the way, ended before it answered or gave
+            // no answer at all.
+            let refused = heard.read(|heard| heard.not_rewound.get(volume) == Some(&this));
+            (error, refused)
+        })
     }
 
     /// Has the vmm of `id` take its memory, processors and devices back, its
@@ -836,6 +912,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let busy = orders.rewind(asked(point, back, false)).await?.into_inner();
         let took = micros(started);
         self.told_anew(id, found, busy.boots);
+        if let Some(running) = self.running.as_mut() {
+            running.of_another |= back.across.is_some();
+        }
         Ok(took)
     }
 

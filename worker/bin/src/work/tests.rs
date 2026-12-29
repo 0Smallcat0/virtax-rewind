@@ -1078,6 +1078,7 @@ enum Did {
     AskedBack {
         point: String,
         layers: Vec<String>,
+        across: Option<vmm::Across>,
         only_check: bool,
         since: std::time::Instant,
     },
@@ -1831,12 +1832,15 @@ impl Vmm for FakeVmm {
             point,
             only_check,
             layers,
+            across,
         } = request.into_inner();
         {
+            let crosses = across.is_some();
             let mut held = self.0.lock().unwrap();
             held.did.push(Did::AskedBack {
                 point: point.clone(),
                 layers,
+                across,
                 only_check,
                 since: std::time::Instant::now(),
             });
@@ -1851,7 +1855,7 @@ impl Vmm for FakeVmm {
                     "it is on its way back to another point",
                 ));
             }
-            if !held.points.contains(&point) {
+            if !crosses && !held.points.contains(&point) {
                 return Err(Status::failed_precondition("no such point was taken of it"));
             }
             if only_check && machine.id.contains("no-check") {
@@ -2414,8 +2418,15 @@ struct Here {
     lets_go: bool,
     /// Says it takes a disk back to where its live layer was begun.
     rewinds: bool,
-    /// The Rewind orders come: volume, live layer, the layer to go to, and
-    /// when.
+    /// Says it takes a disk to what another volume held.
+    rewinds_like: bool,
+    /// The Rewind orders come with the layers of another volume: volume, those
+    /// layers, and whether it was only to read ahead.
+    rewound_like: Vec<(String, Vec<String>, bool)>,
+    /// Volumes whose Rewind is refused when it is only to read ahead.
+    refuses_ahead: BTreeSet<String>,
+    /// The Rewind orders come that change a disk: volume, live layer, the layer
+    /// to go to, and when.
     rewound: Vec<(String, String, Option<String>, std::time::Instant)>,
     /// What each volume passed over: its live layer, and each layer with those
     /// it is still read from.
@@ -2736,6 +2747,29 @@ impl FakeStorage {
             }
             O::Rewind(rewind) => {
                 let mut here = self.here.lock().unwrap();
+                if !rewind.like.is_empty() {
+                    let like = (rewind.volume.clone(), rewind.like.clone(), rewind.ahead);
+                    here.rewound_like.push(like);
+                }
+                if rewind.ahead && !here.refuses_ahead.contains(&rewind.volume) {
+                    return vec![told(wire::told::Told::Rewound(wire::TellRewound {
+                        volume: rewind.volume,
+                        live: rewind.live,
+                        to: rewind.to,
+                        asked: rewind.asked,
+                    }))];
+                }
+                if rewind.ahead {
+                    return vec![told(wire::told::Told::Failed(wire::TellFailed {
+                        order: Some(wire::Ordered {
+                            order: Some(O::Rewind(rewind)),
+                            trace: None,
+                        }),
+                        why: String::from("it is too much to copy"),
+                        untouched: true,
+                        ..Default::default()
+                    }))];
+                }
                 here.rewound.push((
                     rewind.volume.clone(),
                     rewind.live.clone(),
@@ -3210,7 +3244,10 @@ impl StorageLink for FakeStorage {
                 .map_err(|_| Status::internal("the fake storage server cannot talk"))?;
         }
         let lets_go = storage.here.lock().unwrap().lets_go;
-        let rewinds = storage.here.lock().unwrap().rewinds;
+        let (rewinds, rewinds_like) = {
+            let here = storage.here.lock().unwrap();
+            (here.rewinds, here.rewinds_like)
+        };
         if !storage.here.lock().unwrap().never_sized {
             saying
                 .send(told(wire::told::Told::Sizes(wire::TellSizes {
@@ -3223,6 +3260,7 @@ impl StorageLink for FakeStorage {
                     lets_go,
                     rewinds,
                     rewinds_to_any: rewinds,
+                    rewinds_like,
                 })))
                 .await
                 .map_err(|_| Status::internal("the fake storage server cannot talk"))?;

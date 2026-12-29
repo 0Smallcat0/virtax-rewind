@@ -715,6 +715,9 @@ struct Running {
     /// The point the machine is held still on its way back to, its disks
     /// there or maybe there and its memory not.
     halfway: Option<rewind::Halfway>,
+    /// It went, in place, to a point of another machine: it is told what it
+    /// is as one started from such a point is.
+    of_another: bool,
 }
 
 /// The asks of how an oci machine's command ended, made of its init while
@@ -1172,6 +1175,9 @@ struct Shared<C, P> {
     arriving: Mutex<BTreeSet<MachineId>>,
     /// The machines on their way back to a point now.
     going_back: Mutex<BTreeSet<MachineId>>,
+    /// The regions made of a point's layers for a machine that goes there in
+    /// place to copy from, while it may still ask for them.
+    crossing: Arc<Mutex<BTreeSet<RegionName>>>,
     /// The points asked of a run of a machine here that ended before this
     /// worker saw it end, its process gone as after this worker started
     /// again: a capture is of the run it was asked of, so none of them is
@@ -2482,6 +2488,7 @@ fn found_running(
         told_begin: Arc::default(),
         replaced: Arc::default(),
         halfway: None,
+        of_another: false,
     }
 }
 
@@ -3813,6 +3820,7 @@ impl<C: Cluster, P: Processes> Worker<C, P> {
                 unsettled: Mutex::new(arriving.clone()),
                 arriving: Mutex::new(arriving),
                 going_back: Mutex::default(),
+                crossing: Arc::default(),
                 untaken: Mutex::new(untaken),
                 ended_unseen: Mutex::default(),
                 named_untaken: Mutex::default(),
@@ -10233,7 +10241,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         // to follow. A wake or a move keeps its own, and its order.
         let carried = running.begun.load(Ordering::Acquire);
         let from_another = carried
-            && alter::carried_from(&self.shared.parts.cluster.state(), id, wanted).is_some();
+            && (running.of_another
+                || alter::carried_from(&self.shared.parts.cluster.state(), id, wanted).is_some());
         let telling =
             crate::inside::tell(id.0.clone(), running.socket.clone(), told.clone(), carried);
         let (after, mut told_orders, machine) = (
@@ -11482,6 +11491,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             told_begin: Arc::default(),
             replaced: Arc::default(),
             halfway: None,
+            of_another: false,
         })
     }
 
@@ -11618,6 +11628,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 told_begin: Arc::default(),
                 replaced: Arc::default(),
                 halfway: None,
+                of_another: false,
             }),
             Err(error) => {
                 socket.end().await?;
