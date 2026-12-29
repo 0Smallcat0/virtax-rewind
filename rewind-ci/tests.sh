@@ -5,6 +5,8 @@
 set -euo pipefail
 source rewind-ci/tools.sh
 out="$RUNNER_TEMP/results"
+# fsck.erofs, which tests of the VMM read an image with.
+sudo apt-get install -y -q erofs-utils >"$out/apt.log" 2>&1
 rc=0
 for round in $(seq "${ROUNDS:-1}"); do
     log="$out/tests-$round.log"

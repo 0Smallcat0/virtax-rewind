@@ -7,6 +7,8 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::time::Duration;
 
 thread_local! {
     static ENDED: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
@@ -36,6 +38,30 @@ impl Drop for Serving {
 /// that has ended, if it is asked for a session.
 pub(super) fn current() -> Option<Arc<AtomicBool>> {
     ENDED.with(|now| now.borrow().clone())
+}
+
+/// Carries out `asked`, whose writes wait in the disk for `most` at the
+/// longest, as if their session ended then: one that still waits is not
+/// written. With no time at all, only a write that waits for nothing is.
+pub(super) fn within<T>(most: Duration, asked: impl FnOnce() -> T) -> T {
+    let over = Arc::new(AtomicBool::new(most.is_zero()));
+    if most.is_zero() {
+        let _serving = Serving::begin(over);
+        return asked();
+    }
+    std::thread::scope(|scope| {
+        let (done, waits) = channel::<()>();
+        let late = Arc::clone(&over);
+        scope.spawn(move || {
+            if waits.recv_timeout(most) == Err(RecvTimeoutError::Timeout) {
+                late.store(true, Ordering::Release);
+            }
+        });
+        let _serving = Serving::begin(over);
+        let answer = asked();
+        drop(done);
+        answer
+    })
 }
 
 /// Whether what this thread asks of a disk is asked for a session that has

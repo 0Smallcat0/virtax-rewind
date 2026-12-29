@@ -529,7 +529,7 @@ async fn a_start_the_vmm_cannot_build_while_the_record_says_it_runs_is_failed_wo
 }
 
 /// The calls-off this worker reported of `id`, in order.
-fn called_off(local: &Local, id: &MachineId) -> Vec<(crate::state::Doing, String)> {
+pub(super) fn called_off(local: &Local, id: &MachineId) -> Vec<(crate::state::Doing, String)> {
     local
         .registered()
         .into_iter()

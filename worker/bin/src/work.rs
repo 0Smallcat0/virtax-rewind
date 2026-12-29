@@ -3630,8 +3630,8 @@ enum Holding {
     Nothing,
     /// The machine, its phase, what it has, its boots, the blocks it lost,
     /// the devices it left needing a reset, whether the vmm holds it built
-    /// ahead, waiting for its state, why its last run ended by itself, and
-    /// whether that was a fault.
+    /// ahead, waiting for its state, why its last run ended by itself, whether
+    /// that was a fault, and whether it was left halfway back to a point.
     Machine(
         MachineId,
         Phase,
@@ -3641,6 +3641,7 @@ enum Holding {
         Vec<String>,
         bool,
         Option<String>,
+        bool,
         bool,
     ),
 }
@@ -3719,6 +3720,7 @@ async fn holding(orders: &mut Orders) -> anyhow::Result<Holding> {
                 busy.prepared,
                 busy.why_ended,
                 busy.faulted,
+                busy.going_back,
             )
         }
         Some(vmm::holding_answer::Holding::Spare(_)) | None => Holding::Nothing,
@@ -8969,17 +8971,40 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     /// Asks the machine's vmm what it holds, and how. A machine that booted
     /// again since it was last looked at, having restarted itself, keeps
     /// nothing inside as it was: init is told everything again, the guest
-    /// services' files included.
+    /// services' files included. One left halfway back to a point, by a worker
+    /// that ended or did not get it stopped, is stopped: its disks may be at
+    /// the point and its memory is not.
     async fn look(&mut self, id: &MachineId) -> anyhow::Result<()> {
         let vmms = self.parts.paths.vmms.clone();
         let Some(running) = self.running.as_mut() else {
             return Ok(());
         };
         match holding(&mut running.orders).await {
-            Ok(Holding::Machine(held, phase, has, boots, lost, reset, _, why_ended, faulted))
-                if held == *id =>
-            {
+            Ok(Holding::Machine(
+                held,
+                mut phase,
+                has,
+                boots,
+                lost,
+                reset,
+                _,
+                mut why_ended,
+                mut faulted,
+                going_back,
+            )) if held == *id => {
                 crate::vmm::answered_look(&running.socket);
+                if going_back {
+                    tracing::error!(%id, "the machine was left on its way back to a point: it is stopped");
+                    running.back = None;
+                    let stopped = running
+                        .orders
+                        .stop(vmm::StopRequest::default())
+                        .await
+                        .map_err(refused("stop"))?
+                        .into_inner();
+                    phase = self::phase(stopped.phase)?;
+                    (why_ended, faulted) = (stopped.why_ended, stopped.faulted);
+                }
                 running.phase = phase;
                 running.has = has;
                 self.why_ended = why_ended;
@@ -10327,13 +10352,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .map_err(refused("pause"))?,
             Steer::Resume => running
                 .orders
-                .resume(vmm::ResumeRequest {})
+                .resume(vmm::ResumeRequest::default())
                 .await
                 .map_err(refused("resume"))?,
             Steer::Stop { power_button } => running
                 .orders
                 .stop(vmm::StopRequest {
                     grace: power_button.map(|grace| grace.as_secs_f64()),
+                    why: None,
                 })
                 .await
                 .map_err(refused("stop"))?,
@@ -11816,7 +11842,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 if was == Phase::Running {
                     let resumed = running
                         .orders
-                        .resume(vmm::ResumeRequest {})
+                        .resume(vmm::ResumeRequest::default())
                         .await
                         .map_err(refused("resume"));
                     if let Err(resume) = resumed {
@@ -12031,7 +12057,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             if was == Phase::Running {
                 let resumed = running
                     .orders
-                    .resume(vmm::ResumeRequest {})
+                    .resume(vmm::ResumeRequest::default())
                     .await
                     .map_err(refused("resume"));
                 if let Err(resume) = resumed {
@@ -13717,6 +13743,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 false => orders
                     .stop(vmm::StopRequest {
                         grace: Some(grace.as_secs_f64()),
+                        why: None,
                     })
                     .await
                     .map(|busy| Some(busy.into_inner().phase))

@@ -80,6 +80,10 @@ message Busy {
   // Whether that end was a fault, which why_ended says; false for a machine
   // that switched itself off, and from a vmm of an older build.
   bool faulted = 9;
+  // Whether a way back to a point was begun (Rewind with only_check) and is
+  // neither done nor called off: its disks may be at the point and its memory
+  // not, so the machine is not resumed, only taken back or stopped.
+  bool going_back = 10;
 }
 
 // What a vmm builds a machine as; a saved state only fits a machine built
@@ -195,11 +199,19 @@ message StartRequest {
 
 message StopRequest {
   optional double grace = 1;
+  // The fault the machine is stopped for, which why_ended then says; none for
+  // a stop that was asked for.
+  optional string why = 2;
 }
 
 message PauseRequest {}
 
-message ResumeRequest {}
+// Refused while a way back to a point is begun and not done.
+message ResumeRequest {
+  // Nothing of the machine went back, its disks neither: the way back that was
+  // begun is called off, and the machine runs on as it was.
+  bool call_off = 1;
+}
 
 message SaveRequest {
   // The point the state is saved for, which the machine may be taken back to
@@ -215,7 +227,8 @@ message RewindRequest {
   string point = 1;
   // Only say whether it can, and change nothing. After this answers, and
   // until the machine is resumed, none of its devices reads or writes its
-  // memory or its disks.
+  // memory or its disks. An answer that it can begins the way back: the
+  // machine is resumed only once it is done, or called off (Resume).
   bool only_check = 2;
 }
 
