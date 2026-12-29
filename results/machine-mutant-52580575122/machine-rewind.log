@@ -1,0 +1,61 @@
+│ Waiting for the disk dsk_68411d4c02590bf7ee12…
+The disk dsk_68411d4c02590bf7ee12 is ready.
+│ Waiting for the machine mch_71e57681db4712f546a7 to be running…
+          ID: mch_71e57681db4712f546a7
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_68411d4c02590bf7ee12
+              eth0  net  net_333b211cd73e0215162d  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+6: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc mq qlen 1000
+    link/ether 02:00:0a:40:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.64.0.2/32 scope global eth0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::aff:fe40:2/64 scope link 
+       valid_lft forever preferred_lft forever
+aa0c2f5f-4abb-440c-a25c-acb958a0ced1
+1
+the disks are at rest: 2561 lines of hashes, 8a9df5ae006984c2e5601235863108f00dbb49226f7647df15d6d13e1f574f11  -
+│ Waiting for the point pnt_8e0e3ef934fadb40207e…
+The point pnt_8e0e3ef934fadb40207e is ready.
+7512 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+7599 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cc21f61c2909.sock --storage /run/virtax/storage/blocks.sock
+7609 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cc21f7961ca1.sock --storage /run/virtax/storage/blocks.sock
+7687 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cc22b408f576.sock --storage /run/virtax/storage/blocks.sock
+== wrecked, then taken back
+The machine mch_71e57681db4712f546a7 is back at the point pnt_8e0e3ef934fadb40207e. It was held still for 46.0 ms.
+timed_ms rewind 57
+the counter: 594 to 610 at the point, 751 before the rewind, 595 after it
+disks, memory, programs, id, address, port and VMM process are the point's
+== again and again
+round_ms 1 69
+round_ms 2 59
+round_ms 3 60
+round_ms 4 60
+round_ms 5 57
+round_ms 6 68
+round_ms 7 66
+round_ms 8 73
+round_ms 9 65
+round_ms 10 61
+round_ms 11 66
+round_ms 12 63
+round_ms 13 65
+round_ms 14 59
+round_ms 15 69
+round_ms 16 69
+round_ms 17 62
+round_ms 18 65
+round_ms 19 61
+round_ms 20 64
+== the clock, and what a new start would have
+the guest's clock is 0 s behind
+new random numbers: 0 times at the point, 0 times after the last rewind to it
+FAILED: the machine is not given new random numbers

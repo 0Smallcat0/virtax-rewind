@@ -1,0 +1,89 @@
+│ Waiting for the disk dsk_92a0a45f2b651a462b2d…
+The disk dsk_92a0a45f2b651a462b2d is ready.
+│ Waiting for the machine mch_cfb2f33b21244f12fef2 to be running…
+          ID: mch_cfb2f33b21244f12fef2
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_92a0a45f2b651a462b2d
+              eth0  net  net_07b16e19f3d0b07c5e71  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+6: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc mq qlen 1000
+    link/ether 02:00:0a:40:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.64.0.2/32 scope global eth0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::aff:fe40:2/64 scope link 
+       valid_lft forever preferred_lft forever
+e5a6c70c-d913-406e-82c5-c4061911cbaa
+1
+the disks are at rest: 2561 lines of hashes, 399a870eb2ed2ff2356571918af8dc192600df47be8920dc6845f618a5063e5f  -
+│ Waiting for the point pnt_452a46fca289e9aa3de9…
+The point pnt_452a46fca289e9aa3de9 is ready.
+9294 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+9383 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cc056fe9e748.sock --storage /run/virtax/storage/blocks.sock
+9393 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cc057166f65f.sock --storage /run/virtax/storage/blocks.sock
+9469 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cc05f6aacddd.sock --storage /run/virtax/storage/blocks.sock
+== wrecked, then taken back
+The machine mch_cfb2f33b21244f12fef2 is back at the point pnt_452a46fca289e9aa3de9. It was held still for 19.5 ms.
+timed_ms rewind 33
+the counter: 315 to 317 at the point, 436 before the rewind, 315 after it
+disks, memory, programs, id, address, port and VMM process are the point's
+== again and again
+round_ms 1 48
+round_ms 2 44
+round_ms 3 48
+round_ms 4 46
+round_ms 5 49
+round_ms 6 45
+round_ms 7 50
+round_ms 8 47
+round_ms 9 55
+round_ms 10 43
+round_ms 11 49
+round_ms 12 50
+round_ms 13 49
+round_ms 14 44
+round_ms 15 50
+round_ms 16 44
+round_ms 17 53
+round_ms 18 44
+round_ms 19 49
+round_ms 20 47
+== the clock, and what a new start would have
+the guest's clock is 0 s behind
+new random numbers: 0 times at the point, 1 times after the last rewind to it
+== refused, and nothing changed
+│ Waiting for the disk dsk_9dd31ff41bc6770822d8…
+The disk dsk_9dd31ff41bc6770822d8 is ready.
+│ Waiting for the machine mch_f02990f779bf6c081914 to be running…
+          ID: mch_f02990f779bf6c081914
+        Name: web-2
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_9dd31ff41bc6770822d8
+              eth0  net  net_07b16e19f3d0b07c5e71  10.64.0.3  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Waiting for the point pnt_3e9fdaa214a9343ea4da…
+The point pnt_3e9fdaa214a9343ea4da is ready.
+error: the point pnt_3e9fdaa214a9343ea4da is of the machine mch_f02990f779bf6c081914, not of this one: make a machine from it instead
+  left: untouched
+  machine: mch_cfb2f33b21244f12fef2
+  point: pnt_3e9fdaa214a9343ea4da
+│ Waiting for the point pnt_f30415273a84f52b37b8…
+The point pnt_f30415273a84f52b37b8 is ready.
+== to the earlier of two points, and to the later one again
+The machine mch_cfb2f33b21244f12fef2 is back at the point pnt_452a46fca289e9aa3de9. It was held still for 13.9 ms.
+not so in time: answers first
+FAILED: at the earlier point: the port does not answer

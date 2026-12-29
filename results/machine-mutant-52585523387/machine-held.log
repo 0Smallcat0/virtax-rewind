@@ -1,0 +1,22 @@
+│ Waiting for the disk dsk_67159e4f19a995bf7f04…
+The disk dsk_67159e4f19a995bf7f04 is ready.
+│ Waiting for the machine mch_b7c0a5edf17292252ec5 to be running…
+          ID: mch_b7c0a5edf17292252ec5
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_67159e4f19a995bf7f04
+              eth0  net  net_6d12f920c29b5c814b03  10.64.0.2  out: everything
+     Command: sleep 1000000
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+the disks are at rest: 2561 lines of hashes, ce83062bea553caf6dd053df045cb7e2662c3f98ba8f21e169c658ddc7cc54be  -
+│ Waiting for the point pnt_3e2afced9d61be022767…
+The point pnt_3e2afced9d61be022767 is ready.
+the storage server is 9190, its pool on /dev/sda1   8:1  
+8:0 rbps=250000 wbps=max riops=max wiops=max
+FAILED: reads 1: the memory is not the point's

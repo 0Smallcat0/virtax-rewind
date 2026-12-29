@@ -1,0 +1,35 @@
+│ Waiting for the disk dsk_6ce34541bbf70d5ed880…
+The disk dsk_6ce34541bbf70d5ed880 is ready.
+│ Waiting for the disk dsk_6d777e85e74ec7d69dee…
+The disk dsk_6d777e85e74ec7d69dee is ready.
+│ Waiting for the machine mch_d135adbccc0e85959023 to be running…
+          ID: mch_d135adbccc0e85959023
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_6ce34541bbf70d5ed880
+              eth0  net  net_b53acdb36daeb5cbcf1d  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+The machine mch_d135adbccc0e85959023 has boot, eth0, data.
+│ Waiting for the point pnt_f2d7dd3a46b7a65bd2cd…
+The point pnt_f2d7dd3a46b7a65bd2cd is ready.
+the storage server stopped, the worker killed, 1: the command ended with 4:   point: pnt_f2d7dd3a46b7a65bd2cd
+the storage server stopped, the worker killed, 1: the same rewind was finished, 4029 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_d600e5ecf614777084a8…
+The point pnt_d600e5ecf614777084a8 is ready.
+the storage server stopped, the storage killed, 1: the command ended with 4:   point: pnt_d600e5ecf614777084a8
+the storage server stopped, the storage killed, 1: it runs on as it was
+│ Waiting for the point pnt_6408a562417a5182b2a7…
+The point pnt_6408a562417a5182b2a7 is ready.
+the storage server slow, the worker killed, 1: the command ended with 4:   point: pnt_6408a562417a5182b2a7
+the storage server slow, the worker killed, 1: the same rewind was finished, 3999 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_b7b2e15247e950429fe5…
+The point pnt_b7b2e15247e950429fe5 is ready.
+the storage server slow, the storage killed, 1: the command ended with 4:   point: pnt_b7b2e15247e950429fe5
+FAILED: the storage server slow, the storage killed, 1: it ran on with a memory that is not its disks': after-storage-slow-1 b39, 8fef807082648773a1ee4c1,after-storage-slow-1 b39

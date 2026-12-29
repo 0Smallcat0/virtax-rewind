@@ -1,0 +1,216 @@
+│ Waiting for the disk dsk_cd9de93bcf7bba578477…
+The disk dsk_cd9de93bcf7bba578477 is ready.
+│ Waiting for the disk dsk_314d474772a25afe92a5…
+The disk dsk_314d474772a25afe92a5 is ready.
+│ Waiting for the machine mch_41e1d357fd65b24a63e3 to be running…
+          ID: mch_41e1d357fd65b24a63e3
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_cd9de93bcf7bba578477
+              eth0  net  net_0aad672ed22241747cb5  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+The machine mch_41e1d357fd65b24a63e3 has boot, eth0, data.
+│ Waiting for the point pnt_4e9200632a42e474771d…
+The point pnt_4e9200632a42e474771d is ready.
+the storage server stopped, the worker killed, 1: the command ended with 4:   point: pnt_4e9200632a42e474771d
+the storage server stopped, the worker killed, 1: the same rewind was finished, 4433 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_1b4143197e89612fbd56…
+The point pnt_1b4143197e89612fbd56 is ready.
+the storage server stopped, the storage killed, 1: the command ended with 4:   point: pnt_1b4143197e89612fbd56
+the storage server stopped, the storage killed, 1: it runs on as it was
+│ Waiting for the point pnt_f2bec01b8532dab38513…
+The point pnt_f2bec01b8532dab38513 is ready.
+the storage server slow, the worker killed, 1: the command ended with 4:   point: pnt_f2bec01b8532dab38513
+the storage server slow, the worker killed, 1: the same rewind was finished, 4185 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_bb19ce3ac24aef010931…
+The point pnt_bb19ce3ac24aef010931 is ready.
+the storage server slow, the storage killed, 1: the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_bb19ce3ac24aef010931. It was held still for 5634.0 ms.
+the storage server slow, the storage killed, 1: the same rewind was finished, 3362 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_c89a2f7f43a6e29bdf33…
+The point pnt_c89a2f7f43a6e29bdf33 is ready.
+the VMM stopped with the disks back, the worker killed, 1: the command ended with 4:   point: pnt_c89a2f7f43a6e29bdf33
+the VMM stopped with the disks back, the worker killed, 1: the same rewind was finished, 4457 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_8b65b4d9b8c4b7b142bd…
+The point pnt_8b65b4d9b8c4b7b142bd is ready.
+the VMM stopped with the disks back, the storage killed, 1: the command ended with 4:   point: pnt_8b65b4d9b8c4b7b142bd
+the VMM stopped with the disks back, the storage killed, 1: the same rewind was finished, 3213 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_098cb7e08c071c9ce153…
+The point pnt_098cb7e08c071c9ce153 is ready.
+the storage server stopped, the worker killed, 2: the command ended with 4:   point: pnt_098cb7e08c071c9ce153
+the storage server stopped, the worker killed, 2: the same rewind was finished, 4418 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_d2c1fa408753f12f8a7e…
+The point pnt_d2c1fa408753f12f8a7e is ready.
+the storage server stopped, the storage killed, 2: the command ended with 4:   point: pnt_d2c1fa408753f12f8a7e
+the storage server stopped, the storage killed, 2: it runs on as it was
+│ Waiting for the point pnt_24ea9acc4ab4c75bcf97…
+The point pnt_24ea9acc4ab4c75bcf97 is ready.
+the storage server slow, the worker killed, 2: the command ended with 4:   point: pnt_24ea9acc4ab4c75bcf97
+the storage server slow, the worker killed, 2: the same rewind was finished, 4477 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_fcf36ebdc9fdf2c2f051…
+The point pnt_fcf36ebdc9fdf2c2f051 is ready.
+the storage server slow, the storage killed, 2: the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_fcf36ebdc9fdf2c2f051. It was held still for 5704.0 ms.
+the storage server slow, the storage killed, 2: the same rewind was finished, 3223 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_1babac82920f817fb1e3…
+The point pnt_1babac82920f817fb1e3 is ready.
+the VMM stopped with the disks back, the worker killed, 2: the command ended with 4:   point: pnt_1babac82920f817fb1e3
+the VMM stopped with the disks back, the worker killed, 2: the same rewind was finished, 4482 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_430828fa174edce3497f…
+The point pnt_430828fa174edce3497f is ready.
+the VMM stopped with the disks back, the storage killed, 2: the command ended with 4:   point: pnt_430828fa174edce3497f
+the VMM stopped with the disks back, the storage killed, 2: the same rewind was finished, 3286 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_0b2a99a84efa808f0ccc…
+The point pnt_0b2a99a84efa808f0ccc is ready.
+the storage server stopped, the worker killed, 3: the command ended with 4:   point: pnt_0b2a99a84efa808f0ccc
+the storage server stopped, the worker killed, 3: the same rewind was finished, 4423 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_49db489b34ab9e6540eb…
+The point pnt_49db489b34ab9e6540eb is ready.
+the storage server stopped, the storage killed, 3: the command ended with 4:   point: pnt_49db489b34ab9e6540eb
+the storage server stopped, the storage killed, 3: it runs on as it was
+│ Waiting for the point pnt_7bd01f70fa91d49ae9cf…
+The point pnt_7bd01f70fa91d49ae9cf is ready.
+the storage server slow, the worker killed, 3: the command ended with 4:   point: pnt_7bd01f70fa91d49ae9cf
+the storage server slow, the worker killed, 3: the same rewind was finished, 4427 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_9878f302107c99ce10b7…
+The point pnt_9878f302107c99ce10b7 is ready.
+the storage server slow, the storage killed, 3: the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_9878f302107c99ce10b7. It was held still for 5653.5 ms.
+the storage server slow, the storage killed, 3: the same rewind was finished, 3177 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_b236e5562655c8c02fc4…
+The point pnt_b236e5562655c8c02fc4 is ready.
+the VMM stopped with the disks back, the worker killed, 3: the command ended with 4:   point: pnt_b236e5562655c8c02fc4
+the VMM stopped with the disks back, the worker killed, 3: the same rewind was finished, 4466 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_8a98381e831568df8f23…
+The point pnt_8a98381e831568df8f23 is ready.
+the VMM stopped with the disks back, the storage killed, 3: the command ended with 4:   point: pnt_8a98381e831568df8f23
+the VMM stopped with the disks back, the storage killed, 3: the same rewind was finished, 3494 ms after the kill, in the same VMM process
+│ Waiting for the point pnt_cb6a963647cb3ddf34ec…
+The point pnt_cb6a963647cb3ddf34ec is ready.
+at any moment, the storage killed, 1 after 0.047 s: after-1; the command ended with 4:   point: pnt_cb6a963647cb3ddf34ec
+│ Waiting for the point pnt_62710f0c2ca8a8971590…
+The point pnt_62710f0c2ca8a8971590 is ready.
+at any moment, the worker killed, 2 after 0.035 s: after-2; the command ended with 4:   point: pnt_62710f0c2ca8a8971590
+│ Waiting for the point pnt_312de29b474afc1d9ba0…
+The point pnt_312de29b474afc1d9ba0 is ready.
+at any moment, the storage killed, 3 after 0.015 s: after-3; the command ended with 4:   point: pnt_312de29b474afc1d9ba0
+│ Waiting for the point pnt_31a11ebbbbd14effb3e9…
+The point pnt_31a11ebbbbd14effb3e9 is ready.
+at any moment, the worker killed, 4 after 0.080 s: after-4; the command ended with 4:   point: pnt_31a11ebbbbd14effb3e9
+│ Waiting for the point pnt_b4888f7c90173c5d7633…
+The point pnt_b4888f7c90173c5d7633 is ready.
+at any moment, the storage killed, 5 after 0.069 s: point-5; the command ended with 4:   point: pnt_b4888f7c90173c5d7633
+│ Waiting for the point pnt_23ef64aa6e969940519a…
+The point pnt_23ef64aa6e969940519a is ready.
+at any moment, the worker killed, 6 after 0.047 s: after-6; the command ended with 4:   point: pnt_23ef64aa6e969940519a
+│ Waiting for the point pnt_883a0a1efb4b5cd3020e…
+The point pnt_883a0a1efb4b5cd3020e is ready.
+at any moment, the storage killed, 7 after 0.040 s: after-7; the command ended with 4:   point: pnt_883a0a1efb4b5cd3020e
+│ Waiting for the point pnt_aecf33e6607eefa98547…
+The point pnt_aecf33e6607eefa98547 is ready.
+at any moment, the worker killed, 8 after 0.015 s: point-8; the command ended with 4:   point: pnt_aecf33e6607eefa98547
+│ Waiting for the point pnt_6ee140b6f5161cff8280…
+The point pnt_6ee140b6f5161cff8280 is ready.
+at any moment, the storage killed, 9 after 0.045 s: point-9; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_6ee140b6f5161cff8280. It was held still for 24.6 ms.
+│ Waiting for the point pnt_f59a96b1dc2ded6f9a0c…
+The point pnt_f59a96b1dc2ded6f9a0c is ready.
+at any moment, the worker killed, 10 after 0.081 s: point-10; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_f59a96b1dc2ded6f9a0c. It was held still for 32.4 ms.
+│ Waiting for the point pnt_1ae1c513126b601836f8…
+The point pnt_1ae1c513126b601836f8 is ready.
+at any moment, the storage killed, 11 after 0.038 s: point-11; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_1ae1c513126b601836f8. It was held still for 26.8 ms.
+│ Waiting for the point pnt_e772c8b65873bf31b94d…
+The point pnt_e772c8b65873bf31b94d is ready.
+at any moment, the worker killed, 12 after 0.036 s: after-12; the command ended with 4:   point: pnt_e772c8b65873bf31b94d
+│ Waiting for the point pnt_413f910560ec92825ba2…
+The point pnt_413f910560ec92825ba2 is ready.
+at any moment, the storage killed, 13 after 0.046 s: point-13; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_413f910560ec92825ba2. It was held still for 24.9 ms.
+│ Waiting for the point pnt_277e1b6d1d01da295f85…
+The point pnt_277e1b6d1d01da295f85 is ready.
+at any moment, the worker killed, 14 after 0.024 s: point-14; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_277e1b6d1d01da295f85. It was held still for 24.1 ms.
+│ Waiting for the point pnt_553e3503370fe5c55494…
+The point pnt_553e3503370fe5c55494 is ready.
+at any moment, the storage killed, 15 after 0.007 s: point-15; the command ended with 4:   point: pnt_553e3503370fe5c55494
+│ Waiting for the point pnt_c2b6b1cc7791afba18a6…
+The point pnt_c2b6b1cc7791afba18a6 is ready.
+at any moment, the worker killed, 16 after 0.038 s: point-16; the command ended with 4:   point: pnt_c2b6b1cc7791afba18a6
+│ Waiting for the point pnt_14b47887e99fc81d2cbc…
+The point pnt_14b47887e99fc81d2cbc is ready.
+at any moment, the storage killed, 17 after 0.001 s: after-17; the command ended with 4:   point: pnt_14b47887e99fc81d2cbc
+│ Waiting for the point pnt_38fc0f3964aaa12c4fa4…
+The point pnt_38fc0f3964aaa12c4fa4 is ready.
+at any moment, the worker killed, 18 after 0.001 s: after-18; the command ended with 4:   point: pnt_38fc0f3964aaa12c4fa4
+│ Waiting for the point pnt_7d0702ed96ceb0f8cf58…
+The point pnt_7d0702ed96ceb0f8cf58 is ready.
+at any moment, the storage killed, 19 after 0.022 s: point-19; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_7d0702ed96ceb0f8cf58. It was held still for 25.9 ms.
+│ Waiting for the point pnt_881adc23c63ac8bb6859…
+The point pnt_881adc23c63ac8bb6859 is ready.
+at any moment, the worker killed, 20 after 0.030 s: point-20; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_881adc23c63ac8bb6859. It was held still for 24.9 ms.
+│ Waiting for the point pnt_5f0ceead7e5855b5a7ca…
+The point pnt_5f0ceead7e5855b5a7ca is ready.
+at any moment, the storage killed, 21 after 0.050 s: point-21; the command ended with 4:   point: pnt_5f0ceead7e5855b5a7ca
+│ Waiting for the point pnt_fc42a9b69f111d010331…
+The point pnt_fc42a9b69f111d010331 is ready.
+at any moment, the worker killed, 22 after 0.031 s: after-22; the command ended with 4:   point: pnt_fc42a9b69f111d010331
+│ Waiting for the point pnt_64d960280efe2cf8c2a8…
+The point pnt_64d960280efe2cf8c2a8 is ready.
+at any moment, the storage killed, 23 after 0.042 s: after-23; the command ended with 4:   point: pnt_64d960280efe2cf8c2a8
+│ Waiting for the point pnt_d8c2bc986590cf440444…
+The point pnt_d8c2bc986590cf440444 is ready.
+at any moment, the worker killed, 24 after 0.004 s: after-24; the command ended with 4:   point: pnt_d8c2bc986590cf440444
+│ Waiting for the point pnt_2588e37fa1e13ac28d66…
+The point pnt_2588e37fa1e13ac28d66 is ready.
+at any moment, the storage killed, 25 after 0.065 s: point-25; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_2588e37fa1e13ac28d66. It was held still for 26.5 ms.
+│ Waiting for the point pnt_d1e5788cfd9fa10ddcbc…
+The point pnt_d1e5788cfd9fa10ddcbc is ready.
+at any moment, the worker killed, 26 after 0.060 s: point-26; the command ended with 4:   point: pnt_d1e5788cfd9fa10ddcbc
+│ Waiting for the point pnt_b63713b0e093ee704511…
+The point pnt_b63713b0e093ee704511 is ready.
+at any moment, the storage killed, 27 after 0.035 s: point-27; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_b63713b0e093ee704511. It was held still for 25.5 ms.
+│ Waiting for the point pnt_7672e8d97a8274f2282c…
+The point pnt_7672e8d97a8274f2282c is ready.
+at any moment, the worker killed, 28 after 0.045 s: after-28; the command ended with 4:   point: pnt_7672e8d97a8274f2282c
+│ Waiting for the point pnt_70bd7242ce27e43d0e51…
+The point pnt_70bd7242ce27e43d0e51 is ready.
+at any moment, the storage killed, 29 after 0.041 s: point-29; the command ended with 4:   point: pnt_70bd7242ce27e43d0e51
+│ Waiting for the point pnt_43f0846f3410270a592c…
+The point pnt_43f0846f3410270a592c is ready.
+at any moment, the worker killed, 30 after 0.029 s: after-30; the command ended with 4:   point: pnt_43f0846f3410270a592c
+│ Waiting for the point pnt_02626c55f6aad2473612…
+The point pnt_02626c55f6aad2473612 is ready.
+at any moment, the storage killed, 31 after 0.042 s: point-31; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_02626c55f6aad2473612. It was held still for 2795.9 ms.
+│ Waiting for the point pnt_70464eff415d180cb896…
+The point pnt_70464eff415d180cb896 is ready.
+at any moment, the worker killed, 32 after 0.039 s: point-32; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_70464eff415d180cb896. It was held still for 26.6 ms.
+│ Waiting for the point pnt_22c871b6d38fcb2581b7…
+The point pnt_22c871b6d38fcb2581b7 is ready.
+at any moment, the storage killed, 33 after 0.085 s: point-33; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_22c871b6d38fcb2581b7. It was held still for 81.0 ms.
+│ Waiting for the point pnt_9ebb26edcd34dcaffd72…
+The point pnt_9ebb26edcd34dcaffd72 is ready.
+at any moment, the worker killed, 34 after 0.076 s: after-34; the command ended with 4:   point: pnt_9ebb26edcd34dcaffd72
+│ Waiting for the point pnt_e0575d1c0d9a0110be1e…
+The point pnt_e0575d1c0d9a0110be1e is ready.
+at any moment, the storage killed, 35 after 0.015 s: after-35; the command ended with 4:   point: pnt_e0575d1c0d9a0110be1e
+│ Waiting for the point pnt_6a230852fd09c8df9fbd…
+The point pnt_6a230852fd09c8df9fbd is ready.
+at any moment, the worker killed, 36 after 0.014 s: after-36; the command ended with 4:   point: pnt_6a230852fd09c8df9fbd
+│ Waiting for the point pnt_24586d9397cb9f4c85b2…
+The point pnt_24586d9397cb9f4c85b2 is ready.
+at any moment, the storage killed, 37 after 0.077 s: after-37; the command ended with 4:   point: pnt_24586d9397cb9f4c85b2
+│ Waiting for the point pnt_aa03b896e5fac8c879b0…
+The point pnt_aa03b896e5fac8c879b0 is ready.
+at any moment, the worker killed, 38 after 0.052 s: point-38; the command ended with 0: The machine mch_41e1d357fd65b24a63e3 is back at the point pnt_aa03b896e5fac8c879b0. It was held still for 32.5 ms.
+│ Waiting for the point pnt_13ee79e4f785349d3916…
+The point pnt_13ee79e4f785349d3916 is ready.
+at any moment, the storage killed, 39 after 0.005 s: after-39; the command ended with 4:   point: pnt_13ee79e4f785349d3916
+│ Waiting for the point pnt_eed9f9ecfe945b0b9356…
+The point pnt_eed9f9ecfe945b0b9356 is ready.
+at any moment, the worker killed, 40 after 0.011 s: after-40; the command ended with 4:   point: pnt_eed9f9ecfe945b0b9356
+40 rounds: 20 went back whole, 20 never set out, none was ended
+the VMM 7493 is this tree's
+the VMM 7504 is this tree's
+the VMM 7597 is this tree's
+PROVED machine-cut

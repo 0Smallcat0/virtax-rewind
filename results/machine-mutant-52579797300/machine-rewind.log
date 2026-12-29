@@ -1,0 +1,94 @@
+│ Waiting for the disk dsk_9480203ec66ae9499a9e…
+The disk dsk_9480203ec66ae9499a9e is ready.
+│ Waiting for the machine mch_0d2b04a6be1bff9706e9 to be running…
+          ID: mch_0d2b04a6be1bff9706e9
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_9480203ec66ae9499a9e
+              eth0  net  net_feaa5bbb0e0c5013f72d  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+6: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc mq qlen 1000
+    link/ether 02:00:0a:40:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.64.0.2/32 scope global eth0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::aff:fe40:2/64 scope link 
+       valid_lft forever preferred_lft forever
+9bbc638f-b860-4440-b2aa-07190d33dcbf
+1
+the disks are at rest: 2561 lines of hashes, 84cf39f710f3760be159c171dd49b51053a6ee68b5acb8831f724dbbc17bfeaf  -
+│ Waiting for the point pnt_8c8fb27e7084bdc92f28…
+The point pnt_8c8fb27e7084bdc92f28 is ready.
+8111 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+8203 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cb51b4bc2f19.sock --storage /run/virtax/storage/blocks.sock
+8213 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cb51b62d2016.sock --storage /run/virtax/storage/blocks.sock
+8294 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5cb524150e4df.sock --storage /run/virtax/storage/blocks.sock
+== wrecked, then taken back
+The machine mch_0d2b04a6be1bff9706e9 is back at the point pnt_8c8fb27e7084bdc92f28. It was held still for 30.9 ms.
+timed_ms rewind 45
+the counter: 380 to 397 at the point, 553 before the rewind, 380 after it
+disks, memory, programs, id, address, port and VMM process are the point's
+== again and again
+round_ms 1 77
+round_ms 2 64
+round_ms 3 83
+round_ms 4 61
+round_ms 5 72
+round_ms 6 81
+round_ms 7 66
+round_ms 8 68
+round_ms 9 79
+round_ms 10 78
+round_ms 11 69
+round_ms 12 63
+round_ms 13 77
+round_ms 14 71
+round_ms 15 74
+round_ms 16 64
+round_ms 17 65
+round_ms 18 64
+round_ms 19 64
+round_ms 20 69
+== the clock, and what a new start would have
+the guest's clock is 0 s behind
+new random numbers: 0 times at the point, 1 times after the last rewind to it
+== refused, and nothing changed
+│ Waiting for the disk dsk_216617ee19d50ee162f5…
+The disk dsk_216617ee19d50ee162f5 is ready.
+│ Waiting for the machine mch_46fcff185c47c04af704 to be running…
+          ID: mch_46fcff185c47c04af704
+        Name: web-2
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_216617ee19d50ee162f5
+              eth0  net  net_feaa5bbb0e0c5013f72d  10.64.0.3  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Waiting for the point pnt_dcc4314f5b3d8187aaf9…
+The point pnt_dcc4314f5b3d8187aaf9 is ready.
+error: the point pnt_dcc4314f5b3d8187aaf9 is of the machine mch_46fcff185c47c04af704, not of this one: make a machine from it instead
+  left: untouched
+  machine: mch_0d2b04a6be1bff9706e9
+  point: pnt_dcc4314f5b3d8187aaf9
+│ Waiting for the point pnt_82050c1ef887f202319d…
+The point pnt_82050c1ef887f202319d is ready.
+== to the earlier of two points, and to the later one again
+The machine mch_0d2b04a6be1bff9706e9 is back at the point pnt_8c8fb27e7084bdc92f28. It was held still for 35.0 ms.
+The machine mch_0d2b04a6be1bff9706e9 is back at the point pnt_82050c1ef887f202319d. It was held still for 13.7 ms.
+== the running machine's disk is copied, and the machine goes back at once
+error: the storage server refused it while waiting for its disk to go back: volume dsk_9480203ec66ae9499a9e writes to layer lyr_76f3b8b3fb6e94208adb and not to dsk_9480203ec66ae9499a9e.18f5cb6729d0df23: a point was taken meanwhile, and the volume is left as it is
+  left: untouched
+  machine: mch_0d2b04a6be1bff9706e9
+  point: pnt_82050c1ef887f202319d
+FAILED: no rewind after a copy
