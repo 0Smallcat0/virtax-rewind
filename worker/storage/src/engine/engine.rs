@@ -21,7 +21,7 @@ use super::layer::{
 use super::place::{Found, PoolPlace, Stream};
 use super::shared::Shared;
 use super::store::{LayerStore, Opening, StoreError, escaped, unescaped};
-use super::{EngineConfig, EngineError};
+use super::{EngineConfig, EngineError, SECTOR};
 
 #[path = "follow.rs"]
 mod follow;
@@ -3264,6 +3264,60 @@ impl Engine {
             volume: volume.clone(),
             live: old.name.clone(),
             top: chain.frozen.last().map(|layer| layer.name.clone()),
+        });
+        Ok(())
+    }
+
+    /// Takes `volume` back to where its live layer `live` was begun, as a
+    /// point leaves it: one record in the layer's log has every sector read
+    /// from the layers under it again, so the layer keeps its name and the
+    /// cluster's record of the volume stays true. Refused, with nothing
+    /// changed, when the volume writes to another layer by now: a point taken
+    /// since then froze `live`, and this layer does not begin at the point.
+    ///
+    /// The caller sees to it that no queue of the volume runs meanwhile: a
+    /// write appended after this record is one from after the rewind.
+    pub fn rewind(&self, volume: &VolumeName, live: &LayerName) -> Result<(), EngineError> {
+        let disk = self
+            .disk(volume)
+            .ok_or_else(|| EngineError::NotWarm(volume.clone()))?;
+        let chain = disk.chain();
+        let Some(layer) = chain.live.as_ref() else {
+            return Err(EngineError::NoLiveLayer(volume.clone()));
+        };
+        if layer.name != *live {
+            return Err(EngineError::Invalid(format!(
+                "volume {volume} writes to layer {} and not to {live}, which began at the point: a later point stands between, and the volume is left as it is",
+                layer.name
+            )));
+        }
+        if layer.is_released() {
+            return Err(EngineError::Invalid(format!(
+                "the live layer {live} of volume {volume} is let go for a switch: it is not rewound, and the volume is left as it is"
+            )));
+        }
+        let started = Instant::now();
+        let extents = layer.extents();
+        if layer.written() {
+            layer
+                .append(&[super::layer::Write::Under {
+                    sector: 0,
+                    sectors: disk.size().div_ceil(SECTOR),
+                }])
+                .map_err(|error| match error {
+                    super::layer::AppendError::Store(error) => EngineError::from(error),
+                    super::layer::AppendError::Sealed | super::layer::AppendError::Ended => {
+                        EngineError::Invalid(format!(
+                            "the live layer {live} of volume {volume} takes no writes now: it is not rewound, and the volume is left as it is"
+                        ))
+                    }
+                })?;
+            layer.write_back();
+        }
+        tracing::info!(%volume, %live, extents, took_us = started.elapsed().as_micros(), "a volume is rewound to where its live layer was begun");
+        self.shared.tell(Told::Rewound {
+            volume: volume.clone(),
+            live: live.clone(),
         });
         Ok(())
     }

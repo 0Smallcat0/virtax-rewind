@@ -234,8 +234,13 @@ impl SegmentHeader {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryKind {
-    Data { crc: u32 },
+    Data {
+        crc: u32,
+    },
     Zero,
+    /// The sectors read from the layers under this one again, as before
+    /// anything was written to them here: a rewind's.
+    Under,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,6 +285,7 @@ impl Descriptor {
                     put.u32(at + 16, crc);
                 }
                 EntryKind::Zero => put.bytes[at + 12] = 2,
+                EntryKind::Under => put.bytes[at + 12] = 3,
             }
         }
         sealed_block(&mut block);
@@ -301,6 +307,7 @@ impl Descriptor {
                     crc: get.u32(at + 16)?,
                 },
                 2 => EntryKind::Zero,
+                3 => EntryKind::Under,
                 _ => return Err(FormatError::Invalid("unknown kind of entry")),
             };
             entries.push(Entry {

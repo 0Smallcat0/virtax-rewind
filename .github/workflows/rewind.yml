@@ -5,13 +5,13 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, rate, build, suite, machine]
+        options: [a, b, c, d, linux, rate, build, tests, suite, machine]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation
       filter:
         type: string
-        description: Words that choose tests of the module's suite
+        description: Words that choose tests of the module's suite; for tests, the packages
       rounds:
         type: string
         default: "1"
@@ -67,7 +67,7 @@ jobs:
           path: |
             ~/.cargo/registry
             target/debug
-          key: rust-${{ inputs.host }}-${{ steps.host.outputs.kernel }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'setup') }}
+          key: rust-${{ inputs.proof == 'tests' && 'tests-' || '' }}${{ inputs.host }}-${{ steps.host.outputs.kernel }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'setup') }}
       - name: Build and run one proof
         run: bash rewind-ci/proof.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

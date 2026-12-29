@@ -256,11 +256,24 @@ impl ExtentMap {
         self.runs.len()
     }
 
-    pub fn set(&mut self, sector: u64, sectors: u64, place: Place) {
+    /// Leaves `sectors` from `sector` on out of the map: a read of them finds
+    /// a hole, and goes to the layers under this one.
+    pub fn clear(&mut self, sector: u64, sectors: u64) {
         if sectors == 0 {
             return;
         }
         let end = sector + sectors;
+        let within = self.runs.range(..sector).next_back().is_none()
+            && self
+                .runs
+                .last_key_value()
+                .is_none_or(|(&start, run)| start + run.sectors <= end);
+        if within {
+            self.runs.clear();
+            self.by_place.clear();
+            self.live.bytes.clear();
+            return;
+        }
         if let Some((&start, &run)) = self.runs.range(..sector).next_back()
             && start + run.sectors > sector
         {
@@ -305,6 +318,13 @@ impl ExtentMap {
                 );
             }
         }
+    }
+
+    pub fn set(&mut self, sector: u64, sectors: u64, place: Place) {
+        if sectors == 0 {
+            return;
+        }
+        self.clear(sector, sectors);
         self.live.add(place, sectors);
         if let Some((&before, run)) = self.runs.range_mut(..sector).next_back()
             && before + run.sectors == sector
@@ -420,6 +440,42 @@ mod tests {
         }
         let again = ExtentMap::from_extents(&map.extents());
         assert_eq!(model(&again, 300), expected);
+    }
+
+    /// A range cleared, part of the map or all of it, is a hole again, and what
+    /// each segment holds is counted without it.
+    #[test]
+    fn clearing_ranges_among_sets_matches_a_sector_by_sector_model() {
+        let segment = 64 * 512;
+        let mut map = ExtentMap::default();
+        map.count_in(segment);
+        let mut expected: Vec<Option<Place>> = vec![None; 300];
+        let mut seed = 13u64;
+        for round in 0..3000u64 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let sector = (seed >> 33) % 280;
+            let sectors = 1 + (seed >> 20) % 20;
+            let (sector, sectors, place) = match round % 50 {
+                49 => (0, 300, None),
+                left if left % 5 == 4 => (sector, sectors, None),
+                left if left % 5 == 3 => (sector, sectors, Some(Place::Zero)),
+                _ => (sector, sectors, Some(Place::Data((round + 1) * 512 * 32))),
+            };
+            match place {
+                Some(place) => map.set(sector, sectors, place),
+                None => map.clear(sector, sectors),
+            }
+            for i in 0..sectors {
+                expected[(sector + i) as usize] = place.map(|place| place.advanced(i));
+            }
+            assert_eq!(model(&map, 300), expected, "after round {round}");
+            assert_eq!(*map.live(), recounted(&map, segment), "after round {round}");
+        }
+        map.clear(0, 300);
+        assert_eq!(map.len(), 0);
+        assert!(map.live().is_empty());
     }
 
     fn recounted(map: &ExtentMap, segment: u64) -> BTreeMap<u32, u64> {
