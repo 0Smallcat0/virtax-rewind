@@ -8,8 +8,8 @@ use aya_ebpf::maps::{Array, HashMap, LpmTrie, LruHashMap, PerCpuArray};
 use virtax_fabric_maps::{Reached, Ways};
 use virtax_network_maps::{
     Address, Back, Block, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, MOST_BLOCKS, Net,
-    Pointed, Range, Scoped, SingleNodeConfig, Tap, Through, Trace, flags, host, most, protocol,
-    reason, scope, single_node_port,
+    Pointed, Range, Scoped, SingleNodeConfig, Tap, TcpFlow, TcpFlowKey, Through, Trace, flags,
+    host, most, protocol, reason, scope, single_node_port,
 };
 
 use crate::packet::tcp;
@@ -141,6 +141,9 @@ static OPENED: LruHashMap<FlowKey, u64> = LruHashMap::pinned(most::FLOWS, 0);
 
 #[map(name = "VIRTAX_LEFT")]
 static LEFT: LruHashMap<FlowKey, Left> = LruHashMap::pinned(most::LEFT, 0);
+
+#[map(name = "VIRTAX_TCP_FLOWS")]
+static TCP_FLOWS: LruHashMap<TcpFlowKey, TcpFlow> = LruHashMap::pinned(most::TCP_FLOWS, 0);
 
 #[map(name = "VIRTAX_EGRESS")]
 static EGRESS: HashMap<Address, Egress> = HashMap::pinned(most::NETS, BPF_F_NO_PREALLOC);
@@ -619,6 +622,14 @@ pub fn left_behind(key: &FlowKey, flags: u8) -> Option<Address> {
         unsafe { (&raw mut (*at).until).write_volatile(now + CLOSING) };
     }
     Some(worker)
+}
+
+pub fn tcp_flow_mut(key: &TcpFlowKey) -> Option<*mut TcpFlow> {
+    TCP_FLOWS.get_ptr_mut(key)
+}
+
+pub fn tcp_flow_insert(key: &TcpFlowKey, flow: &TcpFlow) {
+    let _ = TCP_FLOWS.insert(key, flow, u64::from(BPF_ANY));
 }
 
 pub fn egress(address: Address) -> Option<&'static Egress> {

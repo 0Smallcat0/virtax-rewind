@@ -13,6 +13,7 @@ mod programs;
 mod shut;
 mod single_node;
 mod system;
+mod tcp_reset;
 #[cfg(test)]
 mod tests;
 
@@ -31,14 +32,18 @@ pub use naming::{
 };
 pub use network::{
     Carried, Counted, DEVICE, FABRIC_TUNNEL, FoundTap, HardwareLooked, HardwareWanted, Marks,
-    Network, TUNNEL, connections_of, keep_the_hardware,
+    Network, TUNNEL, connections_of, keep_the_hardware, monotonic_ns,
 };
 pub use programs::programs;
 pub use single_node::{
     SERVED_HERE, SingleNodePorts, SingleNodeSide, hand_across, masquerade_span, port_span,
     reserved_by_up, single_node_programs, take_back, widest_outside,
 };
-pub use virtax_network_maps::{MOST_RULES, MTU, PIN_DIRECTORY, SINGLE_NODE_PIN_DIRECTORY};
+pub use tcp_reset::{send_guest_frames, tcp_rst_frame};
+pub use virtax_network_maps::{
+    MOST_RULES, MTU, PIN_DIRECTORY, SINGLE_NODE_PIN_DIRECTORY, TcpFlow, TcpFlowKey, hardware,
+    tcp_flow,
+};
 
 /// Whether the host has the worker's outside table as it was last written
 /// (the rule for `card`, and the set of exactly `nets`): read from nft, by a

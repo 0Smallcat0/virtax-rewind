@@ -200,6 +200,9 @@ pub trait Backend: Send {
     fn rewind(&mut self, _point: usize) -> anyhow::Result<()> {
         Ok(())
     }
+    fn send_on_tap(&self, _tap: &str, _frame: &[u8]) -> Option<std::io::Result<()>> {
+        None
+    }
     /// Ends what may still serve the device before a rewind, as a reset does.
     /// A backend whose users stay through the rewind tells them nothing yet.
     fn end_for_rewind(&mut self) -> Ending {
@@ -1313,6 +1316,10 @@ impl Function for Transport {
 
     fn rewind(&mut self, device: &saved::Device, point: usize) -> anyhow::Result<()> {
         Self::rewind(self, device, point)
+    }
+
+    fn send_on_tap(&self, tap: &str, frame: &[u8]) -> Option<std::io::Result<()>> {
+        self.backend.send_on_tap(tap, frame)
     }
 
     fn relocate(&mut self, slot: usize) {

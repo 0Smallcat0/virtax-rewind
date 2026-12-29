@@ -110,6 +110,13 @@ MUTATIONS = {
         "machine-kept",
         "FAILED: the room of the passed over layers does not come back",
     ),
+    "tcp": (
+        "worker/bin/src/work/rewind.rs",
+        "        let (send, guest_resets) = self.reset_tcp_for_rewind(id, point, &found);\n",
+        "        let (send, guest_resets): (Vec<vmm::TapFrame>, Vec<(u32, Vec<[u8; 54]>)>) = (Vec::new(), Vec::new());\n",
+        "machine-tcp",
+        "FAILED: round 1 .* (did not reset|took .* ms)",
+    ),
 }
 
 

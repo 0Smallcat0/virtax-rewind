@@ -715,6 +715,8 @@ struct Running {
     /// The point the machine is held still on its way back to, its disks
     /// there or maybe there and its memory not.
     halfway: Option<rewind::Halfway>,
+    /// Per-point TCP flow snapshots used to reset moved-on connections on rewind.
+    tcp_points: BTreeMap<PointId, rewind::TcpPoint>,
 }
 
 /// The asks of how an oci machine's command ended, made of its init while
@@ -2482,6 +2484,7 @@ fn found_running(
         told_begin: Arc::default(),
         replaced: Arc::default(),
         halfway: None,
+        tcp_points: BTreeMap::new(),
     }
 }
 
@@ -11482,6 +11485,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             told_begin: Arc::default(),
             replaced: Arc::default(),
             halfway: None,
+            tcp_points: BTreeMap::new(),
         })
     }
 
@@ -11618,6 +11622,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 told_begin: Arc::default(),
                 replaced: Arc::default(),
                 halfway: None,
+                tcp_points: BTreeMap::new(),
             }),
             Err(error) => {
                 socket.end().await?;
@@ -11857,13 +11862,15 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         }
         let memory = self.shared.parts.memory.clone();
         let points = rewind::can_still_go_to(&state, id, &held.regions);
+        let kept_for_callers = held_for == HeldFor::Point && *kept == Kept::ForCallers;
+        let kept_points = kept_for_callers.then(|| points.clone());
+        let tcp_at = kept_for_callers.then(|| rewind::begin_tcp_point(&self.shared, id, &found));
         let still = async {
             let saved = running
                 .orders
                 .save(vmm::SaveRequest {
                     // Only a point its caller keeps can be gone back to.
-                    point: (held_for == HeldFor::Point && *kept == Kept::ForCallers)
-                        .then(|| point.0.clone()),
+                    point: kept_for_callers.then(|| point.0.clone()),
                     points,
                 })
                 .await
@@ -11910,6 +11917,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 return Err(error);
             }
         };
+        if let (Some(at), Some(kept_points)) = (tcp_at, kept_points) {
+            self.finish_tcp_point(id, point, &found, &kept_points, at);
+        }
         // What the worker holds is known whole once the memory is frozen: a
         // point's synced keep of it is begun now, beside the disks' freezes,
         // ahead of the syncs the storage server makes once they are frozen,

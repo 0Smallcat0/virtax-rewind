@@ -1521,7 +1521,7 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::ResumeRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        let proto::ResumeRequest { call_off } = request.into_inner();
+        let proto::ResumeRequest { call_off, send } = request.into_inner();
         self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
@@ -1539,6 +1539,9 @@ impl vmm_server::Vmm for Orders {
             let (Phase::Paused, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
             };
+            if !send.is_empty() {
+                vm.send_on_taps(&send);
+            }
             if let Err(lost) = vm.resume() {
                 shared.publish(&holding);
                 return Err(blocks_lost(&lost));

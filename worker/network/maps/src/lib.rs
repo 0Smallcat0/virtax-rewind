@@ -276,6 +276,38 @@ impl FlowKey {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TcpFlowKey {
+    pub machine: Address,
+    pub caller: Address,
+    pub machine_port: [u8; 2],
+    pub caller_port: [u8; 2],
+    pub tap: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TcpFlow {
+    pub moved_ns: u64,
+    pub m_seq: u32,
+    pub c_ack: u32,
+    pub c_seq: u32,
+    pub m_ack: u32,
+    pub first_c_seq: u32,
+    pub flags: u32,
+}
+
+pub mod tcp_flow {
+    pub const SAW_SYN: u32 = 1 << 0;
+    pub const RESETTING: u32 = 1 << 1;
+    pub const HAS_M: u32 = 1 << 2;
+    pub const HAS_C: u32 = 1 << 3;
+    pub const HAS_M_ACK: u32 = 1 << 4;
+    pub const HAS_C_ACK: u32 = 1 << 5;
+    pub const SAW_RST: u32 = 1 << 6;
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Through {
     pub ingress: Address,
@@ -456,6 +488,9 @@ pub mod names {
     /// On a worker: the blocks of the ranges of its own configuration whose
     /// answers leave from the workers; no answer leaves under another.
     pub const ANSWERED_FROM: &str = "VIRTAX_ANSWERED_FROM";
+    /// On a worker: TCP flows crossing taps of machines with kept points,
+    /// used to reset moved-on connections on rewind.
+    pub const TCP_FLOWS: &str = "VIRTAX_TCP_FLOWS";
 }
 
 /// What an address of [`names::NODES`] is, one bit each: the map says both
@@ -484,6 +519,7 @@ pub mod most {
     pub const NAMES_DEVICES: u32 = 4_096;
     /// Every port of both protocols a single node's address may give out.
     pub const SINGLE_NODE_PORTS: u32 = 131_072;
+    pub const TCP_FLOWS: u32 = 65_536;
 }
 
 pub mod reason {
@@ -622,7 +658,7 @@ pub struct Trace {
 mod user {
     use super::{
         Back, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, Net, Pointed, PortKey, Public,
-        Range, Scoped, SingleNodeConfig, Tap, Through, Trace,
+        Range, Scoped, SingleNodeConfig, Tap, TcpFlow, TcpFlowKey, Through, Trace,
     };
 
     macro_rules! pod {
@@ -650,6 +686,8 @@ mod user {
         Scoped,
         Fabric,
         Range,
-        SingleNodeConfig
+        SingleNodeConfig,
+        TcpFlowKey,
+        TcpFlow
     );
 }

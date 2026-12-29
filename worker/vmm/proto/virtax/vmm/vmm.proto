@@ -210,11 +210,19 @@ message StopRequest {
 
 message PauseRequest {}
 
+message TapFrame {
+  string tap = 1;
+  bytes frame = 2;
+}
+
 // Refused while a way back to a point is begun and not done.
 message ResumeRequest {
   // Nothing of the machine went back, its disks neither: the way back that was
   // begun is called off, and the machine runs on as it was.
   bool call_off = 1;
+  // Raw Ethernet frames injected into the host's side of a machine's tap
+  // before resuming (e.g. TCP resets after a rewind).
+  repeated TapFrame send = 2;
 }
 
 message SaveRequest {

@@ -31,7 +31,7 @@ pub const TUNNEL: &str = "virtax-net-tun";
 pub const DEVICE: &str = "virtax-net0";
 pub const FABRIC_TUNNEL: &str = "virtax-net-fab";
 
-const MAPS: [&str; 36] = [
+const MAPS: [&str; 37] = [
     names::NAMES_DEVICES,
     names::NAMES_SCOPES,
     names::NETS,
@@ -68,6 +68,7 @@ const MAPS: [&str; 36] = [
     names::ANSWERED_FROM,
     names::FROM_WORKER,
     names::SEGMENTS,
+    names::TCP_FLOWS,
 ];
 /// Every map of the worker's programs that keeps a machine's connections,
 /// by the machine's address in its key: a machine that goes leaves no
@@ -89,6 +90,8 @@ const EDGE_CONNECTIONS: [&str; 1] = [names::ENTERED];
 const SINGLE_NODE_MAPS: [&str; 2] = [names::SINGLE_NODE_CONFIG, names::SINGLE_NODE_PORTS];
 const GONE: [&str; 2] = ["VIRTAX_REPLIES", "VIRTAX_BACK"];
 pub(crate) const TAPS: &str = "taps";
+pub(crate) const TCP_IN: &str = "tcp-in";
+pub(crate) const TCP_OUT: &str = "tcp-out";
 /// Where the links of the devices for names are pinned, each by its device's
 /// name.
 pub(crate) const NAMES: &str = "names";
@@ -102,6 +105,8 @@ pub(crate) enum Program {
     FromTheNames,
     FromOtherHosts,
     FromThisHost,
+    TcpFromMachine,
+    TcpToMachine,
     AtTheEdge,
     BackOut,
     ToTheIngress,
@@ -109,7 +114,13 @@ pub(crate) enum Program {
 }
 
 impl Program {
-    const WORKER: [Self; 3] = [Self::AtTheMachine, Self::FromOtherHosts, Self::FromThisHost];
+    const WORKER: [Self; 5] = [
+        Self::AtTheMachine,
+        Self::FromOtherHosts,
+        Self::FromThisHost,
+        Self::TcpFromMachine,
+        Self::TcpToMachine,
+    ];
     const EDGE: [Self; 2] = [Self::AtTheEdge, Self::BackOut];
     const CONNECTED: [Self; 3] = [
         Self::AtTheConnectedMachine,
@@ -140,6 +151,8 @@ impl Program {
             Self::FromTheNames => "from_the_names",
             Self::FromOtherHosts => "from_other_hosts",
             Self::FromThisHost => "from_this_host",
+            Self::TcpFromMachine => "tcp_from_machine",
+            Self::TcpToMachine => "tcp_to_machine",
             Self::AtTheEdge => "at_the_edge",
             Self::BackOut => "back_out",
             Self::ToTheIngress => "to_the_ingress",
@@ -222,6 +235,8 @@ pub struct Network {
     /// device it was set up on and the address its net carries. A tap asked
     /// for again as it was set up is left as it is.
     tapped: HashMap<TapName, Tapped>,
+    /// Taps on which the TCP rewind observers are attached, by their ifindex.
+    tcp_tracked: HashMap<TapName, u32>,
     /// The names of `tapped`, shared with the worker so that it tells which
     /// taps are made without taking the network's lock.
     taps_here: Arc<Mutex<BTreeSet<TapName>>>,
@@ -380,7 +395,7 @@ impl Network {
         )?;
         netlink.add_address(device, settings.gateway)?;
 
-        for directory in [TAPS, NAMES] {
+        for directory in [TAPS, NAMES, TCP_IN, TCP_OUT] {
             let path = settings.pins.join(directory);
             std::fs::create_dir_all(&path).map_err(|source| Error::File {
                 action: "making",
@@ -440,6 +455,7 @@ impl Network {
             may_sweep: false,
             shut: crate::shut::Shut::default(),
             tapped: HashMap::new(),
+            tcp_tracked: HashMap::new(),
             taps_here: Arc::default(),
             again: Arc::default(),
             connected_applied: None,
@@ -1366,6 +1382,9 @@ impl Network {
     }
 
     pub fn untap(&mut self, name: &TapName) -> Result<(), Error> {
+        self.tcp_tracked.remove(name);
+        system::detach(&self.settings.pins.join(TCP_IN).join(name.as_str()))?;
+        system::detach(&self.settings.pins.join(TCP_OUT).join(name.as_str()))?;
         if let Some(Tapped {
             scope: Scope::Evpn(vni),
             address,
@@ -1385,10 +1404,122 @@ impl Network {
         self.share_taps();
         if let Some(index) = system::index(name.as_str()) {
             self.forget_tap(index)?;
+            self.forget_tcp_flows(index)?;
             self.netlink.remove(index)?;
         }
         unpin(&self.settings.pins.join(TAPS).join(name.as_str()))?;
         info!(tap = %name, "the tap is gone");
+        Ok(())
+    }
+
+    /// Attaches the TCP rewind observers to `name` if not already attached, and
+    /// returns the tap's interface index. Machines with no kept point never run
+    /// these programs.
+    pub fn track_tcp(&mut self, name: &TapName) -> Result<u32, Error> {
+        let index = system::index(name.as_str()).ok_or_else(|| Error::NoTap(name.clone()))?;
+        if self.tcp_tracked.get(name) == Some(&index) {
+            return Ok(index);
+        }
+        let pin_in = self.settings.pins.join(TCP_IN).join(name.as_str());
+        let pin_out = self.settings.pins.join(TCP_OUT).join(name.as_str());
+        attach(
+            &mut self.ebpf,
+            Program::TcpFromMachine,
+            Hook::new(index, TcAttachType::Ingress, Order::First),
+            &pin_in,
+        )?;
+        attach(
+            &mut self.ebpf,
+            Program::TcpToMachine,
+            Hook::new(index, TcAttachType::Egress, Order::Last),
+            &pin_out,
+        )?;
+        self.tcp_tracked.insert(name.clone(), index);
+        Ok(index)
+    }
+
+    pub fn gateway(&self) -> Ipv4Addr {
+        self.settings.gateway
+    }
+
+    pub fn tap_index(&self, name: &TapName) -> Option<u32> {
+        system::index(name.as_str())
+    }
+
+    /// Reads all TCP flows currently tracked on `tap_index`.
+    pub fn tcp_flows(
+        &mut self,
+        tap_index: u32,
+    ) -> Result<Vec<(maps::TcpFlowKey, maps::TcpFlow)>, Error> {
+        let map = table::<maps::TcpFlowKey, maps::TcpFlow>(&mut self.ebpf, names::TCP_FLOWS)?;
+        let mut found = Vec::new();
+        for entry in map.iter() {
+            match entry {
+                Ok((key, value)) if key.tap == tap_index => found.push((key, value)),
+                Ok(_) | Err(MapError::KeyNotFound) => {}
+                Err(source) => {
+                    return Err(Error::Map {
+                        name: names::TCP_FLOWS,
+                        source,
+                    });
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Marks `keys` as resetting in `VIRTAX_TCP_FLOWS`, inserting a tombstone
+    /// if a key was evicted so stale post-rewind guest packets are reflected
+    /// back as RSTs until a new SYN arrives.
+    pub fn mark_tcp_resetting(&mut self, keys: &[maps::TcpFlowKey]) -> Result<(), Error> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut map = table::<maps::TcpFlowKey, maps::TcpFlow>(&mut self.ebpf, names::TCP_FLOWS)?;
+        let failed = |source| Error::Map {
+            name: names::TCP_FLOWS,
+            source,
+        };
+        for key in keys {
+            let mut flow = match map.get(key, 0) {
+                Ok(flow) => flow,
+                Err(MapError::KeyNotFound) => maps::TcpFlow {
+                    moved_ns: 0,
+                    m_seq: 0,
+                    c_ack: 0,
+                    c_seq: 0,
+                    m_ack: 0,
+                    first_c_seq: 0,
+                    flags: 0,
+                },
+                Err(source) => return Err(failed(source)),
+            };
+            flow.flags |= maps::tcp_flow::RESETTING;
+            map.insert(key, &flow, 0).map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    fn forget_tcp_flows(&mut self, tap_index: u32) -> Result<(), Error> {
+        let mut map = table::<maps::TcpFlowKey, maps::TcpFlow>(&mut self.ebpf, names::TCP_FLOWS)?;
+        let failed = |source| Error::Map {
+            name: names::TCP_FLOWS,
+            source,
+        };
+        let mut keys = Vec::new();
+        for entry in map.keys() {
+            match entry {
+                Ok(key) if key.tap == tap_index => keys.push(key),
+                Ok(_) | Err(MapError::KeyNotFound) => {}
+                Err(source) => return Err(failed(source)),
+            }
+        }
+        for key in &keys {
+            match map.remove(key) {
+                Ok(()) | Err(MapError::KeyNotFound) => {}
+                Err(source) => return Err(failed(source)),
+            }
+        }
         Ok(())
     }
 
@@ -2270,7 +2401,14 @@ impl Network {
                 unpin(&self.settings.pins.join(name))?;
             }
         }
-        for directory in [&taps, &names_pins, &self.settings.pins] {
+        let tcp_in = self.settings.pins.join(TCP_IN);
+        let tcp_out = self.settings.pins.join(TCP_OUT);
+        for dir in [&tcp_in, &tcp_out] {
+            for pin in pinned_in(dir)? {
+                system::detach(&pin)?;
+            }
+        }
+        for directory in [&taps, &names_pins, &tcp_in, &tcp_out, &self.settings.pins] {
             std::fs::remove_dir(directory).map_err(|source| Error::File {
                 action: "removing",
                 path: directory.clone(),
@@ -2937,6 +3075,10 @@ fn moved_in<K: Pod>(
     };
     let entry = entries::net(network, located, at, true);
     nets.insert(&key, &entry, 0).map_err(failed)
+}
+
+pub fn monotonic_ns() -> u64 {
+    nanos(system::monotonic())
 }
 
 fn nanos(at: Duration) -> u64 {

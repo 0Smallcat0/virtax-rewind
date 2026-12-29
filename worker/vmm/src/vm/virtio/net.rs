@@ -404,6 +404,13 @@ impl Backend for Net {
         Ok(())
     }
 
+    fn send_on_tap(&self, tap: &str, frame: &[u8]) -> Option<std::io::Result<()>> {
+        if self.tap != tap {
+            return None;
+        }
+        Some(self.taps.inject(frame))
+    }
+
     fn save_more(&self, device: &mut saved::Device) {
         device.pairs_used = u32::try_from(lock(&self.used).pairs()).unwrap_or(0);
     }

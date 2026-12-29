@@ -62,6 +62,9 @@ pub trait Function: Send {
     fn rewind(&mut self, _device: &saved::Device, _point: usize) -> anyhow::Result<()> {
         anyhow::bail!("{} cannot go back to a point", self.label().shown())
     }
+    fn send_on_tap(&self, _tap: &str, _frame: &[u8]) -> Option<std::io::Result<()>> {
+        None
+    }
     fn thaw(&mut self);
     fn save(&mut self) -> anyhow::Result<saved::Device>;
     fn restore(&mut self, device: &saved::Device) -> anyhow::Result<()>;
@@ -495,6 +498,18 @@ impl Root {
         for function in self.functions.iter().flatten() {
             function.announce();
         }
+    }
+
+    pub fn send_on_tap(&self, tap: &str, frame: &[u8]) -> std::io::Result<()> {
+        for function in self.functions.iter().flatten() {
+            if let Some(result) = function.send_on_tap(tap, frame) {
+                return result;
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no net device on tap {tap}"),
+        ))
     }
 
     /// Tries again each function whose backend was lost.

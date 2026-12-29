@@ -30,6 +30,7 @@
 //! that cannot be finished, as its vmm failed on the way or something refuses
 //! it for [`REFUSED_LASTS`], is ended and says so.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -88,6 +89,15 @@ struct BackDisk {
     live: LayerName,
     /// The last layer it had at the point; none of a disk that had none.
     to: Option<LayerName>,
+}
+
+/// Per-point TCP flow snapshot kept on the worker so rewinds reset every
+/// connection that moved on since the point while leaving idle ones alone.
+#[derive(Debug, Default, Clone)]
+pub(super) struct TcpPoint {
+    captured_ns: u64,
+    flows: HashMap<virtax_network::TcpFlowKey, virtax_network::TcpFlow>,
+    dead_in_guest: HashMap<virtax_network::TcpFlowKey, (u32, Option<u32>)>,
 }
 
 /// A machine left on its way back to a point.
@@ -570,12 +580,24 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
             }
         };
-        if let Err(status) = orders.resume(vmm::ResumeRequest::default()).await {
+        let (send, guest_resets) = self.reset_tcp_for_rewind(id, point, &found);
+        if let Err(status) = orders
+            .resume(vmm::ResumeRequest {
+                call_off: false,
+                send,
+            })
+            .await
+        {
             let error = refused("resume")(status);
             self.stays_paused(id, "taken back to a point", &error);
             return Err(NotBack::Paused(format!(
                 "the machine is back at the point, and does not run on yet: {error:#}"
             )));
+        }
+        for (tap_index, frames) in &guest_resets {
+            if let Err(error) = virtax_network::send_guest_frames(*tap_index, frames) {
+                tracing::warn!(%id, tap_index, %error, "cannot send TCP resets into the machine");
+            }
         }
         if let Some(running) = self.running.as_mut() {
             running.phase = Phase::Running;
@@ -613,7 +635,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             match halfway.map(Halfway::goes) {
                 Some(true) => {}
                 Some(false) => {
-                    let untouched = vmm::ResumeRequest { call_off: true };
+                    let untouched = vmm::ResumeRequest {
+                        call_off: true,
+                        send: Vec::new(),
+                    };
                     let resumed = running.orders.resume(untouched).await;
                     resumed.map_err(refused("resume"))?;
                     tracing::info!(%id, %point, "the machine of which nothing went back runs on");
@@ -832,7 +857,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let Some(running) = self.running.as_mut() else {
             return no(why);
         };
-        let untouched = vmm::ResumeRequest { call_off: true };
+        let untouched = vmm::ResumeRequest {
+                        call_off: true,
+                        send: Vec::new(),
+                    };
         if let Err(status) = running.orders.resume(untouched).await {
             let error = refused("resume")(status);
             running.halfway = Some(Halfway {
@@ -909,6 +937,338 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         }
         tracing::debug!(%id, "init is told again what it was told since the point");
     }
+
+    /// Records the TCP flow snapshot of `id` at `point` while paused.
+    pub(super) fn finish_tcp_point(
+        &mut self,
+        id: &MachineId,
+        point: &PointId,
+        found: &Machine,
+        kept_points: &[String],
+        captured_ns: u64,
+    ) {
+        let Some(network) = self.shared.parts.network.as_ref() else {
+            return;
+        };
+        let mut flows = HashMap::new();
+        {
+            let mut network = network.lock().expect("the network is not poisoned");
+            for net in &found.shape.nets {
+                let tap_str =
+                    crate::vmm::tap_name(&self.shared.parts.paths.taps, &id.0, &net.name.0);
+                let Ok(tap_name) = tap_str.parse::<virtax_network::TapName>() else {
+                    continue;
+                };
+                let Some(tap_index) = network.tap_index(&tap_name) else {
+                    continue;
+                };
+                match network.tcp_flows(tap_index) {
+                    Ok(found_flows) => {
+                        for (key, flow) in found_flows {
+                            flows.insert(key, flow);
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%id, tap = %tap_name, %error, "cannot read TCP flows at capture");
+                    }
+                }
+            }
+        }
+        if let Some(running) = self.running.as_mut() {
+            running
+                .tcp_points
+                .retain(|kept, _| kept == point || kept_points.iter().any(|name| name == &kept.0));
+            running.tcp_points.insert(
+                point.clone(),
+                TcpPoint {
+                    captured_ns,
+                    flows,
+                    dead_in_guest: HashMap::new(),
+                },
+            );
+        }
+    }
+
+    /// Builds active RST frames for every TCP connection of `id` that moved on
+    /// since `point` (caller-bound frames to inject via the VMM on tap ingress,
+    /// and guest-bound frames to send via AF_PACKET on tap egress) and marks
+    /// those flows RESETTING in the BPF map so stale post-rewind guest packets
+    /// are reflected back as RSTs.
+    fn reset_tcp_for_rewind(
+        &mut self,
+        id: &MachineId,
+        point: &PointId,
+        found: &Machine,
+    ) -> (Vec<vmm::TapFrame>, Vec<(u32, Vec<[u8; 54]>)>) {
+        use virtax_network::{TcpFlowKey, hardware, tcp_flow, tcp_rst_frame};
+
+        let Some(network) = self.shared.parts.network.as_ref().map(Arc::clone) else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut caller_frames = Vec::new();
+        let mut guest_frames: Vec<(u32, Vec<[u8; 54]>)> = Vec::new();
+        let mut to_mark: Vec<TcpFlowKey> = Vec::new();
+        let mut newly_dead: Vec<(TcpFlowKey, (u32, Option<u32>), bool)> = Vec::new();
+
+        let (gateway_mac, taps_live) = {
+            let mut network = network.lock().expect("the network is not poisoned");
+            let gw = hardware(network.gateway().octets());
+            let mut per_tap = Vec::new();
+            for net in &found.shape.nets {
+                let tap_str =
+                    crate::vmm::tap_name(&self.shared.parts.paths.taps, &id.0, &net.name.0);
+                let Ok(tap_name) = tap_str.parse::<virtax_network::TapName>() else {
+                    continue;
+                };
+                let Some(tap_index) = network.tap_index(&tap_name) else {
+                    continue;
+                };
+                match network.tcp_flows(tap_index) {
+                    Ok(live) => per_tap.push((tap_str, tap_index, live)),
+                    Err(error) => {
+                        tracing::warn!(%id, tap = %tap_name, %error, "cannot read TCP flows at rewind");
+                    }
+                }
+            }
+            (gw, per_tap)
+        };
+
+        let pt_snapshot = self
+            .running
+            .as_ref()
+            .and_then(|running| running.tcp_points.get(point))
+            .cloned();
+
+        for (tap_str, tap_index, live) in taps_live {
+            let mut tap_guest: Vec<[u8; 54]> = Vec::new();
+            let mut guest_sent: HashSet<TcpFlowKey> = HashSet::new();
+
+            for (key, flow) in live {
+                let already_reset = flow.flags & tcp_flow::RESETTING != 0;
+                match &pt_snapshot {
+                    Some(pt) => {
+                        let saved = pt.flows.get(&key);
+                        let moved = match saved {
+                            Some(s) => {
+                                flow.moved_ns > pt.captured_ns
+                                    || flow.m_seq != s.m_seq
+                                    || flow.c_seq != s.c_seq
+                                    || ((flow.flags ^ s.flags)
+                                        & (tcp_flow::SAW_SYN | tcp_flow::SAW_RST))
+                                        != 0
+                            }
+                            None => flow.moved_ns > pt.captured_ns,
+                        };
+                        if !moved {
+                            continue;
+                        }
+                        if !already_reset {
+                            let machine_mac = hardware(key.machine);
+                            let (c1, c2) = caller_rst_seqs(&flow);
+                            for seq in [c1, c2].into_iter().flatten() {
+                                let frame = tcp_rst_frame(
+                                    machine_mac,
+                                    gateway_mac,
+                                    key.machine,
+                                    key.caller,
+                                    key.machine_port,
+                                    key.caller_port,
+                                    seq,
+                                );
+                                caller_frames.push(vmm::TapFrame {
+                                    tap: tap_str.clone(),
+                                    frame: frame.to_vec(),
+                                });
+                            }
+                        }
+                        let guest_seqs = match saved {
+                            Some(s) => guest_rst_seqs(s),
+                            None if flow.flags & tcp_flow::SAW_SYN == 0 => {
+                                Some((flow.first_c_seq, None))
+                            }
+                            None => None,
+                        };
+                        if let Some((g1, g2)) = guest_seqs {
+                            let machine_mac = hardware(key.machine);
+                            for seq in [Some(g1), g2].into_iter().flatten() {
+                                tap_guest.push(tcp_rst_frame(
+                                    gateway_mac,
+                                    machine_mac,
+                                    key.caller,
+                                    key.machine,
+                                    key.caller_port,
+                                    key.machine_port,
+                                    seq,
+                                ));
+                            }
+                            guest_sent.insert(key);
+                            let existed_before_tracking =
+                                saved.is_none() && flow.flags & tcp_flow::SAW_SYN == 0;
+                            newly_dead.push((key, (g1, g2), existed_before_tracking));
+                        }
+                        to_mark.push(key);
+                    }
+                    None => {
+                        if flow.moved_ns == 0 && !already_reset {
+                            continue;
+                        }
+                        let machine_mac = hardware(key.machine);
+                        if !already_reset {
+                            let (c1, c2) = caller_rst_seqs(&flow);
+                            for seq in [c1, c2].into_iter().flatten() {
+                                let frame = tcp_rst_frame(
+                                    machine_mac,
+                                    gateway_mac,
+                                    key.machine,
+                                    key.caller,
+                                    key.machine_port,
+                                    key.caller_port,
+                                    seq,
+                                );
+                                caller_frames.push(vmm::TapFrame {
+                                    tap: tap_str.clone(),
+                                    frame: frame.to_vec(),
+                                });
+                            }
+                        }
+                        if flow.flags & tcp_flow::SAW_SYN == 0 {
+                            let g1 = flow.first_c_seq;
+                            let g2 = (flow.flags & tcp_flow::HAS_M_ACK != 0 && flow.m_ack != g1)
+                                .then_some(flow.m_ack);
+                            for seq in [Some(g1), g2].into_iter().flatten() {
+                                tap_guest.push(tcp_rst_frame(
+                                    gateway_mac,
+                                    machine_mac,
+                                    key.caller,
+                                    key.machine,
+                                    key.caller_port,
+                                    key.machine_port,
+                                    seq,
+                                ));
+                            }
+                        }
+                        to_mark.push(key);
+                    }
+                }
+            }
+
+            if let Some(pt) = &pt_snapshot {
+                for (&key, &(g1, g2)) in &pt.dead_in_guest {
+                    if key.tap != tap_index || guest_sent.contains(&key) {
+                        continue;
+                    }
+                    let machine_mac = hardware(key.machine);
+                    for seq in [Some(g1), g2].into_iter().flatten() {
+                        tap_guest.push(tcp_rst_frame(
+                            gateway_mac,
+                            machine_mac,
+                            key.caller,
+                            key.machine,
+                            key.caller_port,
+                            key.machine_port,
+                            seq,
+                        ));
+                    }
+                    to_mark.push(key);
+                }
+            }
+
+            if !tap_guest.is_empty() {
+                guest_frames.push((tap_index, tap_guest));
+            }
+        }
+
+        if let Some(running) = self.running.as_mut() {
+            for (dead_key, seqs, existed_before_tracking) in newly_dead {
+                for (other_id, other_pt) in &mut running.tcp_points {
+                    if other_id == point {
+                        other_pt.dead_in_guest.entry(dead_key).or_insert(seqs);
+                    } else if let Some(other_saved) = other_pt.flows.get(&dead_key) {
+                        if let Some(other_seqs) = guest_rst_seqs(other_saved) {
+                            other_pt.dead_in_guest.entry(dead_key).or_insert(other_seqs);
+                        }
+                    } else if existed_before_tracking {
+                        other_pt.dead_in_guest.entry(dead_key).or_insert(seqs);
+                    }
+                }
+            }
+        }
+
+        if !to_mark.is_empty() {
+            let mut network = network.lock().expect("the network is not poisoned");
+            if let Err(error) = network.mark_tcp_resetting(&to_mark) {
+                tracing::warn!(%id, %error, "cannot mark reset TCP flows in BPF map");
+            }
+        }
+
+        tracing::debug!(
+            %id,
+            %point,
+            caller_rsts = caller_frames.len(),
+            guest_rsts = guest_frames.iter().map(|(_, f)| f.len()).sum::<usize>(),
+            marked = to_mark.len(),
+            "TCP resets prepared for rewind"
+        );
+        (caller_frames, guest_frames)
+    }
+}
+
+/// Attaches TCP flow tracking to each tap of `id` once the machine is paused
+/// for a kept point, and returns the monotonic timestamp of the hold.
+pub(super) fn begin_tcp_point<C, P>(
+    shared: &super::Shared<C, P>,
+    id: &MachineId,
+    found: &Machine,
+) -> u64 {
+    if let Some(network) = shared.parts.network.as_ref() {
+        let mut network = network.lock().expect("the network is not poisoned");
+        for net in &found.shape.nets {
+            let tap_str = crate::vmm::tap_name(&shared.parts.paths.taps, &id.0, &net.name.0);
+            let Ok(tap_name) = tap_str.parse::<virtax_network::TapName>() else {
+                continue;
+            };
+            if let Err(error) = network.track_tcp(&tap_name) {
+                tracing::warn!(%id, tap = %tap_name, %error, "cannot attach TCP rewind tracking to tap");
+            }
+        }
+    }
+    virtax_network::monotonic_ns()
+}
+
+fn caller_rst_seqs(flow: &virtax_network::TcpFlow) -> (Option<u32>, Option<u32>) {
+    use virtax_network::tcp_flow;
+    let primary = if flow.flags & tcp_flow::HAS_M != 0 {
+        Some(flow.m_seq)
+    } else if flow.flags & tcp_flow::HAS_C_ACK != 0 {
+        Some(flow.c_ack)
+    } else {
+        None
+    };
+    let secondary = if flow.flags & tcp_flow::HAS_C_ACK != 0 && Some(flow.c_ack) != primary {
+        Some(flow.c_ack)
+    } else {
+        None
+    };
+    (primary, secondary)
+}
+
+fn guest_rst_seqs(saved: &virtax_network::TcpFlow) -> Option<(u32, Option<u32>)> {
+    use virtax_network::tcp_flow;
+    let primary = if saved.flags & tcp_flow::HAS_M_ACK != 0 {
+        Some(saved.m_ack)
+    } else if saved.flags & tcp_flow::HAS_C != 0 {
+        Some(saved.c_seq)
+    } else if saved.flags & tcp_flow::SAW_SYN == 0 {
+        Some(saved.first_c_seq)
+    } else {
+        None
+    }?;
+    let secondary = if saved.flags & tcp_flow::HAS_C != 0 && saved.c_seq != primary {
+        Some(saved.c_seq)
+    } else {
+        None
+    };
+    Some((primary, secondary))
 }
 
 fn micros(since: Instant) -> u64 {
