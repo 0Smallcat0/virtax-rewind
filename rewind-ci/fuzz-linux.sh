@@ -9,14 +9,15 @@
 #   at=current    mainline as of the commit below, and not 6.6
 #   gather=128    ask for the pages written after so many inputs at most
 #   exits=no      do not count and time the exits to KVM, which costs a little
+#   say=1         write what the campaigns said as recordings too (at 6.6 only)
 #   check=1       only run the samples and compare rewinds with starts
 set -euo pipefail
 source rewind-ci/fuzz/common.sh
 current=ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7
 release=6.6 checksum=d926a06c63dd8ac7df3f86ee1ffc2ce2a3b81a2d168484e76b5b389aba8e56d0
-of=squashfs at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' gather='' exits=yes
+of=squashfs at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' gather='' say='' exits=yes
 for word in ${FILTER#linux}; do
-    [[ "$word" =~ ^(of|at|reset|seed|seconds|executions|check|longer|gather|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
+    [[ "$word" =~ ^(of|at|reset|seed|seconds|executions|check|longer|gather|say|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
     declare "$word"
 done
 [[ "$exits" == yes ]] || exits=''
@@ -68,5 +69,6 @@ awk 'NR == 1 || FNR == 2' "$out"/linux-*.csv >"$out/campaign.csv"
 if [[ "$at" == release ]]; then
     { echo release; cut -d' ' -f1 rewind-ci/fuzz/linux/fixes.txt; echo current; } >"$build/commits"
     python3 -I rewind-ci/fuzz/attribute.py rewind-ci/fuzz/linux "$linux" "$build/commits" "$fuzzer" "$private" "$out" "${names[@]}" -- "${machine[@]}"
+    [[ -z "$say" ]] || python3 -I rewind-ci/fuzz/cast.py "$private" "$out" "${names[@]}"
 fi
 quiet

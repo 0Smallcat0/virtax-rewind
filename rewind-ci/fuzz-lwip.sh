@@ -13,7 +13,7 @@ set -euo pipefail
 source rewind-ci/fuzz/common.sh
 release=77dcd25a72509eb83f72b033d219b1d40cd8eb95
 current=af676ca4fc19cdd4f2950a0ec3c8c2828ee7ef75
-at=release reset=rewind seed=1 seconds=600 executions='' before='' check='' longer='' gather='' exits=yes
+at=release reset=rewind seed=1 seconds=600 executions='' before='' check='' longer='' gather='' say='' exits=yes
 for word in ${FILTER#lwip}; do
     [[ "$word" =~ ^(at|reset|seed|seconds|executions|before|check|longer|gather|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
     declare "$word"

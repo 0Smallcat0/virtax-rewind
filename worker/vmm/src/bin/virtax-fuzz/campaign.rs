@@ -84,6 +84,9 @@ struct Flags {
     /// before they are asked for and kept.
     #[arg(long, default_value_t = 128)]
     gather: u32,
+    /// Say how far it is twice a second, for one who watches.
+    #[arg(long)]
+    say: bool,
     /// Where the corpus, the crashes and the times go.
     #[arg(long)]
     out: PathBuf,
@@ -175,6 +178,8 @@ struct Campaign {
     /// How far it was, once a second.
     progress: std::io::BufWriter<std::fs::File>,
     seconds: u64,
+    /// When it last said how far it is (`--say`).
+    said: Duration,
     pages: u64,
     copied: u64,
     /// How often the guest was rewound for an input.
@@ -245,6 +250,7 @@ pub fn main() -> anyhow::Result<()> {
         first: None,
         progress: std::io::BufWriter::new(progress),
         seconds: 0,
+        said: Duration::ZERO,
         pages: 0,
         copied: 0,
         rewinds: 0,
@@ -399,6 +405,16 @@ impl Campaign {
                 self.seen.edges(),
                 self.corpus.inputs.len()
             )?;
+        }
+        if self.flags.say && elapsed >= self.said + Duration::from_millis(500) {
+            self.said = elapsed;
+            println!(
+                "{:7.1} s  {:7} inputs  {:4.0} a second  {:4} edges",
+                elapsed.as_secs_f64(),
+                self.executions,
+                self.executions as f64 / elapsed.as_secs_f64(),
+                self.seen.edges()
+            );
         }
         let none = Default::default();
         let parts = took.rewind.as_ref().unwrap_or(&none);
