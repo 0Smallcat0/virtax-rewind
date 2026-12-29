@@ -12,8 +12,16 @@ point is taken, or excluded by what a session accepts.
 
 `vx machine rewind MACHINE POINT` takes a machine that was made with
 `vx machine create` to any point of it that is still kept: the last one, an
-earlier one, and a later one again after that. Every other point stays as it
-is. Four programs have a part in it, and
+earlier one, and a later one again after that. It also takes the machine to a
+point of another machine of its tree: one that began from a point of this one,
+or from one this one came from. Every other point stays as it is.
+
+As long as the memory it runs on lies over that of the point, the machine goes
+back in place, and most of this chapter is about that. To any other point it is
+[started from there](#a-point-the-machine-does-not-stand-on), and it is still
+the same machine.
+
+In place, four programs have a part in it, and
 [the worker](worker/bin/src/work/rewind.rs) keeps their order:
 
 | Step | Who | What | What it makes sure of |
@@ -62,13 +70,13 @@ A rewind that fails says what the machine is left in. `vx` has it as `left` with
 
 | `left` | The machine |
 | --- | --- |
-| `untouched` | Runs as it did before. |
+| `untouched` | Is as it was, and runs on if it ran. |
 | `held` | Is held still on its way to the point, goes on by itself, and runs from there. |
 | `paused` | Is whole and held still, and runs on as soon as its worker can have it. |
-| `ended` | Was ended: a part of it had gone back and the rest could not. |
-| `unknown` | The answer was lost on its way. The machine is as it was, or goes on to the point by itself. |
+| `ended` | Does not run: a part of it had gone back and the rest could not, or it was stopped to start from the point and did not. The reason says what its disks hold. |
+| `unknown` | The answer was lost on its way, or did not come in time. The machine is as it was, or goes on to the point by itself, or was told something else meanwhile. |
 
-| Of the machine | After a rewind |
+| Of the machine | After a rewind in place |
 | --- | --- |
 | Id, name, addresses, ports, disks, points, console, VMM process | The same. None of them is made anew. |
 | Memory, processors, devices, disks | As at the point. |
@@ -78,24 +86,61 @@ A rewind that fails says what the machine is left in. `vx` has it as `left` with
 | A TCP connection | The machine has its end as it was at the point. One that was idle since goes on. One used since then hangs until it times out, so the caller has to connect again. New ones work at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582425425)). |
 | `vx machine exec` in progress | Ends: its connection over vsock is reset. |
 
-Refused, each with a sentence of its own and the machine running on:
+### A point the machine does not stand on
 
-- a point of another machine, or one that is not there any more;
-- a point from before the machine last moved, hibernated or started again: the
-  memory it runs on no longer lies over the point's;
-- a point whose memory was merged with that of later ones. That begins once a
-  machine's memory has 32 layers, and the machine can always go to the newest 16
-  of its points. v0.1.25 merges those too. A new machine can still be made from
-  every point;
+In place a machine cannot go to a point
+
+- of another machine of its tree;
+- from before it last moved, hibernated or started again: the memory it runs on
+  no longer lies over the point's;
+- whose memory was merged with that of later ones. That begins once a machine's
+  memory has 32 layers, and the newest 16 points can always be reached in place.
+  v0.1.25 merges those too;
+- while it is paused, hibernated or stopped;
+- when it boots from firmware, has room for memory or processors to be plugged
+  in, or is set up to run virtual machines of its own (VMX is on, or on an AMD
+  processor interrupts are held off for a switch between machines). The proofs
+  below have no such machine.
+
+`vx machine rewind` sees that by itself and starts the machine from the point,
+in [three steps](control/bin/src/machine/to_point.rs). It is stopped at once,
+if it runs. When its worker has let its disks go, one change that the cluster
+agrees on puts [its record at the point](cluster/src/apply/go_to_point.rs): each
+disk keeps its id and gets the layers it had there, and the machine is to run
+from the point's memory. Then a worker starts it, as v0.1.25 starts a new
+machine from a point. The answer says `started`.
+
+It is still the machine it was: id, name, addresses, ports, ids of its disks,
+points. The VMM process is a new one, so what was open to the machine is cut:
+its TCP connections, its console, `vx machine exec`. The layers its disks had
+since the point go, unless a point or another disk needs them.
+
+All that can be looked up is looked up before the machine is stopped: whether
+the point is of its tree, whether each disk is the one the point was taken with
+or comes from the same one, whether the devices match, whether a worker has
+room. A refusal there leaves the machine running. If a program of the cluster
+dies on the way, the machine is stopped with the disks it had, or runs at the
+point, or is on its way there. The same command, given again, takes it there.
+
+For the last step the cluster has to have its rules raised to 14, which are new
+here. It raises them by itself when every server has run this build for as long
+as `raise_after` in the configuration says, an hour if it says nothing. Until
+then such a point is refused, and in place a machine goes back all the same.
+A cluster at these rules cannot go back to v0.1.25, and not on to v0.1.26,
+which has other rules under the same number.
+
+### What is refused
+
+Each with a sentence of its own, and the machine is left as it was:
+
+- a point that is not there any more, or of a machine it has nothing in common
+  with. What an image holds does not count as in common;
+- another disk in the place of one of the point's, for it would be written over;
+- disks or nets that are not those of the point. Processors and memory of
+  another size are the point's again after a start from there;
 - another point than the one a machine is on its way to, while it is held still;
-- a machine that is not running;
-- processors, memory, disks or nets that are not those of the point;
-- a machine that boots from firmware, or has room for memory or processors to
-  be plugged in;
-- a machine that is set up to run virtual machines of its own (VMX is on, or on
-  an AMD processor interrupts are held off for a switch between machines), at
-  the point or at the rewind;
-- a storage server of a build that does not know the record.
+- a machine that is moving, or a point of it that is being taken;
+- in place, a storage server of a build that does not know the record.
 
 The storage server of v0.1.25 does not know the record either. It takes it for
 the end of the log, and what was written after the rewind is lost. The build is

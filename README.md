@@ -91,7 +91,7 @@ works with `vx` alone. It takes about 18 minutes, most of them the build.
 | Disks, memory, running programs, devices | As at the point. |
 | Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. |
 | Open TCP connections | One that was idle since the point goes on. One used since then hangs until it times out, so the caller has to connect again. New ones work at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582425425)). The proofs below test vsock and not TCP. |
-| Points | All of them stay. The machine can go to any point of its own that is kept: an earlier one, and then a later one again. |
+| Points | All of them stay. The machine can go to any point of its own that is kept, an earlier one and then a later one again, and to those of the other machines of its tree. |
 | Whatever cannot go back | Is refused with a sentence that says why, and the machine runs on. |
 
 ## How a rewind goes
@@ -199,19 +199,20 @@ because the rate falls during a run, and more with the rewind.
 
 ## What it does not do
 
-- **Not every point.** A machine cannot go to a point from before it last moved to
-  another server, hibernated or was started again. Past 32 layers of memory the
-  older points are merged, and it can still go to the newest 16.
-- **Only the same machine.** Its processors, memory, disks and nets have to be
-  those of the point.
-- **Some machines are refused:** those that boot from firmware, those with room
-  for more memory or processors to be plugged in, and those set up to run
-  virtual machines of their own.
+- **Not every point in place.** To another machine's point, and to one from before
+  the machine last moved, hibernated or was started again, the machine
+  [is started](REWIND.md#a-point-the-machine-does-not-stand-on). It keeps its id,
+  address and ports, but the VMM process is new and open connections are cut. So
+  it is past 32 layers of memory for all but the newest 16 points, and for
+  machines with firmware or with room for more memory or processors.
+- **Only with the disks and nets of the point.** With another disk plugged in, a
+  rewind is refused.
 - **Only x86-64.** On other architectures a rewind is refused.
 - **Every server of the cluster has to run this build.** v0.1.25 does not know
   the new record. It must not serve such a disk again, because it would lose what
   was written after the rewind. A rewind is refused if the machine's own server is
-  too old. The other servers are not asked.
+  too old. The other servers are not asked. A start from a point also waits until
+  the cluster has [raised its rules](REWIND.md#a-point-the-machine-does-not-stand-on).
 - **A power cut of the host** right after a rewind may leave the disk as it was
   before the rewind. [REWIND.md](REWIND.md#a-machine-on-a-server) says until when.
 - **All numbers are from hosted runners**, which are virtual machines themselves,
