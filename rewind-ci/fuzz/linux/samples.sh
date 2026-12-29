@@ -110,6 +110,23 @@ PY
     image deflate tree -zdeflate
     image lzma tree -zlzma
     image chunks tree --chunksize=4096
+    image indexes tree --chunksize=4096 -E force-chunk-indexes
+    image full tree -zlz4 -E legacy-compress
+    image large tree -zlz4 -C16384
+    cat tree/blocks tree/blocks >tree/twice
+    image twice tree -zlz4 -E dedupe,all-fragments
+    rm tree/twice
+    # What came with later kernels, if the tools of this machine know it.
+    later() {
+        image "$@" 2>/dev/null || { rm -f "$samples/$1"; echo "mkfs.erofs does not make: $*"; }
+    }
+    later wide tree -E 48bit
+    later extents tree -zlz4 -E 48bit
+    later zstd tree -zzstd -E 48bit
+    later zstd-large tree -zzstd -C16384
+    later no-dots tree -E dot-omitted
+    later box tree -zlz4 -m4096
+    later box-zstd tree -zlz4 -m4096:zstd -E 48bit
     ln tree/small tree/directory/again
     mkfifo tree/pipe
     image nodes tree
@@ -123,6 +140,7 @@ PY
     cp -a attributes/file attributes/other
     image attributes attributes -x 2
     image shared attributes -x 1
+    later filter attributes -x 1 -E xattr-name-filter
     ;;
 ufs)
     # The old format, whose superblock is in the first 64 KiB, in both orders of
