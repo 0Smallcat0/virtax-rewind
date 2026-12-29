@@ -153,7 +153,7 @@ class Scene:
             if pane.get("clock") is not None:
                 head = clock(max(0, at - pane["clock"]))
                 if speed not in (0, 1):
-                    head = f"{speed:g} times as fast   {head}"
+                    head = f"{speed:g}x speed  {head}"
             heads.append(head)
         key = self.caption(time), tuple(heads), tuple(id(image) for image in images)
         if key == self.last[0]:
@@ -190,7 +190,7 @@ def main():
     ask = ask.parse_args()
     sys.path.insert(0, HERE)
     import scenes
-    chosen = [s for s in scenes.scenes() if not ask.scene or s["name"] in ask.scene]
+    chosen = [s for s in scenes.FILM if not ask.scene or s.__name__ in ask.scene]
     film = None
     if not ask.stills:
         film = subprocess.Popen(
@@ -200,9 +200,9 @@ def main():
              "-movflags", "+faststart", ask.out], stdin=subprocess.PIPE)
     frames, stills = 0, []
     for scene in chosen:
-        drawn = Scene(scene)
+        drawn = Scene(scene())
         count = round(drawn.seconds * FPS)
-        print(f"{clock(frames / FPS)}  {scene['name']}  {drawn.seconds:.1f} s", flush=True)
+        print(f"{clock(frames / FPS)}  {scene.__name__}  {drawn.seconds:.1f} s", flush=True)
         for i in range(count):
             if film or frames % (3 * FPS) == 0:
                 picture = drawn.frame(i / FPS)

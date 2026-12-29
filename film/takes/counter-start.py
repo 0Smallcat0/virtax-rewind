@@ -1,4 +1,4 @@
-terminals = {"start": ("cd $VIRTAX_TRY_OUT; exec ./start", 30, 12)}
+terminals = {"start": ("cd $VIRTAX_TRY_OUT; exec ./start", 25, 9)}
 steps = [
     ("start", "start"),
     ("start", "wait", r"median", 90),

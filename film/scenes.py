@@ -14,9 +14,8 @@ def marks(take):
 def goes_back():
     m = marks("ticks")
     way = [[m["begin"], m["end"], 1]]
-    point, first = m["point"] - m["begin"], m["rewind"] - m["begin"]
+    first = m["rewind"] - m["begin"]
     return {
-        "name": "goes_back",
         "title": "A running Linux guest goes back to a point of its past",
         "panes": [
             {"name": "guest: its shell, over vsock", "cast": "ticks-guest", "way": way},
@@ -38,7 +37,6 @@ def wiped():
     skipped = m["fsck"] - m["images"]
     on = lambda name, more=0: m[name] - begin + more
     return {
-        "name": "wiped",
         "title": "The guest wipes its own disk",
         "panes": [
             {"name": "guest", "cast": "wipe-guest", "way": way},
@@ -61,20 +59,20 @@ def wiped():
 
 def counters():
     def pane(name, side):
-        with open(os.path.join(HERE, "casts", f"counter-{side}.cast")) as file:
+        with open(os.path.join(HERE, "casts", f"counter-{side}-{side}.cast")) as file:
             next(file)
             events = [json.loads(line) for line in file]
         begin = next(at for at, _, text in events if "clock" in text)
-        return {"name": name, "cast": f"counter-{side}", "way": [[begin, begin + 15, 1]]}
+        end = next(at for at, _, text in events if "median" in text)
+        return {"name": name, "cast": f"counter-{side}-{side}", "way": [[begin, end, 1], [end, end + 4, 0]]}
     return {
-        "name": "counters",
         "title": "Back to the same point, as often as it goes",
         "panes": [pane("this work", "rewind"), pane("as Virtax v0.1.25 does it", "start")],
         "captions": [
             [0, "One runner, one side after the other, shown together in real time.\n"
                 "A round: a 512 MiB Linux guest is at the point again and has written 16 pages."],
-            [8, "A machine that was started is also ended in its round.\n"
-                "The README's run (52402574236): 741 against 32 a second."],
+            [7.5, "A machine that was started is also ended in its round. Here the guest's work never\n"
+                  "changes; in the README's run it does, six times: 741 against 32 a second."],
         ],
     }
 
@@ -82,11 +80,10 @@ def counters():
 def known():
     m = marks("files")
     return {
-        "name": "known",
         "title": "How it is known to be right",
         "panes": [
-            {"name": "the proof's rewinds", "cast": "proof", "clock": 0,
-             "way": [[0, 558.46, 32]]},
+            {"name": "linux.csv, line by line", "cast": "proof", "clock": 0,
+             "way": [[0, 558.46, 28]]},
             {"name": "the raw files in the repository", "cast": "files-files",
              "way": [[m["begin"], m["end"], 1]]},
         ],
@@ -103,20 +100,18 @@ def known():
 
 def end():
     return {
-        "name": "end",
         "seconds": 9,
         "title": "Rewind in place for Virtax",
         "card": [
-            (54, "accent", "github.com/0Smallcat0/virtax-rewind"),
-            (40, "text", "Run a proof on a hosted runner, from a fork:"),
-            (40, "text", "Actions  >  Rewind  >  Run workflow  >  proof: linux"),
-            (36, "dim", "README.md has every number with its run and its raw files.\n"
+            (72, "accent", "github.com/0Smallcat0/virtax-rewind"),
+            (46, "text", "Run a proof on a hosted runner, from a fork:"),
+            (46, "text", "Actions  >  Rewind  >  Run workflow  >  proof: linux"),
+            (40, "dim", "README.md has every number with its run and its raw files.\n"
                         "REWIND.md goes through every field: what puts it back, and what is refused."),
-            (36, "dim", "Every terminal in this film was recorded on a hosted GitHub runner.\n"
-                        "film/ has the recordings and draws the film again."),
+            (40, "dim", "Everything in this film ran on hosted GitHub runners.\n"
+                        "The branch film has the recordings and draws the film again."),
         ],
     }
 
 
-def scenes():
-    return [goes_back(), wiped(), counters(), known(), end()]
+FILM = [goes_back, wiped, counters, known, end]

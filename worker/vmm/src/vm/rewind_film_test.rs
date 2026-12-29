@@ -157,7 +157,7 @@ async fn counter() -> anyhow::Result<()> {
         "start" => {
             // Held, the session's machine takes no processor from the others.
             assert!(linux.session.vm.pause() == vcpu::Paused::Whole);
-            ("a new machine from the point", "machines")
+            ("a machine started", "machines")
         }
         other => anyhow::bail!("no such side: {other}"),
     };
