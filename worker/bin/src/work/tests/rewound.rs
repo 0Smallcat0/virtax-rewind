@@ -75,7 +75,7 @@ async fn rewound_at(
 
 fn why(answer: Result<Rewound, NotBack>) -> String {
     match answer {
-        Err(NotBack::Refused(why)) => why,
+        Err(NotBack::Refused(why) | NotBack::Elsewhere(why)) => why,
         other => panic!("not refused: {other:?}"),
     }
 }
@@ -354,7 +354,13 @@ async fn a_machine_started_again_since_the_point_is_refused() {
         )
         .await;
         want(&bench.local, phase_of("m-again", wanted)).await;
-        let said = why(rewound(&bench, "m-again", "p-again").await);
+        let answer = rewound(&bench, "m-again", "p-again").await;
+        assert_eq!(
+            matches!(answer, Err(NotBack::Elsewhere(_))),
+            wanted == Phase::Running,
+            "one that runs is told apart, as it can be started from the point: {answer:?}"
+        );
+        let said = why(answer);
         assert!(said.contains(words), "{said}");
     }
     assert_eq!(disks_back(&bench), vec![]);

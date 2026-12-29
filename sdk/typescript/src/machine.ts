@@ -285,6 +285,8 @@ export interface Rewound {
   readonly disks: number;
   /** Of that, taking its memory, processors and devices back. */
   readonly memory: number;
+  /** Whether it was stopped and started from the point, as it could not go there in place: `heldStill` is then how long it did not run, and `disks` and `memory` are 0. */
+  readonly started: boolean;
 }
 
 type Inside = OciMachine | MachineId;
@@ -348,7 +350,7 @@ export interface Machines {
   capture(machine: OciMachine, options?: Described, waiting?: Waiting): Promise<OciPoint>;
   capture(machine: EfiMachine, options?: Described, waiting?: Waiting): Promise<EfiPoint>;
   capture(machine: Machine | MachineId, options?: Described, waiting?: Waiting): Promise<Point>;
-  /** Takes the running machine, in place, to any point of it that is still kept, earlier or later, and answers once it runs on from there: its memory and its disks are what they were at the point, and it stays the same machine, with its id, addresses and ports. What was written since is gone; the points of it stay whole. A failure is `not-rewound`, and its `left` says what the machine is now. */
+  /** Takes the machine to any point of it that is still kept, earlier or later, and answers once it runs on from there: its memory and its disks are what they were at the point, and it stays the same machine, with its id, addresses and ports. What was written since is gone; the points of it stay whole. A running machine goes there in place. One that does not run, or can no longer go there in place, is started from the point, and so is one sent to a point of another machine of its tree. A failure is `not-rewound`, and its `left` says what the machine is now. */
   rewind(machine: Ref<Machine>, point: Ref<Point>): Promise<Rewound>;
 
   /** Moves a running or a paused machine to another worker without stopping it. `heldStillAtMost`, in milliseconds, such as 50, is the longest the machine may be held still for the switch rather than what the cluster is set to: the rounds of the move aim at it, and a switch that cannot be done within it is called off, leaving the machine running where it was. */

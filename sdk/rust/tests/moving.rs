@@ -169,6 +169,7 @@ async fn a_rewind_says_how_long_it_held_the_machine_and_what_is_left_of_it_when_
             held_still_us: 11_500,
             disks_us: 2_000,
             memory_us: 3_000,
+            started: true,
         },
     );
     let went = client.machine("mch_1").rewind("pnt_1").await.unwrap();
@@ -176,6 +177,7 @@ async fn a_rewind_says_how_long_it_held_the_machine_and_what_is_left_of_it_when_
     assert_eq!(went.held_still, Duration::from_micros(11_500));
     assert_eq!(went.disks, Duration::from_millis(2));
     assert_eq!(went.memory, Duration::from_millis(3));
+    assert!(went.started);
     assert_eq!(
         fake.asked::<api::RewindRequest>("Machine.Rewind"),
         [api::RewindRequest {

@@ -162,7 +162,7 @@ pub(crate) fn translated(status: Status, machine: &str) -> Status {
     }
 }
 
-fn not_rewound(machine: &str, point: &str, left: Left, why: &str) -> Status {
+pub(crate) fn not_rewound(machine: &str, point: &str, left: Left, why: &str) -> Status {
     failure::failure(
         Code::FailedPrecondition,
         why,
@@ -288,7 +288,9 @@ impl Api {
     }
 
     /// Has the worker `machine` runs on take it back to `point`, in place, and
-    /// answers once it runs on from there.
+    /// answers once it runs on from there. [`Code::OutOfRange`] says that the
+    /// machine no longer stands on the point: nothing was done, and it can
+    /// still be started from there.
     pub(crate) async fn rewound(
         &self,
         machine: &str,

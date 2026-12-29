@@ -199,6 +199,9 @@ pub struct Rewound {
 pub enum NotBack {
     /// It runs on, untouched.
     Refused(String),
+    /// It runs on, untouched, and does not stand on the point, or no longer:
+    /// it can go there only by being started from it.
+    Elsewhere(String),
     /// Part of it had gone back or may have, and the rest could not: it was
     /// ended.
     Ended(String),
@@ -501,7 +504,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         if let Some(why) = alter::change_under_way(&running.has, running.phase, found) {
             return Err(no(why));
         }
-        self.target(id, point).map_err(NotBack::from)
+        (self.target(id, point)).map_err(|unaimed| match unaimed {
+            Unaimed::Never(why) => NotBack::Elsewhere(why),
+            Unaimed::Yet(_) => NotBack::from(unaimed),
+        })
     }
 
     /// Takes `id` back to `point`, in place, and lets it run on.

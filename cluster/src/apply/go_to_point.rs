@@ -61,6 +61,16 @@ pub fn go_to_point_refused(state: &State, machine: &str, point: &str) -> Option<
     checked(state, machine, point).err()
 }
 
+/// Whether the machine `machine` is stopped and no worker has a disk of it any
+/// more, or may still write to one.
+pub fn rests(state: &State, machine: &str) -> bool {
+    machine_at(state, machine).is_ok_and(|machine| {
+        (machine.phase(), machine.wanted()) == (Phase::Stopped, Phase::Stopped)
+            && !(blocks(machine.shape.as_ref()))
+                .any(|block| volume(state, &block.disk).is_some_and(written_by_a_worker))
+    })
+}
+
 fn checked(state: &State, id: &str, at: &str) -> Result<(), Refusal> {
     let not = |why: String| not_put(id, at, why);
     let machine = machine_at(state, id)?;

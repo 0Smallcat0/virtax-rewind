@@ -1,7 +1,7 @@
 #![allow(deprecated, reason = "tests build agreed states whole")]
 
 use super::super::*;
-use super::go_to_point_refused;
+use super::{go_to_point_refused, rests};
 use crate::state::Images;
 
 const GIB: u64 = 1 << 30;
@@ -252,11 +252,13 @@ fn a_machine_that_runs_or_whose_disk_is_not_let_go_is_not_put_anywhere() {
     let refusal = refused(&mut state, "m2", "p1", &[("d2", "l9")]);
     assert_eq!(refusal.detail_type, "virtax.machine.WrongPhase");
 
+    assert!(rests(&state, "m1") && !rests(&state, "m2") && !rests(&state, "m9"));
     edit_volume(&mut state, "d1", |volume| {
         volume.held = Some(String::from("w1"));
     });
     let refusal = refused(&mut state, "m1", "p1", &[("d1", "l9")]);
     assert!(refusal.reason.contains("not let the disk d1 go"));
+    assert!(!rests(&state, "m1"));
     assert_eq!(
         go_to_point_refused(&state, "m1", "p1"),
         None,

@@ -206,6 +206,11 @@ def test_rewind(control: str) -> None:
             assert went.machine.id == machine.id and went.machine.phase == "running"
             assert went.held_still == timedelta(microseconds=11_500)
             assert (went.disks, went.memory) == (timedelta(milliseconds=2), timedelta(milliseconds=3))
+            assert not went.started
+        client.machine.stop(machine)
+        started = client.machine.rewind(machine, first)
+        assert started.started and started.held_still == timedelta(milliseconds=900)
+        assert started.machine.id == machine.id and started.machine.phase == "running"
         other = client.machine.capture(made(client))
         with pytest.raises(virtax.Conflict) as refused:
             client.machine.rewind(machine, other)

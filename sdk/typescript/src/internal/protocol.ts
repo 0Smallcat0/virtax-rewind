@@ -238,7 +238,7 @@ export const messages: Record<string, MessageTable> = {
   "virtax.control.machine.NotBuilt": {"fields":[["what",1,"string",null,0]],"oneofs":[]},
   "virtax.control.machine.CaptureRequest": {"fields":[["machine",1,"string",null,0],["described",2,"message","virtax.machine.Described",0]],"oneofs":[]},
   "virtax.control.machine.RewindRequest": {"fields":[["machine",1,"string",null,0],["point",2,"string",null,0]],"oneofs":[]},
-  "virtax.control.machine.Rewound": {"fields":[["machine",1,"message","virtax.cluster.Placed",0],["held_still_us",2,"uint64",null,0],["disks_us",3,"uint64",null,0],["memory_us",4,"uint64",null,0]],"oneofs":[]},
+  "virtax.control.machine.Rewound": {"fields":[["machine",1,"message","virtax.cluster.Placed",0],["held_still_us",2,"uint64",null,0],["disks_us",3,"uint64",null,0],["memory_us",4,"uint64",null,0],["started",5,"bool",null,0]],"oneofs":[]},
   "virtax.control.machine.MoveRequest": {"fields":[["machine",1,"string",null,0],["to",2,"string",null,4],["held_still_at_most",3,"int64",null,4]],"oneofs":[["_to",["to"],true],["_held_still_at_most",["held_still_at_most"],true]]},
   "virtax.control.machine.ResizeRequest": {"fields":[["machine",1,"string",null,0],["cpus",2,"uint32",null,4],["memory",3,"uint64",null,4]],"oneofs":[["_cpus",["cpus"],true],["_memory",["memory"],true]]},
   "virtax.control.machine.PlugRequest": {"fields":[["machine",1,"string",null,0],["device",2,"message","virtax.machine.Device",0]],"oneofs":[]},

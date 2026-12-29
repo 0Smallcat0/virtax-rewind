@@ -98,9 +98,13 @@ test("a rewind takes a machine to any of its points, and a refused one says the 
   const [first, last] = [await client.machine.capture(machine), await client.machine.capture(machine)];
   for (const point of [first, last, first.id]) {
     const went = await client.machine.rewind(machine, point);
-    expect(went).toMatchObject({ heldStill: 11.5, disks: 2, memory: 3 });
+    expect(went).toMatchObject({ heldStill: 11.5, disks: 2, memory: 3, started: false });
     expect([went.machine.id, went.machine.phase]).toEqual([machine.id, "running"]);
   }
+  await client.machine.stop(machine);
+  const started = await client.machine.rewind(machine, first);
+  expect(started).toMatchObject({ heldStill: 900, disks: 0, memory: 0, started: true });
+  expect([started.machine.id, started.machine.phase]).toEqual([machine.id, "running"]);
   const other = await client.machine.capture(await aMachine());
   const refused = await client.machine.rewind(machine, other).then(() => undefined, (error: VirtaxError) => error.failure);
   expect(refused).toEqual({ class: "conflict", code: "not-rewound", machine: machine.id, point: other.id, left: "untouched", message: "the point is of another machine" });
