@@ -9120,9 +9120,16 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Asked::Rewind {
                 machine,
                 point,
+                at,
                 back,
             } => {
-                let _ = back.send(self.rewind(&machine, &point).await);
+                let went = match caught_up(&*self.parts.cluster, at).await {
+                    true => self.rewind(&machine, &point).await,
+                    false => Err(rewind::NotBack::Refused(String::from(
+                        "the machine's worker has not heard yet all that the cluster agreed on before",
+                    ))),
+                };
+                let _ = back.send(went);
                 Ok(())
             }
         }

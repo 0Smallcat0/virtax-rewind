@@ -68,6 +68,16 @@ MUTATIONS = {
         "machine-cut",
         "FAILED: the storage server .*, the storage killed, .*: it ran on",
     ),
+    "copy": (
+        "worker/bin/src/work/rewind.rs",
+        "            agreed(&disk.volume) != Some(&disk.live)\n                || heard.read(",
+        "            let _ = agreed(&disk.volume);\n            heard.read(",
+        "worker/bin/src/work.rs",
+        "                let went = match caught_up(&*self.parts.cluster, at).await {\n",
+        "                let _ = at;\n                let went = match true {\n",
+        "machine-rewind",
+        "FAILED: (the copy . is not the disk as it was copied|. of 5 rewinds were not refused)",
+    ),
 }
 
 

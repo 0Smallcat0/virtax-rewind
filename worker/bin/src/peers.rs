@@ -80,6 +80,9 @@ pub enum Asked {
     Rewind {
         machine: MachineId,
         point: PointId,
+        /// The agreed position at which it was asked: what was agreed before
+        /// is to be seen here first. 0 when the asker does not say.
+        at: u64,
         back: oneshot::Sender<Result<crate::work::rewind::Rewound, crate::work::rewind::NotBack>>,
     },
     Pushed {

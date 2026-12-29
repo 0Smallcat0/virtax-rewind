@@ -72,6 +72,10 @@ message MoveProgress {
 message RewindRequest {
   string machine = 1;
   string point = 2;
+  // The position of the asker's view of the cluster: the worker answers from
+  // there or later, so that what the caller had done before, as a copy it made
+  // of the machine's disk, is known to it. 0 from an asker that does not say.
+  uint64 at = 3;
 }
 
 message RewindAnswer {

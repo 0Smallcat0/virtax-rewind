@@ -202,6 +202,7 @@ impl Reach for Reached {
             asked: crate::peers::Asked::Rewind {
                 machine,
                 point: crate::names::PointId::from(request.point.as_str()),
+                at: request.at,
                 back,
             },
             answer,

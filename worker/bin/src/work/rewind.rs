@@ -170,8 +170,13 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 "the worker's storage server is of a build that takes no disk back",
             ));
         }
+        // The cluster may have frozen a disk for a copy that its storage server
+        // has still to freeze: the copy reads the layer written now, and that
+        // layer must not go back.
+        let agreed = |volume: &VolumeName| state.volumes.get(volume)?.live.as_ref();
         if let Some(disk) = back.disks.iter().find(|disk| {
-            heard.read(|heard| writes_to(heard, &disk.volume)).as_ref() != Some(&disk.live)
+            agreed(&disk.volume) != Some(&disk.live)
+                || heard.read(|heard| writes_to(heard, &disk.volume)).as_ref() != Some(&disk.live)
         }) {
             return Err(no(format!(
                 "the disk {} has been frozen since the point",

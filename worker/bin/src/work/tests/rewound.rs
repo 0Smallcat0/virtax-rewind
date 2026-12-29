@@ -40,6 +40,16 @@ async fn captured(bench: &Bench, machine: &str, point: &str) {
 }
 
 async fn rewound(bench: &Bench, machine: &str, point: &str) -> Result<Rewound, NotBack> {
+    rewound_at(bench, machine, point, 0).await
+}
+
+/// As [`rewound`], asked by one that has seen the cluster at `at`.
+async fn rewound_at(
+    bench: &Bench,
+    machine: &str,
+    point: &str,
+    at: u64,
+) -> Result<Rewound, NotBack> {
     let (back, went) = tokio::sync::oneshot::channel();
     let (answer, _) = tokio::sync::oneshot::channel();
     bench
@@ -48,6 +58,7 @@ async fn rewound(bench: &Bench, machine: &str, point: &str) -> Result<Rewound, N
             asked: crate::peers::Asked::Rewind {
                 machine: machine.into(),
                 point: point.into(),
+                at,
                 back,
             },
             answer,
@@ -246,6 +257,53 @@ async fn a_machine_whose_memory_did_not_go_back_after_its_disk_is_ended() {
 
 /// A storage server of a build before does not know the order: it is not
 /// given one.
+/// The cluster has frozen the machine's disk, as for a copy just made of it,
+/// and the storage server still writes the layer the copy reads: that layer
+/// does not go back.
+#[tokio::test]
+async fn a_disk_the_cluster_has_frozen_does_not_go_back_before_it_is_frozen_here() {
+    let bench = bench().await;
+    runs(&bench, "m-copied").await;
+    captured(&bench, "m-copied", "p").await;
+    bench.here.lock().unwrap().freezing_slowly = true;
+    bench
+        .local
+        .change(|state| {
+            let volume = state.volumes.get_mut(&VolumeName::from("m-copied.root"));
+            let volume = volume.expect("its disk");
+            let copied = volume.live.replace("m-copied.root-after".into());
+            volume.frozen.extend(copied);
+        })
+        .expect("the stand-in keeps its state");
+    let words = why(rewound(&bench, "m-copied", "p").await);
+    assert!(words.contains("has been frozen since the point"), "{words}");
+    assert_eq!(disks_back(&bench), vec![], "the layer the copy reads is left");
+    assert!(asked_back(&bench, "m-copied").is_empty());
+    assert_eq!(bench.phase("m-copied"), Phase::Running);
+    bench.here.lock().unwrap().freezing_slowly = false;
+    bench.end().await;
+}
+
+/// A worker that has not heard yet what the asker of a rewind has seen agreed
+/// may know nothing of a copy just made: it orders nothing.
+#[tokio::test]
+async fn a_worker_behind_the_one_that_asks_takes_nothing_back() {
+    let bench = bench().await;
+    runs(&bench, "m-behind").await;
+    captured(&bench, "m-behind", "p").await;
+    let ahead = bench.local.position() + 1000;
+    let words = why(rewound_at(&bench, "m-behind", "p", ahead).await);
+    assert!(words.contains("has not heard yet"), "{words}");
+    assert_eq!(disks_back(&bench), vec![]);
+    assert!(asked_back(&bench, "m-behind").is_empty());
+    assert_eq!(bench.phase("m-behind"), Phase::Running);
+    let seen = bench.local.position();
+    rewound_at(&bench, "m-behind", "p", seen)
+        .await
+        .expect("it has heard so far");
+    bench.end().await;
+}
+
 #[tokio::test]
 async fn a_storage_server_of_a_build_before_is_given_no_order() {
     let bench = Bench::new().await;
@@ -504,6 +562,7 @@ async fn a_worker_started_again_ends_a_machine_left_halfway_back() {
             asked: crate::peers::Asked::Rewind {
                 machine: "m".into(),
                 point: "p".into(),
+                at: 0,
                 back,
             },
             answer,

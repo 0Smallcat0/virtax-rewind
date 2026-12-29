@@ -107,6 +107,40 @@ inside 'echo later >/www/index.html'
 refused 'no longer stands on the point' "$POINT"
 answers later || fail "a refusal changed the machine"
 [ "$(inside 'cat /dev/shm/word')" = kept ] || fail "a refusal changed the memory"
+
+echo "== the running machine's disk is copied, and the machine is asked back at once"
+copies=() hashes=() went=0
+for round in 1 2 3 4 5; do
+    LATER=$(vx machine capture "$M" --name "later-$round" --json | id)
+    vx point wait "$LATER"
+    inside 'head -c 32000000 /dev/urandom >/blob; sync'
+    hashes+=("$(inside 'sha256sum </blob')")
+    copies+=("$(vx disk copy "$BOOT" --name "copy-$round" --json | id)")
+    if said=$(vx machine rewind "$M" "$LATER" 2>&1); then went=$((went + 1)); fi
+    echo "$said"
+done
+for round in 1 2 3 4 5; do
+    vx disk wait "${copies[round - 1]}"
+    C=$(vx machine create "${copies[round - 1]}" --name "copied-$round" --cpus 1 --memory 256M --net "eth0=$NET" --json -- sleep infinity | id)
+    vx machine wait "$C" running || fail "the copy $round is not the disk as it was copied: no machine runs from it"
+    got=$(timeout 120 vx machine exec "$C" -- sh -c 'sha256sum </blob') || got="no such file"
+    [ "$got" = "${hashes[round - 1]}" ] || fail "the copy $round is not the disk as it was copied: $got"
+    vx machine stop "$C" --wait
+done
+echo "each of 5 copies is the disk as it was copied"
+[ "$went" = 0 ] || fail "$went of 5 rewinds were not refused, though a copy reads what the disk is written to"
+refused 'has been frozen since the point' "$LATER"
+answers later || fail "a refusal changed the machine"
+LATER=$(vx machine capture "$M" --name latest --json | id)
+vx point wait "$LATER"
+inside 'echo latest >/www/index.html'
+vx machine rewind "$M" "$LATER" || fail "no rewind to a point taken after the copy"
+until_so 10 answers later || fail "after the copies: the port does not answer"
+inside 'echo kept >/www/index.html; sync'
+LATER=$(vx machine capture "$M" --name last --json | id)
+vx point wait "$LATER"
+inside 'echo later >/www/index.html'
+
 DATA=$(vx disk create 64M --name data --json | id)
 vx disk wait "$DATA"
 said >"$out/machine-unplugged.json"
