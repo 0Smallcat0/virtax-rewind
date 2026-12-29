@@ -106,6 +106,8 @@ AT=$(vx port get "$PORT" --json | jq -r '"\(.address):\(.port)"')
 until_so 30 answers first || fail "the port of the machine made from a point does not answer"
 inside 'echo own >/www/index.html; echo own >/dev/shm/word; head -c 50000000 /dev/urandom >/dev/shm/held; sync'
 memory >"$out/memory-made.txt"
+# The first read of the new page is a write as well: the time it was read.
+answers own || fail "the new page does not show"
 # The kernel first looks whether another has the new address of its net.
 until_so 30 inside 'ip addr show eth0 | grep -q inet6 && ! ip addr show eth0 | grep -q tentative' || fail "the net of the machine made from a point does not settle"
 inside 'ip addr show eth0; cat /proc/sys/kernel/random/boot_id; pidof httpd' >"$out/inside-made.txt"
