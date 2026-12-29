@@ -1,6 +1,7 @@
 """The tables of the README, out of the raw files of a run.
 
-table.py DIRECTORY reads campaign.csv and bugs.csv of every seed below it.
+table.py DIRECTORY reads campaign.csv and bugs.csv of every seed below it. The
+pages of a started machine are not counted, and a dash says so.
 """
 
 import csv
@@ -8,6 +9,9 @@ import statistics
 import sys
 from collections import defaultdict
 from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+called = {"rewind": "Rewind in place", "lazy": "Rewind when needed", "start": "A machine started"}
 
 
 def rows(name):
@@ -40,8 +44,9 @@ for row in rows("bugs.csv"):
     if row["seed"] not in first or float(row["seconds"]) < first[row["seed"]]:
         first[row["seed"]] = float(row["seconds"])
 ways = list(runs)
+heads = " | ".join(called[way] for way in ways)
 
-print("| Median (lowest to highest) of the seeds |", " | ".join(ways), "|\n| --- |", " | ".join(["---:"] * len(ways)), "|")
+print("| Median (lowest to highest) of the seeds |", heads, "|\n| --- |", " | ".join(["---:"] * len(ways)), "|")
 
 
 def line(what, cells):
@@ -55,11 +60,12 @@ for what, key in [
     ("Pages written by an input", "pages"),
     ("Edges reached", "edges"),
 ]:
-    line(what, [spread([float(row[key]) for row in runs[way].values()]) for way in ways])
+    counted = {way: [float(row[key]) for row in runs[way].values()] for way in ways}
+    line(what, [spread(counted[way]) if any(counted[way]) else "–" for way in ways])
 
 # The parts of one input add up in one seed's run, not in medians of many.
 middle = {way: sorted(runs[way].values(), key=lambda row: float(row["per_second"]))[len(runs[way]) // 2] for way in ways}
-print("\n| One input of the middle seed, µs |", " | ".join(ways), "|\n| --- |", " | ".join(["---:"] * len(ways)), "|")
+print("\n| One input of the middle seed, µs |", heads, "|\n| --- |", " | ".join(["---:"] * len(ways)), "|")
 parts = [
     ("The way back", "back_us"),
     ("The guest runs the input", "guest_us"),
@@ -78,8 +84,8 @@ firsts = {
 }
 print("\n| Until the first bug, seed |", " | ".join(sorted(runs[ways[0]])), "|\n| --- |", "---: |" * len(runs[ways[0]]))
 for way in ways:
-    print(f"| {way} |", " | ".join(time(at) for _, at in sorted(firsts[way].items())), "|")
-print("\n| Fix | Its words |", " | ".join(f"{way}: seeds | after" for way in ways), "|\n| --- | --- |", "---: | ---: |" * len(ways))
+    print(f"| {called[way]} |", " | ".join(time(at) for _, at in sorted(firsts[way].items())), "|")
+print("\n| Fix | Its words |", " | ".join(f"{called[way]}: seeds | after" for way in ways), "|\n| --- | --- |", "---: | ---: |" * len(ways))
 for fix, first in sorted(bugs.items(), key=lambda bug: (-len(bug[1][ways[0]]), statistics.median(bug[1][ways[0]].values() or [1e9]))):
     cells = [f"{len(first[way])} | {spread(first[way].values(), time) if first[way] else ''}" for way in ways]
     print(f"| {fix[:12]} | {subjects[fix]} |", " | ".join(cells), "|")
