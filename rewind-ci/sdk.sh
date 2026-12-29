@@ -6,8 +6,8 @@ set -euo pipefail
 source rewind-ci/tools.sh
 export OUT="$RUNNER_TEMP/results"
 uv_version=$(pinned uv_version)
-uv_arch=$(pinned uv_arch)
-fetch "https://github.com/astral-sh/uv/releases/download/$uv_version/uv-$uv_arch.tar.gz" "$tools/uv.tar.gz" "$(pinned uv_sha256)"
+uv_arch=$(sum uv_arch)
+fetch "https://github.com/astral-sh/uv/releases/download/$uv_version/uv-$uv_arch.tar.gz" "$tools/uv.tar.gz" "$(sum uv_sha256)"
 tar -xzf "$tools/uv.tar.gz" -C "$tools"
 export PATH="$tools/uv-$uv_arch:$PATH"
 (cd sdk/typescript && bun install --frozen-lockfile)
