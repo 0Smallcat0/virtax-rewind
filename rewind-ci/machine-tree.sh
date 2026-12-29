@@ -263,7 +263,7 @@ for n in $(seq 4); do
         vx machine rewind "$M" "${POINT[$to]}" >"$RUNNER_TEMP/first" 2>&1 &
         first=$!
         sleep "$(printf '0.%03d' "$at")"
-        sudo systemctl kill -s KILL "virtax-$unit"
+        sudo systemctl kill --kill-whom=main -s KILL "virtax-$unit"
         if wait "$first"; then answer="it went"; else answer=$(tail -n 1 "$RUNNER_TEMP/first"); fi
         sleep 3
         sudo systemctl reset-failed "virtax-$unit" || true
