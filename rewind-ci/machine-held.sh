@@ -69,9 +69,10 @@ for how in reads slow stopped; do
     for round in $(seq "$rounds"); do
         inside "$WORK"
         if [ "$how" != stopped ]; then
-            # What the host has in its cache needs no disk.
-            echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
             if [ "$how" = reads ]; then slow 250000; else slow 250000 250000; fi
+            # What the host has in its cache needs no disk. It is emptied once
+            # the disk is slow: before that, a fast disk fills it again at once.
+            echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
             # The storage server takes writes into its own memory until its
             # room for them is full. From then on they wait for the disk.
             until_so 90 held_up || fail "$how $round: held up are only ${reads:-0} reads, ${writes:-0} writes"
