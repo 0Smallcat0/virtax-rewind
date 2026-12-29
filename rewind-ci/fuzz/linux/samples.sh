@@ -126,23 +126,27 @@ PY
     ;;
 ufs)
     # The old format, whose superblock is in the first 64 KiB, in both orders of
-    # the bytes.
+    # the bytes. Little room is left for files: they are few and small.
     image() {
         local name=$1 source=$2
         shift 2
         makefs -t ffs -s 65536 "$@" "$samples/$name" "$source" >/dev/null
     }
-    truncate -s 6000 tree/blocks
-    image files tree -B little -o version=1,bsize=4096,fsize=512
-    image big tree -B big -o version=1,bsize=4096,fsize=512
-    image whole-blocks tree -B little -o version=1,bsize=4096,fsize=4096
+    small=version=1,bsize=4096,fsize=512,minfree=0,optimization=space,density=2048
+    whole=version=1,bsize=4096,fsize=4096,minfree=0,density=8192
+    truncate -s 5000 tree/blocks
+    image files tree -B little -o "$small"
+    image big tree -B big -o "$small"
+    mkdir few
+    echo "a small file" >few/small
+    image whole-blocks few -B little -o "$whole"
     ln tree/small tree/directory/again
     ln -s "$(printf 'a/long/target/%.0s' 1 2 3 4 5 6 7 8)" tree/far
     mkfifo tree/pipe
-    image nodes tree -B little -o version=1,bsize=4096,fsize=1024
+    image nodes tree -B little -o "$small"
     mkdir names
-    for name in $(seq 100 160); do : >"names/a-longer-name-$name"; done
-    image names names -B little -o version=1,bsize=4096,fsize=512,density=512
+    for name in $(seq 100 130); do ln -s to "names/a-longer-name-$name"; done
+    image names names -B little -o "$small"
     ;;
 minix)
     for kind in 1-14 1-30 2-14 2-30 3-60; do
