@@ -30,6 +30,8 @@ def spread(numbers, form="{:,.0f}".format):
 def time(seconds):
     if seconds is None:
         return "not found"
+    if seconds < 1:
+        return f"{seconds:.2f} s"
     return f"{seconds:.1f} s" if seconds < 100 else f"{seconds / 60:.1f} min"
 
 
