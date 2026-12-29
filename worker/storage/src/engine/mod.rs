@@ -33,7 +33,8 @@ pub use cluster::{
 };
 pub use disk::{Chunks, Disk};
 pub use engine::{
-    DropFor, Engine, Followed, InUse, Marks, Refused, Released, STOP_WAITS_MOST, Tail, holding,
+    DropFor, Engine, Followed, InUse, Marks, NotRewound, Refused, Released, STOP_WAITS_MOST, Tail,
+    holding,
 };
 pub use import::Imported;
 #[cfg(feature = "testing")]

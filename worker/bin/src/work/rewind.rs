@@ -16,9 +16,16 @@
 //! 4. The machine is resumed.
 //!
 //! Whatever cannot be done is refused in 1, before anything has changed, and
-//! the machine runs on. From the first disk on nothing is refused any more: a
-//! machine that did not go back whole is ended and says so, as its memory
-//! would not be the memory of its disks.
+//! the machine runs on. So it does when the storage server says that it
+//! refused the first disk with nothing changed. From there on nothing is
+//! refused any more: a machine that did not go back whole, or of which that is
+//! not known, is ended and says so, as its memory may not be the memory of its
+//! disks.
+//!
+//! The vmm keeps that too, for this worker may end on the way: from the answer
+//! in 1 until 3 is done it resumes the machine only when told that nothing of
+//! it went back. The next worker that finds a machine so ends it
+//! ([`Hand::look`]).
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -27,11 +34,11 @@ use std::time::Instant;
 use virtax_vmm as vmm;
 
 use super::{
-    After, Cluster, FREEZING, Given, Hand, Moment, Processes, Refused, alter, lock, phase, refused,
+    After, Cluster, FREEZING, Given, Hand, Moment, Processes, alter, lock, phase, refused,
 };
 use crate::link::{Heard, Order};
 use crate::names::*;
-use crate::state::{Change, Doing, Kept, Machine, Phase};
+use crate::state::{Kept, Machine, Phase};
 
 /// What a machine that runs here can be taken back to: the last point its
 /// caller took of it, for as long as nothing else was saved of it.
@@ -232,7 +239,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         };
         let memory_us = micros(memory);
         self.told_anew(id, &found, busy.boots);
-        if let Err(status) = orders.resume(vmm::ResumeRequest {}).await {
+        if let Err(status) = orders.resume(vmm::ResumeRequest::default()).await {
             let error = refused("resume")(status);
             self.stays_paused(id, "taken back to a point", &error);
             return Err(NotBack::Paused(format!(
@@ -266,9 +273,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             })
             .await
             .map_err(|error| {
-                // A refusal of the first disk changed nothing; no answer at
-                // all leaves it unknown whether that disk went back.
-                let untouched = at == 0 && error.is::<Refused>();
+                // Only the storage server knows whether the disk went back. It
+                // may have, when it failed on the way, ended before it
+                // answered or gave no answer at all.
+                let untouched = at == 0 && heard.read(|heard| heard.not_rewound.contains(volume));
                 (error, untouched)
             })?;
         }
@@ -281,7 +289,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let Some(running) = self.running.as_mut() else {
             return no(why);
         };
-        if let Err(status) = running.orders.resume(vmm::ResumeRequest {}).await {
+        let untouched = vmm::ResumeRequest { call_off: true };
+        if let Err(status) = running.orders.resume(untouched).await {
             let error = refused("resume")(status);
             self.stays_paused(id, "held still to go back to a point", &error);
             return NotBack::Paused(format!(
@@ -292,15 +301,24 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     }
 
     /// Ends `id`, of which a part went back and a part did not, or may not
-    /// have: it never runs on so. Its disks stay as they are.
+    /// have: it never runs on so. Each of its disks is at the point or as it
+    /// was, and the storage server may still be at it. Its vmm says why it
+    /// ended, and the machine does once it is stopped; a vmm that does not end
+    /// it now does not resume it, and is asked again at the next look.
     async fn ended_between(&mut self, id: &MachineId, why: String) -> NotBack {
         let why = format!(
-            "going back to a point failed after a part of the machine had gone back, so it was ended: {why}"
+            "going back to a point failed after a part of the machine had gone back or may have, so it was ended: {why}"
         );
         tracing::error!(%id, "{why}");
         if let Some(running) = self.running.as_mut() {
             running.back = None;
-            let ended = running.orders.stop(vmm::StopRequest { grace: None }).await;
+            let ended = running
+                .orders
+                .stop(vmm::StopRequest {
+                    grace: None,
+                    why: Some(why.clone()),
+                })
+                .await;
             if let Err(status) = &ended {
                 tracing::error!(%id, "the vmm of a machine that did not go back whole does not say it ended it; the machine is not resumed: {}", status.message());
             }
@@ -308,14 +326,6 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .ok()
                 .and_then(|busy| phase(busy.into_inner().phase).ok())
                 .unwrap_or(Phase::Paused);
-        }
-        if virtax_cluster::rules::eleventh_number(self.parts.cluster.rules()) {
-            self.parts.cluster.register(Change::Stayed {
-                machine: id.clone(),
-                why: why.clone(),
-                doing: Doing::Run,
-                point: None,
-            });
         }
         NotBack::Ended(why)
     }

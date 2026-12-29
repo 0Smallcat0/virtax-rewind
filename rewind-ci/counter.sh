@@ -42,4 +42,6 @@ mutate no-park "$dir/rewind.rs" '/^        self\.park_for_rewind()?;/d' 'CPU not
 mutate no-registers "$dir/arch/x86_64/state.rs" '/vcpu.set_regs(\&read(\&saved.regs/,+1d' 'registers in round 1$'
 mutate no-events "$dir/arch/x86_64/state.rs" '/vcpu.set_vcpu_events(\&events)/,+1d' 'events in round 1$|guest stalled'
 mutate no-clock "$dir/arch/x86_64/state.rs" '/run_on(vm, vcpus, \&target)?;/d' 'TSC drift'
+mutate no-mtrrs "$dir/rewind.rs" '/arch::rewind_cache_ranges(cpu, cache)?;/d' 'MTRRs in round 2$'
+mutate no-refusal "$dir/rewind.rs" '/^        self\.runs_no_machine()$/s/$/.or(Ok(()))/' 'took a point of a machine set up to run others'
 quiet_kernel "$since"

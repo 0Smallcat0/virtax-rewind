@@ -300,6 +300,9 @@ message TellFailed {
   // it be brought; ordered again before that, it is refused again. False for
   // any other failure, and from a storage server of a build before.
   bool no_room = 4;
+  // The order was a rewind and was refused before anything of the disk was
+  // changed. False for any other failure of one: the disk may have gone back.
+  bool untouched = 5;
 }
 
 message PoolSize {

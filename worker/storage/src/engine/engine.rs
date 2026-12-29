@@ -33,6 +33,21 @@ pub use follow::{Followed, Released, Tail};
 type Slot = Arc<Mutex<Option<Arc<Disk>>>>;
 
 const CHUNKS_EVERY: Duration = Duration::from_secs(10);
+
+/// How long the record that rewinds a disk waits for room at the most: its
+/// machine is held still meanwhile.
+const REWIND_WAITS: Duration = Duration::from_secs(5);
+
+/// Why a volume was not rewound, and what that leaves of it.
+#[derive(Debug, thiserror::Error)]
+pub enum NotRewound {
+    /// It was refused, and the volume is as it was.
+    #[error(transparent)]
+    Untouched(EngineError),
+    /// It failed on the way: the volume may be rewound or not.
+    #[error(transparent)]
+    Unknown(EngineError),
+}
 /// What a warm read of a frozen layer from the pool before opening it, with
 /// the engine's leave to hold it until the layer is opened.
 struct Read {
@@ -3277,41 +3292,54 @@ impl Engine {
     ///
     /// The caller sees to it that no queue of the volume runs meanwhile: a
     /// write appended after this record is one from after the rewind.
-    pub fn rewind(&self, volume: &VolumeName, live: &LayerName) -> Result<(), EngineError> {
+    ///
+    /// The record waits for room as a guest's write does, but not as long: the
+    /// machine is held still for it, and one that finds no room is refused.
+    pub fn rewind(&self, volume: &VolumeName, live: &LayerName) -> Result<(), NotRewound> {
+        let untouched = NotRewound::Untouched;
         let disk = self
             .disk(volume)
-            .ok_or_else(|| EngineError::NotWarm(volume.clone()))?;
+            .ok_or_else(|| untouched(EngineError::NotWarm(volume.clone())))?;
         let chain = disk.chain();
         let Some(layer) = chain.live.as_ref() else {
-            return Err(EngineError::NoLiveLayer(volume.clone()));
+            return Err(untouched(EngineError::NoLiveLayer(volume.clone())));
         };
         if layer.name != *live {
-            return Err(EngineError::Invalid(format!(
+            return Err(untouched(EngineError::Invalid(format!(
                 "volume {volume} writes to layer {} and not to {live}, which began at the point: a later point stands between, and the volume is left as it is",
                 layer.name
-            )));
+            ))));
         }
         if layer.is_released() {
-            return Err(EngineError::Invalid(format!(
+            return Err(untouched(EngineError::Invalid(format!(
                 "the live layer {live} of volume {volume} is let go for a switch: it is not rewound, and the volume is left as it is"
-            )));
+            ))));
         }
         let started = Instant::now();
         let extents = layer.extents();
         if layer.written() {
-            layer
-                .append(&[super::layer::Write::Under {
-                    sector: 0,
-                    sectors: disk.size().div_ceil(SECTOR),
-                }])
-                .map_err(|error| match error {
-                    super::layer::AppendError::Store(error) => EngineError::from(error),
-                    super::layer::AppendError::Sealed | super::layer::AppendError::Ended => {
-                        EngineError::Invalid(format!(
-                            "the live layer {live} of volume {volume} takes no writes now: it is not rewound, and the volume is left as it is"
-                        ))
-                    }
-                })?;
+            let under = [super::layer::Write::Under {
+                sector: 0,
+                sectors: disk.size().div_ceil(SECTOR),
+            }];
+            let append = |most| super::serving::within(most, || layer.append(&under));
+            let appended = match append(Duration::ZERO) {
+                Err(super::layer::AppendError::Ended) => append(REWIND_WAITS),
+                appended => appended,
+            };
+            appended.map_err(|error| match error {
+                // The log may hold the record, whole or in part.
+                super::layer::AppendError::Store(error) => {
+                    NotRewound::Unknown(EngineError::from(error))
+                }
+                super::layer::AppendError::Sealed => untouched(EngineError::Invalid(format!(
+                    "the live layer {live} of volume {volume} takes no writes now: it is not rewound, and the volume is left as it is"
+                ))),
+                super::layer::AppendError::Ended => untouched(EngineError::Invalid(format!(
+                    "the live layer {live} of volume {volume} waits for room in the pool, and had none within {} s: it is not rewound, and the volume is left as it is",
+                    REWIND_WAITS.as_secs()
+                ))),
+            })?;
         }
         tracing::info!(%volume, %live, extents, took_us = started.elapsed().as_micros(), "a volume is rewound to where its live layer was begun");
         self.shared.tell(Told::Rewound {

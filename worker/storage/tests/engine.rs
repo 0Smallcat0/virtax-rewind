@@ -9,9 +9,9 @@ use virtax_machine::Bytes;
 use virtax_storage::engine::{
     AnyLayer, Asking, Chain, Cluster, Disk, DiskError, DropFor, Engine, EngineConfig, EngineError,
     FilePool, InUse, LOG_BOUND_PERCENT, LayerName, LocalLayer, MemoryLayerName, NoSuchDiskLayer,
-    NoSuchLayer, NoSuchPoint, NoSuchVolume, NodeName, PageSink, PageSource, Pages, PointId,
-    PoolFailure, PoolFull, PoolIo, PoolName, ReadDone, Readability, Refused, RoomKept, Segment,
-    Told, Use, Volume, VolumeName, WriteDone, readability,
+    NoSuchLayer, NoSuchPoint, NoSuchVolume, NodeName, NotRewound, PageSink, PageSource, Pages,
+    PointId, PoolFailure, PoolFull, PoolIo, PoolName, ReadDone, Readability, Refused, RoomKept,
+    Segment, Told, Use, Volume, VolumeName, WriteDone, readability,
 };
 
 #[macro_use]
@@ -10547,6 +10547,55 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
     model.check(&copy);
 }
 
+/// A rewind whose record finds no room, as while the pool takes nothing, does
+/// not hold the machine still for as long as a write would wait: it is refused
+/// after a while with nothing changed, and says so. Once there is room it goes.
+#[test]
+fn a_rewind_that_finds_no_room_is_refused_with_the_volume_as_it_was() {
+    let place = Place::small();
+    let size = 32 * MIB;
+    let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
+    place
+        .record
+        .put("v", size, &[], Some("v-0"), Some("worker-0"));
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    let mut model = Model::new(size);
+    let since = Instant::now();
+    let mut round = 0u64;
+    while !stats(&engine, "v-0").throttled {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "the log comes over its bound: {:?}",
+            stats(&engine, "v-0")
+        );
+        model.write(&disk, (round % 16) * MIB, &pattern(round + 1, MIB as usize));
+        round += 1;
+    }
+    let before = stats(&engine, "v-0");
+    let asked = Instant::now();
+    let refused = engine
+        .rewind(&volume, &live)
+        .expect_err("there is no room for the record");
+    let waited = asked.elapsed();
+    assert!(
+        matches!(refused, NotRewound::Untouched(_)),
+        "it says that nothing changed: {refused:?}"
+    );
+    assert!(
+        (Duration::from_secs(4)..Duration::from_secs(10)).contains(&waited),
+        "refused after {waited:?}"
+    );
+    assert_eq!(stats(&engine, "v-0").end, before.end, "nothing is appended");
+    model.check(&disk);
+    gated.let_go();
+    engine.rewind(&volume, &live).expect("there is room again");
+    Model::new(size).check(&disk);
+    drop(disk);
+    let _ = engine.stop();
+}
+
 /// A rewind to a layer the volume no longer writes to, as after a later
 /// point, is refused and changes nothing.
 #[test]
@@ -10573,6 +10622,7 @@ fn a_volume_is_not_rewound_behind_a_later_point() {
         refused.to_string().contains("a later point stands between"),
         "{refused}"
     );
+    assert!(matches!(refused, NotRewound::Untouched(_)));
     assert!(
         !place.record.told()[told..]
             .iter()

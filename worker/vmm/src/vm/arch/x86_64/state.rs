@@ -1,10 +1,11 @@
 use anyhow::Context;
 use kvm_bindings::{
     CpuId, KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE,
-    KVM_MAX_CPUID_ENTRIES, Msrs, kvm_clock_data, kvm_cpuid_entry2, kvm_irqchip, kvm_msr_entry,
-    kvm_sregs, kvm_vcpu_events, kvm_xsave,
+    KVM_MAX_CPUID_ENTRIES, KVM_STATE_NESTED_FORMAT_VMX, KVM_STATE_NESTED_GIF_SET,
+    KVM_STATE_NESTED_GUEST_MODE, KVM_STATE_NESTED_RUN_PENDING, Msrs, kvm_clock_data,
+    kvm_cpuid_entry2, kvm_irqchip, kvm_msr_entry, kvm_sregs, kvm_vcpu_events, kvm_xsave,
 };
-use kvm_ioctls::{Cap, Kvm, VcpuFd, VmFd};
+use kvm_ioctls::{Cap, Kvm, KvmNestedStateBuffer, VcpuFd, VmFd};
 use zerocopy::{FromBytes, Immutable, IntoBytes};
 
 use super::cpu;
@@ -21,6 +22,16 @@ const WALL_CLOCK: [u32; 2] = [0x11, 0x4b56_4d00];
 /// in the host's log for each write, a zero too. A rewind that wrote it every
 /// time kept the host redrawing its console, which made rounds 100 ms late.
 const DEBUGCTL: u32 = 0x1d9;
+/// The registers a processor says in how each range of the memory is cached
+/// (its MTRRs): eight ranges of two, the fixed ones, and what holds elsewhere.
+/// KVM keeps them and does not list them, so no saved state has them.
+const CACHE_RANGES: [std::ops::RangeInclusive<u32>; 5] = [
+    0x200..=0x20f,
+    0x250..=0x250,
+    0x258..=0x259,
+    0x268..=0x26f,
+    0x2ff..=0x2ff,
+];
 const CHIPS: [u32; 3] = [
     KVM_IRQCHIP_PIC_MASTER,
     KVM_IRQCHIP_PIC_SLAVE,
@@ -319,6 +330,54 @@ pub fn rewind_wall_clock(vcpu: &VcpuFd, saved: &saved::Processor) -> anyhow::Res
             "a processor does not take its wall clock register back"
         );
     }
+    Ok(())
+}
+
+/// What a processor's `CACHE_RANGES` hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CacheRanges(Vec<kvm_msr_entry>);
+
+pub fn cache_ranges(vcpu: &VcpuFd) -> anyhow::Result<CacheRanges> {
+    let indices: Vec<u32> = CACHE_RANGES.into_iter().flatten().collect();
+    Ok(CacheRanges(read_msrs(vcpu, &indices)?))
+}
+
+/// Has a used processor cache its memory as it did at `then`.
+pub fn rewind_cache_ranges(vcpu: &VcpuFd, then: &CacheRanges) -> anyhow::Result<()> {
+    if cache_ranges(vcpu)? == *then {
+        return Ok(());
+    }
+    let msrs = Msrs::from_entries(&then.0).map_err(|error| anyhow::anyhow!("{error:?}"))?;
+    anyhow::ensure!(
+        vcpu.set_msrs(&msrs)? == then.0.len(),
+        "a processor does not take the ranges of its cache back"
+    );
+    Ok(())
+}
+
+/// Refuses a processor that runs virtual machines of its own or is set up to:
+/// KVM keeps that apart from the state a point holds, and with it in place
+/// takes other registers than the point's, or takes them for those of the
+/// machine within.
+pub fn runs_no_machine(vcpu: &VcpuFd) -> anyhow::Result<()> {
+    let mut nested = KvmNestedStateBuffer::empty();
+    vcpu.nested_state(&mut nested)
+        .context("KVM does not say whether a processor runs a virtual machine of its own")?;
+    let flags = u32::from(nested.flags);
+    let within = flags & (KVM_STATE_NESTED_GUEST_MODE | KVM_STATE_NESTED_RUN_PENDING) != 0;
+    let set_up = if u32::from(nested.format) == KVM_STATE_NESTED_FORMAT_VMX {
+        // SAFETY: KVM wrote the header of the format it names, and any bits
+        // are an address.
+        unsafe { nested.hdr.vmx.vmxon_pa != u64::MAX }
+    } else {
+        // An AMD processor is set up by its EFER, which goes back. Only the
+        // interrupts held off for a switch between machines are kept apart.
+        flags & KVM_STATE_NESTED_GIF_SET == 0
+    };
+    anyhow::ensure!(
+        !within && !set_up,
+        "one of its processors is set up to run virtual machines of its own, which do not go back"
+    );
     Ok(())
 }
 

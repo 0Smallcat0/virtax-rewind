@@ -1715,3 +1715,38 @@ fn a_write_laid_while_its_segment_is_synced_is_safe_before_a_later_freeze_record
     }
     let _ = engine.stop();
 }
+
+/// The record of a rewind is as safe as any write: once the pool has it, the
+/// volume is at the point after a power loss as well.
+#[test]
+fn a_rewind_the_pool_has_outlives_a_power_loss() {
+    let place = Place::small();
+    let root = watched(&place, "worker-0");
+    let volume = VolumeName::from("v");
+    let live = LayerName::from("v-1");
+    place
+        .record
+        .put("v", SIZE, &[], Some("v-0"), Some("worker-0"));
+    let engine = place.worker("worker-0");
+    let disk = engine.warm(&volume).expect("warm");
+    let mut point = Model::new(SIZE);
+    scribble(&mut point, &disk, 61, 12);
+    engine.freeze(&volume, live.clone()).expect("a freeze");
+    place
+        .record
+        .put("v", SIZE, &["v-0"], Some("v-1"), Some("worker-0"));
+    until_whole(&place, "v-0");
+    let mut later = Model::new(SIZE);
+    later.bytes.clone_from(&point.bytes);
+    scribble(&mut later, &disk, 62, 12);
+    settle(&engine);
+    engine.rewind(&volume, &live).expect("a rewind");
+    assert_eq!(differing(&point, &disk), 0, "the disk is at the point");
+    settle(&engine);
+    drop(disk);
+    power_lost(&root, engine);
+    let engine = place.worker("worker-0");
+    let disk = engine.warm(&volume).expect("warm again");
+    assert_eq!(differing(&point, &disk), 0, "it is still at the point");
+    assert!(differing(&later, &disk) > 0, "and not as before the rewind");
+}

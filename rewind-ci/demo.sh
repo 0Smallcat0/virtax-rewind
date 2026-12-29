@@ -16,6 +16,7 @@ run() {
     sleep "${PACE:-0}"
     FROM=$(now_ms)
     eval "$1"
+    TOOK=$(($(now_ms) - FROM))
 }
 made() { jq -r .id; }
 now_ms() { echo $(($(date +%s%N) / 1000000)); }
@@ -78,7 +79,9 @@ run '$CALL -s -m 2 http://$AT/ || true'
 say "Back to the point: one command, the same machine."
 run 'vx machine rewind $M $POINT'
 until_shop_says "1000 orders"
-echo "$(($(now_ms) - FROM)) ms from the command to the shop's right answer"
+RIGHT=$(($(now_ms) - FROM))
+echo "$TOOK ms for the command"
+echo "$RIGHT ms from the command to the shop's right answer"
 run '$CALL -s http://$AT/'
 run 'vx machine exec $M -- psql -qU postgres -c "insert into orders values (1001)"'
 run '$CALL -s http://$AT/'

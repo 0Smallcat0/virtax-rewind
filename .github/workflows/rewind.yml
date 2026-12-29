@@ -5,7 +5,7 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, rate, build, tests, suite, fuzz, machine, machine-rewind, machine-load, machine-held, machine-demo, machine-rate, machine-mutant]
+        options: [a, b, c, d, linux, rate, build, tests, suite, fuzz, machine, machine-rewind, machine-load, machine-held, machine-cut, machine-demo, machine-rate, machine-mutant]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation, or for machine-mutant a step of rewind-ci/mutate.py
@@ -147,7 +147,7 @@ jobs:
           { uname -a; lscpu; git rev-parse HEAD; cat programs/commit programs/sums; } > "$RUNNER_TEMP/results/host.txt"
           bash rewind-ci/make-room.sh
           source rewind-ci/caller.sh
-          bash rewind-ci/one-server.sh
+          POOL=${{ inputs.proof == 'machine-cut' && '60GiB' || '20GiB' }} bash rewind-ci/one-server.sh
           curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
       - name: Put this tree's programs in its place
         run: bash rewind-ci/ours.sh programs 2>&1 | tee "$RUNNER_TEMP/results/ours.log"

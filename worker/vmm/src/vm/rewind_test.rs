@@ -260,6 +260,66 @@ pub(super) fn no_trend(mut lags: Vec<i64>) {
     );
 }
 
+/// Sets the first processor up to run virtual machines as far as KVM keeps
+/// that apart from its registers, or takes that away again: VMXON was run on
+/// an Intel processor, interrupts are held off for a switch on an AMD one.
+fn set_up_to_run_machines(vm: &Vm, wanted: bool) -> anyhow::Result<()> {
+    const SVME: u64 = 1 << 12;
+    vm.with_vcpus(|_, cpus| {
+        let mut nested = kvm_ioctls::KvmNestedStateBuffer::empty();
+        cpus[0].nested_state(&mut nested)?;
+        if u32::from(nested.format) == kvm_bindings::KVM_STATE_NESTED_FORMAT_VMX {
+            nested.hdr.vmx.vmxon_pa = if wanted { 0x1000 } else { u64::MAX };
+        } else {
+            let mut sregs = cpus[0].get_sregs()?;
+            if wanted {
+                sregs.efer |= SVME;
+                cpus[0].set_sregs(&sregs)?;
+            }
+            nested.flags = if wanted { 0 } else { 1 << 8 };
+            cpus[0].set_nested_state(&nested)?;
+            if !wanted {
+                sregs.efer &= !SVME;
+                cpus[0].set_sregs(&sregs)?;
+            }
+            return Ok(());
+        }
+        Ok(cpus[0].set_nested_state(&nested)?)
+    })
+}
+
+/// The same while the machine runs: it is held for it and runs on.
+fn set_up_while_held(session: &Session, wanted: bool) -> anyhow::Result<()> {
+    session.vm.park_for_rewind()?;
+    set_up_to_run_machines(&session.vm, wanted)?;
+    let clocks = lock(&session.vm.still).take().context("clock not held")?;
+    session.vm.continue_from(&clocks)
+}
+
+/// Has every processor cache its memory otherwise than it does.
+fn cache_otherwise(vm: &Vm) -> anyhow::Result<()> {
+    let of = |index, data| kvm_bindings::kvm_msr_entry {
+        index,
+        data,
+        ..Default::default()
+    };
+    // The last range is write-back, over its first page; no range is cached
+    // but those named; the first fixed one is write-through.
+    let others = [
+        of(0x20e, 6),
+        of(0x20f, 0xf_f000 | 1 << 11),
+        of(0x250, 0x0404_0404_0404_0404),
+        of(0x2ff, 0),
+    ];
+    let msrs = kvm_bindings::Msrs::from_entries(&others).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    vm.with_vcpus(|_, cpus| {
+        for cpu in cpus {
+            ensure!(cpu.set_msrs(&msrs)? == others.len(), "an MTRR is not taken");
+        }
+        Ok(())
+    })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires x86 KVM, the host module and the counter ELF"]
 async fn rewind_counter() -> anyhow::Result<()> {
@@ -339,6 +399,15 @@ async fn rewind_counter() -> anyhow::Result<()> {
     );
     let mut session = start()?;
     wait(&session, true);
+    set_up_while_held(&session, true)?;
+    let error = session
+        .capture(layer(1))
+        .err()
+        .context("took a point of a machine set up to run others")?;
+    let error = format!("{error:#}");
+    ensure!(error.contains("virtual machines of its own"), "{error}");
+    println!("refused: {error}");
+    set_up_while_held(&session, false)?;
     session.capture_with(layer(1), |vm| {
         vm.with_vcpus(|_, cpus| {
             let mut events = cpus[0].get_vcpu_events()?;
@@ -378,6 +447,9 @@ async fn rewind_counter() -> anyhow::Result<()> {
             vm.maker.guest.read_slice(&mut view, GuestAddress(0))?;
             assert!(view == point, "VMM mapping in round {round}");
             lag = Some(compare(&saved.state, vm.save()?, round));
+            assert_eq!(vm.cache_ranges()?, saved.cache, "MTRRs in round {round}");
+            cache_otherwise(vm)?;
+            assert_ne!(vm.cache_ranges()?, saved.cache, "MTRRs do not change");
             Ok(())
         })?;
         let tsc = wait(&session, false);
@@ -425,6 +497,14 @@ async fn rewind_counter() -> anyhow::Result<()> {
         generation = id;
         random = page.random;
     }
+    set_up_while_held(&session, true)?;
+    let error = format!("{:#}", session.rewind().unwrap_err());
+    ensure!(error.contains("virtual machines of its own"), "{error}");
+    set_up_to_run_machines(&session.vm, false)?;
+    // Nothing of the machine had gone back.
+    session.failed = false;
+    session.rewind()?;
+    wait(&session, false);
     control.freeze(&region.name, &layer(3))??;
     let error = session.rewind().unwrap_err();
     ensure!(error.to_string().contains("frozen again"), "{error:#}");

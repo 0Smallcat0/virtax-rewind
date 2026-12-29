@@ -54,6 +54,8 @@ struct Point {
     /// saved state leaves out.
     hotplug: hotplug::Noted,
     presence: Vec<u32>,
+    /// Of each processor, left out as well.
+    cache: Vec<arch::CacheRanges>,
 }
 
 /// Keeping the Vm private also excludes console input, changes of hardware
@@ -174,7 +176,7 @@ impl Session {
         );
         self.failed = true;
         self.vm.park_for_rewind()?;
-        let fit = lock(&self.vm.root).check_point(Disks::Here);
+        let fit = self.vm.goes_back(Disks::Here);
         if let Err(refused) = fit {
             let clocks = lock(&self.vm.still).take().context("clock not held")?;
             self.vm.continue_from(&clocks)?;
@@ -190,12 +192,14 @@ impl Session {
         source.check(&own)?;
         let hotplug = self.vm.hotplug.noted();
         let presence = self.vm.presence.noted();
+        let cache = self.vm.cache_ranges()?;
         self.vm.continue_from(&clocks)?;
         let point = Point {
             state,
             clocks,
             hotplug,
             presence,
+            cache,
         };
         self.point = Some((point, own));
         self.failed = false;
@@ -249,6 +253,21 @@ impl Vm {
         Ok(())
     }
 
+    /// Whether the held machine is one that goes back: each of its devices is,
+    /// and none of its processors is set up to run a machine within.
+    fn goes_back(&self, disks: Disks) -> anyhow::Result<()> {
+        lock(&self.root).check_point(disks)?;
+        self.runs_no_machine()
+    }
+
+    fn runs_no_machine(&self) -> anyhow::Result<()> {
+        self.with_vcpus(|_, cpus| cpus.iter().try_for_each(|cpu| arch::runs_no_machine(cpu)))
+    }
+
+    fn cache_ranges(&self) -> anyhow::Result<Vec<arch::CacheRanges>> {
+        self.with_vcpus(|_, cpus| cpus.iter().map(|cpu| arch::cache_ranges(cpu)).collect())
+    }
+
     fn continue_from(&self, clocks: &arch::Still) -> anyhow::Result<()> {
         self.with_vcpus(|vm, cpus| arch::run_on(vm, cpus, clocks))?;
         self.maker.joins.let_go();
@@ -282,6 +301,7 @@ impl Vm {
             *self.paused.borrow() && lock(&self.still).is_some(),
             "CPU not parked"
         );
+        self.runs_no_machine()?;
         self.put_back(point, &source.out, &mut times, || {
             let held = source.check(own)?;
             let back = kept.back(
@@ -361,6 +381,9 @@ impl Vm {
             ensure!(cpus.len() == state.processors.len(), "a processor is gone");
             for (cpu, saved) in cpus.iter().zip(&state.processors) {
                 arch::rewind_processor(cpu, saved)?;
+            }
+            for (cpu, cache) in cpus.iter().zip(&point.cache) {
+                arch::rewind_cache_ranges(cpu, cache)?;
             }
             arch::rewind_clock(vm, cpus, &point.clocks)
         })?;
@@ -457,6 +480,7 @@ impl Vm {
             clocks,
             hotplug: self.hotplug.noted(),
             presence: self.presence.noted(),
+            cache: self.cache_ranges()?,
         })
     }
 
@@ -468,13 +492,13 @@ impl Vm {
             self.processors.settled(),
             "one of its processors is in the midst of what it asked of a device"
         );
-        let (fit, ending) = {
+        let ending = {
             let mut root = lock(&self.root);
             root.quiesce()?;
-            (root.check_point(Disks::Served), root.ending())
+            root.ending()
         };
         ending.end();
-        fit
+        self.goes_back(Disks::Served)
     }
 
     /// Whether the paused machine can go back to the point of `name`. Nothing

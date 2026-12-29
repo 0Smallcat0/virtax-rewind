@@ -1053,6 +1053,11 @@ struct Held {
     pauses: usize,
     /// Why its machine's last run ended by a fault, as it says.
     why_ended: Option<String>,
+    /// Whether it said its machine can go back to a point, and it has not
+    /// since: it resumes it only when that is called off.
+    going_back: bool,
+    /// How many stops it still fails, its machine as it was.
+    fails_stops: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1323,6 +1328,7 @@ impl FakeVmm {
                 && !self.9.load(std::sync::atomic::Ordering::SeqCst),
             why_ended: held.why_ended.clone(),
             faulted: held.why_ended.is_some(),
+            going_back: held.going_back,
         }))
     }
 
@@ -1655,7 +1661,20 @@ impl Vmm for FakeVmm {
         &self,
         request: Request<vmm::StopRequest>,
     ) -> Result<Response<vmm::Busy>, Status> {
-        self.5.lock().unwrap().push(request.into_inner().grace);
+        let vmm::StopRequest { grace, why } = request.into_inner();
+        self.5.lock().unwrap().push(grace);
+        {
+            let mut held = self.0.lock().unwrap();
+            if held.fails_stops > 0 {
+                held.fails_stops -= 1;
+                return Err(Status::unavailable("the vmm does not stop it now"));
+            }
+            let halfway = std::mem::take(&mut held.going_back)
+                .then(|| String::from("it was left on its way back to a point"));
+            if let Some(why) = why.or(halfway) {
+                held.why_ended = Some(why);
+            }
+        }
         self.to(machine::Phase::Stopped)
     }
 
@@ -1697,7 +1716,19 @@ impl Vmm for FakeVmm {
         paused
     }
 
-    async fn resume(&self, _: Request<vmm::ResumeRequest>) -> Result<Response<vmm::Busy>, Status> {
+    async fn resume(
+        &self,
+        request: Request<vmm::ResumeRequest>,
+    ) -> Result<Response<vmm::Busy>, Status> {
+        {
+            let mut held = self.0.lock().unwrap();
+            held.going_back &= !request.into_inner().call_off;
+            if held.going_back {
+                return Err(Status::failed_precondition(
+                    "the machine is on its way back to a point",
+                ));
+            }
+        }
         if self
             .6
             .refusing_resume
@@ -1809,6 +1840,7 @@ impl Vmm for FakeVmm {
             if !only_check && machine.id.contains("no-memory") {
                 return Err(Status::data_loss("its memory did not go back"));
             }
+            held.going_back = only_check;
         }
         self.busy()
     }
@@ -2358,8 +2390,12 @@ struct Here {
     rewinds: bool,
     /// The Rewind orders come: volume, live layer, and when.
     rewound: Vec<(String, String, std::time::Instant)>,
-    /// Volumes whose Rewind is refused.
+    /// Volumes whose Rewind is refused, with nothing of the disk changed.
     refuses_rewind: BTreeSet<String>,
+    /// Volumes whose Rewind fails on the way: the disk may have gone back.
+    fails_rewind: BTreeSet<String>,
+    /// A disk is taken back and nobody is told: the server dies in between.
+    dies_after_rewind: bool,
     /// The LetGo orders come: volume, and the layers named with it.
     let_go: Vec<(String, Vec<String>)>,
     /// A LetGo is not answered: a write of the volume is still on its way
@@ -2672,6 +2708,19 @@ impl FakeStorage {
                     rewind.live.clone(),
                     std::time::Instant::now(),
                 ));
+                if here.dies_after_rewind {
+                    return Vec::new();
+                }
+                if here.fails_rewind.contains(&rewind.volume) {
+                    return vec![told(wire::told::Told::Failed(wire::TellFailed {
+                        order: Some(wire::Ordered {
+                            order: Some(O::Rewind(rewind)),
+                            trace: None,
+                        }),
+                        why: String::from("the storage server failed while carrying it out"),
+                        ..Default::default()
+                    }))];
+                }
                 if here.refuses_rewind.contains(&rewind.volume) {
                     return vec![told(wire::told::Told::Failed(wire::TellFailed {
                         order: Some(wire::Ordered {
@@ -2679,6 +2728,7 @@ impl FakeStorage {
                             trace: None,
                         }),
                         why: String::from("one of its queues still runs"),
+                        untouched: true,
                         ..Default::default()
                     }))];
                 }
@@ -2817,8 +2867,7 @@ impl FakeStorage {
                             trace: None,
                         }),
                         why: String::from("an order of no kind"),
-                        takes_writes: false,
-                        no_room: false,
+                        ..Default::default()
                     }))],
                     false => Vec::new(),
                 }

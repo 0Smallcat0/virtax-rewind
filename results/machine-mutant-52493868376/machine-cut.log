@@ -1,0 +1,41 @@
+│ Waiting for the disk dsk_25c8c6bdd53c32964ec6…
+The disk dsk_25c8c6bdd53c32964ec6 is ready.
+│ Waiting for the disk dsk_20a02d854014b2348ef6…
+The disk dsk_20a02d854014b2348ef6 is ready.
+│ Waiting for the machine mch_2c89fcabe4d35837f163 to be running…
+          ID: mch_2c89fcabe4d35837f163
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_25c8c6bdd53c32964ec6
+              eth0  net  net_091a39f7247167905dc6  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+The machine mch_2c89fcabe4d35837f163 has boot, eth0, data.
+│ Waiting for the point pnt_7564218d780a38c9f3f1…
+The point pnt_7564218d780a38c9f3f1 is ready.
+the storage server stopped, the worker killed, 1:   machine: mch_2c89fcabe4d35837f163
+the storage server stopped, the worker killed, 1: it was being taken back to the point pnt_7564218d780a38c9f3f1, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_2c89fcabe4d35837f163
+The machine mch_2c89fcabe4d35837f163 is running.
+the storage server stopped, the worker killed, 1: started again, its two disks hold after-worker-stopped-1 after-worker-stopped-1
+│ Waiting for the point pnt_cea2004664ce06d7c76f…
+The point pnt_cea2004664ce06d7c76f is ready.
+the storage server stopped, the storage killed, 1: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage server
+the storage server stopped, the storage killed, 1: it runs on as it was
+│ Waiting for the point pnt_774226a6cdf9a9e902eb…
+The point pnt_774226a6cdf9a9e902eb is ready.
+the storage server slow, the worker killed, 1:   machine: mch_2c89fcabe4d35837f163
+the storage server slow, the worker killed, 1: it was being taken back to the point pnt_774226a6cdf9a9e902eb, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_2c89fcabe4d35837f163
+The machine mch_2c89fcabe4d35837f163 is running.
+the storage server slow, the worker killed, 1: started again, its two disks hold point-worker-slow-1 after-worker-slow-1
+│ Waiting for the point pnt_f32b3ff741c5bcc07bbe…
+The point pnt_f32b3ff741c5bcc07bbe is ready.
+the storage server slow, the storage killed, 1: error: the storage server refused it while waiting for its disk to go back: the storage server started again before it answered: the order is given again on the next try
+FAILED: the storage server slow, the storage killed, 1: it ran on with a memory that is not its disks': after-storage-slow-1 d04, 80680daa48f18387e5fb103,after-storage-slow-1 d04

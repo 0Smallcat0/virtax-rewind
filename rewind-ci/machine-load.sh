@@ -139,9 +139,9 @@ vx machine wait "$C" running
 vx machine exec "$C" -- sh -c 'boot=$(awk "\$2 == \"/\" {print \$1}" /proc/mounts); lsblk
 for d in /dev/vd*; do
     [ "$d" != "$boot" ] && [ "$(blkid -o value -s TYPE "$d")" = ext4 ] && ! grep -q "^$d " /proc/mounts || continue
-    mount "$d" /mnt && ls /mnt/load && umount /mnt && e2fsck -fn "$d" && echo "the file system is clean" && exit 0
+    mount "$d" /mnt && ls /mnt/load && umount /mnt && e2fsck -fn "$d" && echo "clean once its journal is played" && exit 0
 done
 exit 1' | tee "$out/file-system.txt"
-grep -q 'the file system is clean' "$out/file-system.txt" || fail "the file system is not clean"
+grep -q 'clean once its journal is played' "$out/file-system.txt" || fail "the file system is not clean"
 only_our_vmms
 echo PROVED machine-load
