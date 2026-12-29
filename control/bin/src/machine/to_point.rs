@@ -154,7 +154,8 @@ impl Api {
         let ran = found.phase() != Phase::Stopped;
         let began = Instant::now();
         if ran {
-            tracing::info!(%machine, %point, "a machine is stopped, to start from a point it does not stand on");
+            let why = elsewhere.as_ref().map(Status::message);
+            tracing::info!(%machine, %point, why, "a machine is stopped, to start from a point it does not stand on");
             self.propose::<Wanted>(Change::StopMachine(StopMachine {
                 machine: id.clone(),
                 force: true,

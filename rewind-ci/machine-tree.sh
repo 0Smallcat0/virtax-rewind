@@ -114,7 +114,10 @@ go() {
         { cat "$RUNNER_TEMP/said" "$RUNNER_TEMP/words"; fail "$3: no rewind to $1"; }
     ms=$(($(now_ms) - from))
     started=$(jq -r .started "$RUNNER_TEMP/said")
-    [ "$2" = any ] || [ "$started" = "$2" ] || { cat "$RUNNER_TEMP/said"; fail "$3: started is $started"; }
+    [ "$2" = any ] || [ "$started" = "$2" ] || {
+        sudo journalctl -u virtax-control --no-pager -o cat --since -20s | grep 'does not stand on' || true
+        fail "$3: started is $started"
+    }
     is_at "$1" "$3"
     echo "${ROUND:-0},$1,$started,$ms,$(jq -r .held_still_us "$RUNNER_TEMP/said")" >>"$out/machine-tree.csv"
     [ -n "${ROUND:-}" ] || echo "$3: at $1 after $ms ms, started: $started; every block, the memory, the programs, the id, the address and the port"
