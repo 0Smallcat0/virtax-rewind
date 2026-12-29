@@ -23,6 +23,7 @@ use virtax_control_api::inside::inside_client::InsideClient;
 use virtax_control_api::machine::machine_client::MachineClient;
 use virtax_control_api::{cluster, disk, fs, inside, machine};
 use virtax_init_proto::{files, init};
+use virtax_machine::proto::not_rewound::Left;
 use virtax_machine::proto::{FromOci, Inside, Phase, Run, Size, Start, start};
 use virtax_program::testing::{Running, tcp};
 

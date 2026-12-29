@@ -33,12 +33,14 @@ else
 fi
 END
 chmod +x /*.sh
-docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d &
+docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d -c bgwriter_lru_maxpages=0 &
 exec nc -lk -p 8080 -e /shop.sh'
 M=$(vx machine create "$BOOT" --name shop --cpus 2 --memory 1G --net "eth0=$NET" \
     --env POSTGRES_PASSWORD=demo --json -- sh -c "$START" | id)
 vx machine wait "$M" running >/dev/null
 SHOP=$(vx port get "$(vx port allocate "$RANGE" tcp --to "$M:eth0:8080" --json | id)" --json | jq -r '"\(.address) \(.port)"')
+# Postgres writes nothing by itself with these settings, so a block that is not
+# the point's was written by nobody in the machine.
 inside() { timeout 180 vx machine exec "$M" -- sh -c "$1"; }
 until_so 90 inside 'psql -h 127.0.0.1 -U postgres -c "create table orders (number int)"' >/dev/null 2>&1
 vx machine fs write "$M" /blocks --input "$RUNNER_TEMP/blocks" --mode 755
@@ -50,6 +52,9 @@ disks() {
     echo "$all"
 }
 # Every call starts a psql in the machine: one every 50 ms.
+# How many sectors the guest itself has written to its disks, by its own count,
+# which is in its memory and so goes back with it.
+wrote() { inside 'cat /sys/block/vd*/stat' | awk '{ n += $7 } END { print n }'; }
 coproc RIGHT { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/until-right.py" 50; }
 
 CHECK='dd if=/load bs=1M iflag=direct 2>/dev/null | sha256sum; sha256sum </dev/shm/held; cat /dev/shm/word
@@ -57,7 +62,7 @@ cat /proc/sys/kernel/random/boot_id; pidof postgres | tr " " "\n" | sort -n | he
 ps -o pid,args | grep "[s]leep 1000" | sort -n
 psql -U postgres -Atc "select count(*), sum(number) from orders"'
 rows() { echo "$(($1 * 1000))|$(($1 * 500500))"; }
-declare -A POINT STANDS DISKS ROWS
+declare -A POINT STANDS DISKS ROWS WROTE
 # Writes what is of point $1 alone, over what is there, and takes the point.
 point() {
     local n=$1 held=$2
@@ -70,6 +75,7 @@ point() {
     inside 'psql -qU postgres -c checkpoint'
     at_rest || fail "point $n: no point to compare with"
     DISKS[$n]=$POINT_DISKS
+    WROTE[$n]=$(wrote)
     echo "$POINT_DISKS" >"$out/disks-$n.txt"
     echo "${STANDS[$n]}" >"$out/stands-$n.txt"
     POINT[$n]=$(vx machine capture "$M" --name "point-$n" --json | id)
@@ -81,7 +87,7 @@ is_at() {
     stands=$(inside "$CHECK") || fail "$2: the machine does not answer"
     [ "$stands" = "${STANDS[$1]}" ] || { diff <(echo "${STANDS[$1]}") <(echo "$stands") || true; fail "$2: the machine is not at the point"; }
     POINT_DISKS=${DISKS[$1]}
-    disks_stand || fail "$2: the disks are not the point's"
+    disks_stand || fail "$2: the disks are not the point's; the guest wrote $(($(wrote) - WROTE[$1])) sectors since then"
 }
 for n in 1 2 3 4 5; do point "$n" "$n"; done
 for n in 2 3 4 5; do [ "${DISKS[$n]}" != "${DISKS[$((n - 1))]}" ] || fail "points $((n - 1)) and $n have the same disks"; done
