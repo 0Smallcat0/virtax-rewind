@@ -18,7 +18,9 @@ vx disk wait "$BOOT"
 M=$(vx machine create "$BOOT" --name web-1 --cpus 2 --memory 512M --net "eth0=$NET" --json -- sleep 1000000 | id)
 vx machine wait "$M" running
 inside() { timeout 180 vx machine exec "$M" -- sh -c "$1"; }
-inside 'head -c 67108864 /dev/urandom >/dev/shm/held && head -c 268435456 /dev/urandom >/load; sync'
+inside 'for file in /load /reads; do head -c 268435456 /dev/urandom >$file; done; sync
+    echo 3 >/proc/sys/vm/drop_caches; head -c 209715200 /dev/urandom >/dev/shm/held' ||
+    fail "no memory to compare with"
 MEMORY=$(inside 'sha256sum </dev/shm/held; sha256sum </load')
 at_rest || fail "no point to compare with"
 POINT=$(vx machine capture "$M" --name before --json | id)
@@ -35,10 +37,11 @@ slow() {
     [ -z "${1:-}" ] || grep "wbps=$1" "$LIMITS" || fail "the disk is not slow: $(cat "$LIMITS")"
 }
 # Direct writes from several programs at once over a file the point has, and
-# reads into memory the point has: late ones of either would show.
-WORK='for n in 0 1 2 3; do
+# direct reads into memory that held bytes at the point and is let go first: a
+# late one of either would show.
+WORK='rm /dev/shm/held; for n in 0 1 2 3; do
     setsid sh -c "while :; do dd if=/dev/urandom of=/load bs=1M seek=$((n * 64)) count=64 conv=notrunc oflag=direct; done" >/dev/null 2>&1 </dev/null &
-    setsid sh -c "while :; do dd if=/load of=/dev/shm/held bs=1M skip=$((n * 64)) count=64 conv=notrunc iflag=direct; done" >/dev/null 2>&1 </dev/null &
+    setsid sh -c "while :; do dd if=/reads of=/dev/null bs=4M skip=$((n * 16)) count=16 iflag=direct; done" >/dev/null 2>&1 </dev/null &
 done; usleep 300000'
 under_way() { inside 'cat /sys/block/vd*/inflight' | awk '{s += $1 + $2} END {print s + 0}'; }
 held_up() {
@@ -53,6 +56,8 @@ for how in slow stopped; do
     for round in $(seq "$rounds"); do
         inside "$WORK"
         if [ "$how" = slow ]; then
+            # What the host has in its cache needs no disk.
+            echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
             slow 1000000
             # The storage server takes writes into its own memory until its
             # room for them is full. From then on they wait for the disk.
