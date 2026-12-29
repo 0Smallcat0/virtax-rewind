@@ -36,9 +36,13 @@ The wait in step 2 is seen to twice. The storage server answers that a queue has
 stopped only when every request it took from it has been answered, and the VMM
 then looks for itself whether they have been.
 
-A refusal before step 3 leaves the machine running as it was. Not covered yet:
-the storage server or the worker's program dying between the first disk and the
-end of step 4. The memory may then not be the memory of the disks.
+A refusal before step 3 leaves the machine running as it was. From the first
+order to a disk on there is no way but forward. If the storage server, the VMM
+or the worker's program dies or fails between it and the end of step 4, the
+machine is ended and says why, for its memory may not be the memory of its
+disks. The VMM refuses to run it on, whoever asks, and a worker that finds it
+that way ends it. Each of its disks may then be at the point or as it was
+before the rewind, and the machine starts again from them.
 
 | Of the machine | After a rewind |
 | --- | --- |
@@ -61,11 +65,17 @@ Refused, each with a sentence of its own and the machine running on:
 - processors, memory, disks or nets that are not those of the point;
 - a machine that boots from firmware, or has room for memory or processors to
   be plugged in;
+- a machine that is set up to run virtual machines of its own (VMX is on, or on
+  an AMD processor interrupts are held off for a switch between machines), at
+  the point or at the rewind;
 - a storage server of a build that does not know the record.
 
 The storage server of v0.1.25 does not know the record either. It takes it for
-the end of the log, so a server on which a machine went back must not be given
-the older release again while that machine's disks are on it.
+the end of the log, and what was written after the rewind is lost. The build is
+asked of the server the machine runs on and of no other. So every server of the
+cluster has to run this build before a machine goes back on one of them, and
+none may be given the older release again while there are disks of such a
+machine: any server can take a disk over.
 
 The rest of this file is about the VMM: what goes back in step 4, and how.
 
@@ -79,6 +89,8 @@ The rest of this file is about the VMM: what goes back in step 4, and how.
 | Local APIC | Put back, twice. KVM works out the priority from what it noted of the last APIC, so the second time is what makes it right for a processor held in a handler. |
 | TSC deadline timer | Cleared before the APIC, then armed as at the point. |
 | DEBUGCTL | Put back only if the guest changed it. KVM on an AMD host that does not run the register itself logs every write of it, and the host is slow while its console is drawn. |
+| How each range of the memory is cached (MTRRs) | Put back if the guest changed it. KVM keeps these registers and does not list them, so the saved state leaves them out. |
+| Banks of machine-check errors | Not covered: they keep what they hold. KVM does not list them, and writes them only when the host injects an error, or the guest itself does. |
 | Wall clock MSR | Put back before the memory, and only if the guest changed it: writing it makes KVM write the guest's memory at once. |
 | KVM clock and TSC | Put back, and go on from there. The guest does not see the time that was dropped. With several processors each counter stands as far from the first one's as it did at the point. |
 | A kick between processors (KVM_HC_KICK_CPU) | Cleared: KVM notes it apart from the processor's state, and one from after the point would wake a processor that was halted at it. |

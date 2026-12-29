@@ -1,0 +1,226 @@
+│ Waiting for the disk dsk_a9832438f3ede7cf5021…
+The disk dsk_a9832438f3ede7cf5021 is ready.
+│ Waiting for the disk dsk_9ccdf289ac9b67ffd767…
+The disk dsk_9ccdf289ac9b67ffd767 is ready.
+│ Waiting for the machine mch_4ea452e7dd33bed0557d to be running…
+          ID: mch_4ea452e7dd33bed0557d
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_a9832438f3ede7cf5021
+              eth0  net  net_0a0adf6749cbbc6fdf8b  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+The machine mch_4ea452e7dd33bed0557d has boot, eth0, data.
+│ Waiting for the point pnt_1c6428f25ccd2f398259…
+The point pnt_1c6428f25ccd2f398259 is ready.
+the storage server stopped, the worker killed, 1:   machine: mch_4ea452e7dd33bed0557d
+the storage server stopped, the worker killed, 1: it was being taken back to the point pnt_1c6428f25ccd2f398259, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server stopped, the worker killed, 1: started again, its two disks hold after-worker-stopped-1 after-worker-stopped-1
+│ Waiting for the point pnt_ba5064281e8360231818…
+The point pnt_ba5064281e8360231818 is ready.
+the storage server stopped, the storage killed, 1: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage server
+the storage server stopped, the storage killed, 1: it runs on as it was
+│ Waiting for the point pnt_66d2c080cc87782a5f74…
+The point pnt_66d2c080cc87782a5f74 is ready.
+the storage server slow, the worker killed, 1:   machine: mch_4ea452e7dd33bed0557d
+the storage server slow, the worker killed, 1: it was being taken back to the point pnt_66d2c080cc87782a5f74, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server slow, the worker killed, 1: started again, its two disks hold point-worker-slow-1 after-worker-slow-1
+│ Waiting for the point pnt_e1198a203b2883c0f364…
+The point pnt_e1198a203b2883c0f364 is ready.
+the storage server slow, the storage killed, 1: error: going back to a point failed after a part of the machine had gone back or may have, so it was ended: the storage server refused it while waiting for its disk to go back: the storage server started again before it answered: the order is given again on the next try
+the storage server slow, the storage killed, 1: going back to a point failed after a part of the machine had gone back or may have, so it was ended: the storage server refused it while waiting for its disk to go back: the storage server started again before it answered: the order is given again on the next try
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server slow, the storage killed, 1: started again, its two disks hold point-storage-slow-1 after-storage-slow-1
+│ Waiting for the point pnt_9e82fe6879cd2ab3e833…
+The point pnt_9e82fe6879cd2ab3e833 is ready.
+the storage server stopped, the worker killed, 2:   machine: mch_4ea452e7dd33bed0557d
+the storage server stopped, the worker killed, 2: it was being taken back to the point pnt_9e82fe6879cd2ab3e833, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server stopped, the worker killed, 2: started again, its two disks hold after-worker-stopped-2 after-worker-stopped-2
+│ Waiting for the point pnt_9184ba8f7632d3d90663…
+The point pnt_9184ba8f7632d3d90663 is ready.
+the storage server stopped, the storage killed, 2: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage server
+the storage server stopped, the storage killed, 2: it runs on as it was
+│ Waiting for the point pnt_ce145de976048cdf7a74…
+The point pnt_ce145de976048cdf7a74 is ready.
+the storage server slow, the worker killed, 2:   machine: mch_4ea452e7dd33bed0557d
+the storage server slow, the worker killed, 2: it was being taken back to the point pnt_ce145de976048cdf7a74, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server slow, the worker killed, 2: started again, its two disks hold point-worker-slow-2 after-worker-slow-2
+│ Waiting for the point pnt_58f5b3521d1f6441e3e6…
+The point pnt_58f5b3521d1f6441e3e6 is ready.
+the storage server slow, the storage killed, 2: error: going back to a point failed after a part of the machine had gone back or may have, so it was ended: the storage server refused it while waiting for its disk to go back: the storage server started again before it answered: the order is given again on the next try
+the storage server slow, the storage killed, 2: going back to a point failed after a part of the machine had gone back or may have, so it was ended: the storage server refused it while waiting for its disk to go back: the storage server started again before it answered: the order is given again on the next try
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server slow, the storage killed, 2: started again, its two disks hold point-storage-slow-2 after-storage-slow-2
+│ Waiting for the point pnt_9ec14b96af1a4f1adb6a…
+The point pnt_9ec14b96af1a4f1adb6a is ready.
+the storage server stopped, the worker killed, 3:   machine: mch_4ea452e7dd33bed0557d
+the storage server stopped, the worker killed, 3: it was being taken back to the point pnt_9ec14b96af1a4f1adb6a, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server stopped, the worker killed, 3: started again, its two disks hold after-worker-stopped-3 after-worker-stopped-3
+│ Waiting for the point pnt_fdc342aa144dea093e59…
+The point pnt_fdc342aa144dea093e59 is ready.
+the storage server stopped, the storage killed, 3: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage server
+the storage server stopped, the storage killed, 3: it runs on as it was
+│ Waiting for the point pnt_259996afafb521aa9952…
+The point pnt_259996afafb521aa9952 is ready.
+the storage server slow, the worker killed, 3:   machine: mch_4ea452e7dd33bed0557d
+the storage server slow, the worker killed, 3: it was being taken back to the point pnt_259996afafb521aa9952, and what did so ended on the way: its disks may be at the point and its memory is not, so it does not run on
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server slow, the worker killed, 3: started again, its two disks hold point-worker-slow-3 after-worker-slow-3
+│ Waiting for the point pnt_ec939678058911079225…
+The point pnt_ec939678058911079225 is ready.
+the storage server slow, the storage killed, 3: error: going back to a point failed after a part of the machine had gone back or may have, so it was ended: the storage server refused it while waiting for its disk to go back: the storage server started again before it answered: the order is given again on the next try
+the storage server slow, the storage killed, 3: going back to a point failed after a part of the machine had gone back or may have, so it was ended: the storage server refused it while waiting for its disk to go back: the storage server started again before it answered: the order is given again on the next try
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+the storage server slow, the storage killed, 3: started again, its two disks hold point-storage-slow-3 after-storage-slow-3
+6 times the first disk was back and the second was not
+│ Waiting for the point pnt_a3a6c9e617ccbe3c9d07…
+The point pnt_a3a6c9e617ccbe3c9d07 is ready.
+at any moment, the storage killed, 1 after 0.050 s: point-1; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_a3a6c9e617ccbe3c9d07. It was held still for 24.6 ms.
+│ Waiting for the point pnt_3cca14c49bedf8fc2de9…
+The point pnt_3cca14c49bedf8fc2de9 is ready.
+at any moment, the worker killed, 2 after 0.027 s: after-2; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_0d98c103b99062249be5…
+The point pnt_0d98c103b99062249be5 is ready.
+at any moment, the storage killed, 3 after 0.077 s: point-3; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_0d98c103b99062249be5. It was held still for 23.1 ms.
+│ Waiting for the point pnt_7d5273a66779b8b26622…
+The point pnt_7d5273a66779b8b26622 is ready.
+at any moment, the worker killed, 4 after 0.052 s: after-4; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_765614749d6407516a72…
+The point pnt_765614749d6407516a72 is ready.
+at any moment, the storage killed, 5 after 0.072 s: ended; the command ended with 7: error: going back to a point failed after a part of the machine had gone back or may have, so it was ended: the storage server refused it while waiting for its disk to go back: the storage server star
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+│ Waiting for the point pnt_ebf25ef209d2a83d9d21…
+The point pnt_ebf25ef209d2a83d9d21 is ready.
+at any moment, the worker killed, 6 after 0.020 s: after-6; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_af72af5f460509e02323…
+The point pnt_af72af5f460509e02323 is ready.
+at any moment, the storage killed, 7 after 0.038 s: point-7; the command ended with 4: error: the machine is back at the point, and does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage serve
+│ Waiting for the point pnt_2efc661f1c36454533eb…
+The point pnt_2efc661f1c36454533eb is ready.
+at any moment, the worker killed, 8 after 0.060 s: point-8; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_2efc661f1c36454533eb. It was held still for 22.9 ms.
+│ Waiting for the point pnt_0ba557706f2fe6ad7038…
+The point pnt_0ba557706f2fe6ad7038 is ready.
+at any moment, the storage killed, 9 after 0.004 s: after-9; the command ended with 4: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, d
+│ Waiting for the point pnt_626007ccd651e553cd0b…
+The point pnt_626007ccd651e553cd0b is ready.
+at any moment, the worker killed, 10 after 0.056 s: after-10; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_00469861682777348f2f…
+The point pnt_00469861682777348f2f is ready.
+at any moment, the storage killed, 11 after 0.050 s: point-11; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_00469861682777348f2f. It was held still for 22.6 ms.
+│ Waiting for the point pnt_0aaa1d2099d018764b21…
+The point pnt_0aaa1d2099d018764b21 is ready.
+at any moment, the worker killed, 12 after 0.005 s: point-12; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_faf5758217f84b29bda6…
+The point pnt_faf5758217f84b29bda6 is ready.
+at any moment, the storage killed, 13 after 0.082 s: point-13; the command ended with 4: error: the machine is back at the point, and does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage serve
+│ Waiting for the point pnt_4fa0805c66c811bda629…
+The point pnt_4fa0805c66c811bda629 is ready.
+at any moment, the worker killed, 14 after 0.081 s: point-14; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_4fa0805c66c811bda629. It was held still for 26.8 ms.
+│ Waiting for the point pnt_365bfc59344470a04a58…
+The point pnt_365bfc59344470a04a58 is ready.
+at any moment, the storage killed, 15 after 0.010 s: point-15; the command ended with 4: error: the machine is back at the point, and does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage serve
+│ Waiting for the point pnt_dd7ef0131ebc37522e1c…
+The point pnt_dd7ef0131ebc37522e1c is ready.
+at any moment, the worker killed, 16 after 0.058 s: point-16; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_dd7ef0131ebc37522e1c. It was held still for 51.1 ms.
+│ Waiting for the point pnt_74719e6cee0b182626e3…
+The point pnt_74719e6cee0b182626e3 is ready.
+at any moment, the storage killed, 17 after 0.026 s: point-17; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_74719e6cee0b182626e3. It was held still for 25.1 ms.
+│ Waiting for the point pnt_0605b13a24749ac9cbf1…
+The point pnt_0605b13a24749ac9cbf1 is ready.
+at any moment, the worker killed, 18 after 0.037 s: after-18; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_d6c625bcb5b5691a0ab7…
+The point pnt_d6c625bcb5b5691a0ab7 is ready.
+at any moment, the storage killed, 19 after 0.070 s: after-19; the command ended with 4: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, d
+│ Waiting for the point pnt_50ed5d5bf85438da0092…
+The point pnt_50ed5d5bf85438da0092 is ready.
+at any moment, the worker killed, 20 after 0.049 s: point-20; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_50ed5d5bf85438da0092. It was held still for 26.3 ms.
+│ Waiting for the point pnt_5923098fc8fa83f241db…
+The point pnt_5923098fc8fa83f241db is ready.
+at any moment, the storage killed, 21 after 0.023 s: after-21; the command ended with 4: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, d
+│ Waiting for the point pnt_4a9ccf08819e20bc04ee…
+The point pnt_4a9ccf08819e20bc04ee is ready.
+at any moment, the worker killed, 22 after 0.028 s: ended; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+│ Waiting for the point pnt_ef2716d969bab6eaca9b…
+The point pnt_ef2716d969bab6eaca9b is ready.
+at any moment, the storage killed, 23 after 0.018 s: after-23; the command ended with 4: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, d
+│ Waiting for the point pnt_baf1ceaca516e8d1e169…
+The point pnt_baf1ceaca516e8d1e169 is ready.
+at any moment, the worker killed, 24 after 0.038 s: point-24; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_baf1ceaca516e8d1e169. It was held still for 30.3 ms.
+│ Waiting for the point pnt_701c00b859e99d152b41…
+The point pnt_701c00b859e99d152b41 is ready.
+at any moment, the storage killed, 25 after 0.036 s: after-25; the command ended with 4: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, d
+│ Waiting for the point pnt_3750f76ed51123a39ae0…
+The point pnt_3750f76ed51123a39ae0 is ready.
+at any moment, the worker killed, 26 after 0.025 s: after-26; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_b521bb49481b76e05eaa…
+The point pnt_b521bb49481b76e05eaa is ready.
+at any moment, the storage killed, 27 after 0.048 s: point-27; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_b521bb49481b76e05eaa. It was held still for 26.9 ms.
+│ Waiting for the point pnt_9d72d9332bb4070aa5da…
+The point pnt_9d72d9332bb4070aa5da is ready.
+at any moment, the worker killed, 28 after 0.040 s: point-28; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_9d72d9332bb4070aa5da. It was held still for 25.0 ms.
+│ Waiting for the point pnt_bd0ebba366e9dd396c46…
+The point pnt_bd0ebba366e9dd396c46 is ready.
+at any moment, the storage killed, 29 after 0.087 s: point-29; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_bd0ebba366e9dd396c46. It was held still for 43.7 ms.
+│ Waiting for the point pnt_1c5efc29f95200efdc80…
+The point pnt_1c5efc29f95200efdc80 is ready.
+at any moment, the worker killed, 30 after 0.069 s: after-30; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_59929a7079dd8056ee1f…
+The point pnt_59929a7079dd8056ee1f is ready.
+at any moment, the storage killed, 31 after 0.000 s: after-31; the command ended with 4: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, d
+│ Waiting for the point pnt_4e76a26e7018d17ed587…
+The point pnt_4e76a26e7018d17ed587 is ready.
+at any moment, the worker killed, 32 after 0.076 s: after-32; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Waiting for the point pnt_3f0169e99f985629b7ba…
+The point pnt_3f0169e99f985629b7ba is ready.
+at any moment, the storage killed, 33 after 0.022 s: after-33; the command ended with 4: error: the device boot is without its host side; nothing of the machine went back, and it does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, d
+│ Waiting for the point pnt_5dc3d0621c57d8da381d…
+The point pnt_5dc3d0621c57d8da381d is ready.
+at any moment, the worker killed, 34 after 0.074 s: point-34; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_5dc3d0621c57d8da381d. It was held still for 25.2 ms.
+│ Waiting for the point pnt_9795d1c0dd1655f7b97a…
+The point pnt_9795d1c0dd1655f7b97a is ready.
+at any moment, the storage killed, 35 after 0.055 s: point-35; the command ended with 4: error: the machine is back at the point, and does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage serve
+│ Waiting for the point pnt_79f12a0e148d100322a1…
+The point pnt_79f12a0e148d100322a1 is ready.
+at any moment, the worker killed, 36 after 0.038 s: point-36; the command ended with 0: The machine mch_4ea452e7dd33bed0557d is back at the point pnt_79f12a0e148d100322a1. It was held still for 24.9 ms.
+│ Waiting for the point pnt_c4d13d6b3d212d714dd4…
+The point pnt_c4d13d6b3d212d714dd4 is ready.
+at any moment, the storage killed, 37 after 0.017 s: point-37; the command ended with 4: error: the machine is back at the point, and does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage serve
+│ Waiting for the point pnt_bb836e98593937bedacd…
+The point pnt_bb836e98593937bedacd is ready.
+at any moment, the worker killed, 38 after 0.000 s: ended; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+│ Starting machine mch_4ea452e7dd33bed0557d
+The machine mch_4ea452e7dd33bed0557d is running.
+│ Waiting for the point pnt_b143106fa3480025d32e…
+The point pnt_b143106fa3480025d32e is ready.
+at any moment, the storage killed, 39 after 0.004 s: point-39; the command ended with 4: error: the machine is back at the point, and does not run on yet: the vmm refused to resume: the machine cannot be built on this worker: the blocks boot, data cannot be had back from the storage serve
+│ Waiting for the point pnt_62e5254fb173f1ee87af…
+The point pnt_62e5254fb173f1ee87af is ready.
+at any moment, the worker killed, 40 after 0.084 s: after-40; the command ended with 7:   machine: mch_4ea452e7dd33bed0557d
+40 rounds: 21 went back whole, 16 never set out, 3 were ended
+the VMM 7467 is this tree's
+the VMM 19336 is this tree's
+the VMM 24668 is this tree's
+PROVED machine-cut

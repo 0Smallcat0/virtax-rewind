@@ -1,0 +1,23 @@
+│ Waiting for the disk dsk_81a9a7c9bc994d8f4b98…
+The disk dsk_81a9a7c9bc994d8f4b98 is ready.
+│ Waiting for the machine mch_2c27e06aee3edb606e7b to be running…
+          ID: mch_2c27e06aee3edb606e7b
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_81a9a7c9bc994d8f4b98
+              eth0  net  net_dcdd6bc62aa4c7de28cb  10.64.0.2  out: everything
+     Command: sleep 1000000
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+the disks are at rest: 2561 lines of hashes, 7f79fb3acdc3a13769fcc0a5391602a549d735f2a791b588c92ce74eafce16e6  -
+│ Waiting for the point pnt_b93c84b078c73695554d…
+The point pnt_b93c84b078c73695554d is ready.
+the storage server is 7495, its pool on /dev/sda1   8:1  
+8:0 rbps=250000 wbps=250000 riops=max wiops=max
+sha256sum: can't read '-': Input/output error
+FAILED: slow 1: the machine does not answer
