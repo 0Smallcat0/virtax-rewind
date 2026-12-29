@@ -53,15 +53,18 @@ again() {
     find "$private/$name" -maxdepth 1 -name 'hang-*' | sort -V | head -20 | xargs -r cp -t "$kept"
     [[ -z "$(ls -A "$kept")" ]] || run "again-$name" 1200 --reset replay-start --patience-ms 2000 --seeds "$kept" "$@"
 }
-# campaign NAME ARGUMENTS: only these numbers are public, and not whether it
-# crashed or hung.
+# campaign NAME ARGUMENTS: only these numbers are public. Of a target as it is
+# today, that leaves out whether it crashed or hung.
 campaign() {
     local name=$1
     shift
     run "$name" "$((seconds + 600))" "$@" ${exits:+--exits} ${gather:+--gather "$gather"} ${say:+--say} --seconds "$seconds" ${executions:+--executions "$executions"}
-    awk -v name="$name" '/^campaign/ {
+    awk -v name="$name" -v at="$at" '/^campaign/ {
         for (i = 2; i <= NF; i++) { split($i, a, "="); v[a[1]] = a[2] }
-        n = split("seed executions seconds per_second first_seconds first_per_second edges of corpus back_us run_us faults_us guest_us read_us clear_us choose_us faults exits longest_us pages copied", keys, " ")
+        v["lost"] = v["crashes"] - v["came_again"]
+        public = "seed executions seconds per_second first_seconds first_per_second edges of corpus choose_us back_us run_us faults_us guest_us read_us clear_us judge_us rest_us faults exits longest_us pages copied"
+        if (at == "release") public = public " hangs hung_seconds ended_per_second first_ended_per_second lost"
+        n = split(public, keys, " ")
         head = "name"; row = name
         for (i = 1; i <= n; i++) { head = head "," keys[i]; row = row "," v[keys[i]] }
         print head; print row

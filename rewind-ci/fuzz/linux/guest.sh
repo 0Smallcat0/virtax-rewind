@@ -43,7 +43,7 @@ EOF
     echo 'ccflags-y += -fsanitize-coverage=inline-8bit-counters,pc-table' >>"$tree/$(dirname "$source")/Makefile"
     # An inode is freed when the clock says so, not when the input does.
     if [[ -n "$frees" ]]; then
-        sed -i "s/^static void $frees(/__attribute__((no_sanitize(\"coverage\"))) &/" "$tree/$source"
+        sed -i "/;\$/!s/^static void $frees(/__attribute__((no_sanitize(\"coverage\"))) &/" "$tree/$source"
         test "$(grep -c 'no_sanitize("coverage")' "$tree/$source")" = 1
     fi
     if [[ "$of" = partitions ]]; then

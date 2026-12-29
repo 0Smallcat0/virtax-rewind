@@ -37,9 +37,11 @@ runs = defaultdict(dict)
 for row in rows("campaign.csv"):
     runs[row["way"]][row["seed"]] = row
 bugs = defaultdict(lambda: defaultdict(dict))
+again = defaultdict(list)
 subjects = {}
 for row in rows("bugs.csv"):
     subjects[row["fix"]] = row["subject"]
+    again[row["way"]].append(row["again"] == "yes")
     first = bugs[row["fix"]][row["way"]]
     if row["seed"] not in first or float(row["seconds"]) < first[row["seed"]]:
         first[row["seed"]] = float(row["seconds"])
@@ -56,28 +58,41 @@ def line(what, cells):
 for what, key in [
     ("Inputs a second, first 10 s", "first_per_second"),
     ("Inputs a second, whole run", "per_second"),
+    ("The first 10 s without the hangs", "first_ended_per_second"),
+    ("The whole run without the hangs", "ended_per_second"),
     ("Inputs", "executions"),
+    ("Of these hung", "hangs"),
+    ("Seconds waited for them", "hung_seconds"),
     ("Pages written by an input", "pages"),
     ("Edges reached", "edges"),
 ]:
     counted = {way: [float(row[key]) for row in runs[way].values()] for way in ways}
-    line(what, [spread(counted[way]) if any(counted[way]) else "–" for way in ways])
+    line(what, [spread(counted[way]) if any(counted[way]) or key != "pages" else "–" for way in ways])
+if ways == ["rewind", "start"]:
+    print("\nRewinding against starting, each seed on its own runner:")
+    for what, key in [("whole run", "per_second"), ("without the hangs", "ended_per_second")]:
+        factors = [float(row[key]) / float(runs["start"][seed][key]) for seed, row in runs["rewind"].items()]
+        print(f"{what}: {spread(factors, '{:.1f}'.format)}")
 
-# The parts of one input add up in one seed's run, not in medians of many.
+# The parts of one input are of one seed's run, for medians of many do not add
+# up. The last line has its own clock: the parts can miss some of it.
 middle = {way: sorted(runs[way].values(), key=lambda row: float(row["per_second"]))[len(runs[way]) // 2] for way in ways}
 print("\n| One input of the middle seed, µs |", heads, "|\n| --- |", " | ".join(["---:"] * len(ways)), "|")
 parts = [
+    ("Choosing the input", "choose_us"),
     ("The way back", "back_us"),
     ("The guest runs the input", "guest_us"),
     ("Its page faults, by the host", "faults_us"),
     ("Reading what it reached", "read_us"),
     ("Taking the old machine down", "clear_us"),
-    ("Choosing the next input", "choose_us"),
+    ("Judging what it did", "judge_us"),
 ]
 for what, key in parts:
     line(what, [f"{float(middle[way][key]):,.0f}" for way in ways])
 line("Together", [f"{sum(float(middle[way][key]) for _, key in parts):,.0f}" for way in ways])
-line("Measured: the whole run, by input", [f"{1e6 * float(middle[way]['seconds']) / float(middle[way]['executions']):,.0f}" for way in ways])
+measured = {way: 1e6 * float(middle[way]["seconds"]) / float(middle[way]["executions"]) for way in ways}
+line("Measured: the whole run, by input", [f"{measured[way]:,.0f}" for way in ways])
+line("Not accounted for", [f"{measured[way] - sum(float(middle[way][key]) for _, key in parts):,.1f}" for way in ways])
 firsts = {
     way: {seed: min((first[way][seed] for first in bugs.values() if seed in first[way]), default=None) for seed in runs[way]}
     for way in ways
@@ -89,3 +104,6 @@ print("\n| Fix | Its words |", " | ".join(f"{called[way]}: seeds | after" for wa
 for fix, first in sorted(bugs.items(), key=lambda bug: (-len(bug[1][ways[0]]), statistics.median(bug[1][ways[0]].values() or [1e9]))):
     cells = [f"{len(first[way])} | {spread(first[way].values(), time) if first[way] else ''}" for way in ways]
     print(f"| {fix[:12]} | {subjects[fix]} |", " | ".join(cells), "|")
+print("\nTried again from a fresh guest, the crashes of this table that came again:")
+for way in ways:
+    print(f"{called[way]}: {sum(again[way])} of {len(again[way])}; all others that did not: {sum(int(row['lost']) for row in runs[way].values()) - again[way].count(False)}")
