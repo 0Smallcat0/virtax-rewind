@@ -15,7 +15,19 @@ source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
 trap 'sudo pkill -x strace || true; sudo systemctl kill -s CONT virtax-storage || true; node_logs "$out"' EXIT
 exec > >(tee "$out/machine-cut.log") 2>&1
-fail() { echo "FAILED: $*"; exit 1; }
+fail() { echo "FAILED: $*"; waits_for >"$out/waits.log" 2>&1 || true; exit 1; }
+# What the programs of the server are waiting for, and what room is left.
+waits_for() {
+    df -h; free -m
+    timeout -k 5 20 vx machine get "$M"
+    ps -eLo pid,tid,stat,wchan:32,etimes,comm,args | cut -c1-200 | grep -E 'virtax|vx |timeout'
+    for pid in $(pgrep -x 'virtax-vmm|virtax-storage|virtax-worker'); do
+        echo "== $pid $(cat "/proc/$pid/comm")"
+        sudo sh -c "tail -n +1 /proc/$pid/task/*/stack"
+    done
+}
+# Nothing here takes long. What does is a failure, and says where.
+soon() { timeout -k 5 "${T:-60}" "$@" || { local rc=$?; [ "$rc" -lt 124 ] || echo "not done after ${T:-60} s: $1 $2 $3" >&2; return "$rc"; }; }
 rounds=${ROUNDS:-1}
 [ "$rounds" -gt 1 ] || rounds=40
 sudo apt-get install -y -q strace >"$out/strace.log" 2>&1
@@ -31,9 +43,9 @@ vx machine wait "$M" running
 vx machine plug "$M" block data "$DATA" --mount /data
 PORT=$(vx port allocate "$RANGE" tcp --to "$M:eth0:8080" --json | id)
 AT=$(vx port get "$PORT" --json | jq -r '"\(.address):\(.port)"')
-inside() { timeout "${T:-60}" vx machine exec "$M" -- sh -c "$1"; }
+inside() { soon vx machine exec "$M" -- sh -c "$1"; }
 page() { outside curl -fsS -m 1 "http://$AT/" 2>/dev/null; }
-said() { vx machine get "$M" --json | jq -r "$1"; }
+said() { soon vx machine get "$M" --json | jq -r "$1"; }
 until_so 30 inside 'grep -q " /data " /proc/mounts'
 
 # The same word and the same 32 MiB in memory and on both disks.
@@ -75,15 +87,15 @@ ended_well() {
 runs_again() {
     systemctl is-active --quiet virtax-worker virtax-storage || sleep 3
     sudo systemctl reset-failed virtax-worker virtax-storage
-    [ "$(said .phase)" = running ] || vx machine start "$M" --wait
+    [ "$(said .phase)" = running ] || T=120 soon vx machine start "$M" --wait || fail "$1: it does not start again"
     until_so 60 inside 'grep -q " /data " /proc/mounts' 2>/dev/null || fail "$1: it does not start from its disks"
 }
 pid_of() { systemctl show -p MainPID --value "virtax-$1"; }
 point() {
-    fresh "point-$1"
-    POINT=$(vx machine capture "$M" --name "p-$1" --json | id)
-    vx point wait "$POINT"
-    fresh "after-$1"
+    fresh "point-$1" || fail "$1: the machine does not write before the point"
+    POINT=$(soon vx machine capture "$M" --name "p-$1" --json | id) || fail "$1: no point is taken"
+    T=120 soon vx point wait "$POINT" || fail "$1: the point is not ready"
+    fresh "after-$1" || fail "$1: the machine does not write after the point"
 }
 
 told=0
@@ -101,7 +113,7 @@ for round in 1 2 3; do
             sudo strace -f -qq -e trace=pwrite64 -e inject=pwrite64:delay_exit=4000000 -o /dev/null -p "$storage" >>"$out/strace.log" 2>&1 &
             until_so 20 eval 'grep -q "^TracerPid:.*[1-9]" /proc/$storage/status' || fail "$what: its writes are not slow"
         fi
-        timeout 100 vx machine rewind "$M" "$POINT" >"$RUNNER_TEMP/said" 2>&1 &
+        timeout -k 5 100 vx machine rewind "$M" "$POINT" >"$RUNNER_TEMP/said" 2>&1 &
         asked=$!
         until_so 20 eval '! page >/dev/null' || fail "$what: the machine is not held still"
         sleep 2
@@ -145,7 +157,7 @@ for round in $(seq "$rounds"); do
     what="at any moment, the $victim killed, $round"
     point "$round"
     pid=$(pid_of "$victim")
-    timeout 100 vx machine rewind "$M" "$POINT" >"$RUNNER_TEMP/said" 2>&1 &
+    timeout -k 5 100 vx machine rewind "$M" "$POINT" >"$RUNNER_TEMP/said" 2>&1 &
     asked=$!
     sudo sh -c "sleep $after; kill -KILL $pid"
     rc=0
