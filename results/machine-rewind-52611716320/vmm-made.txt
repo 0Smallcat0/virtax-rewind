@@ -1,0 +1,5 @@
+7871 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+7977 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5d50aa777439a.sock --storage /run/virtax/storage/blocks.sock
+7985 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5d50aa7ec6e44.sock --storage /run/virtax/storage/blocks.sock
+8068 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5d50b70ad6da7.sock --storage /run/virtax/storage/blocks.sock
+8953 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5d526309cae3d.sock --storage /run/virtax/storage/blocks.sock

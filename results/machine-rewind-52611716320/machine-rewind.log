@@ -1,0 +1,309 @@
+│ Waiting for the API…
+│ Waiting for the disk dsk_42a9e73839147eecf80c…
+The disk dsk_42a9e73839147eecf80c is ready.
+│ Waiting for the machine mch_35f6bb3ca66abcd7768b to be running…
+          ID: mch_35f6bb3ca66abcd7768b
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_42a9e73839147eecf80c
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+6: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc mq qlen 1000
+    link/ether 02:00:0a:40:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.64.0.2/32 scope global eth0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::aff:fe40:2/64 scope link 
+       valid_lft forever preferred_lft forever
+ef0579b1-2b52-4a97-9eff-951f313ec08e
+1
+the disks are at rest: 2561 lines of hashes, e84a45380d419480fb430341086bbae55f3a0fed71fa45f02ee757dd41f106e0  -
+│ Waiting for the point pnt_a8ce48a773fa3364a2b9…
+The point pnt_a8ce48a773fa3364a2b9 is ready.
+7871 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+7977 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5d50aa777439a.sock --storage /run/virtax/storage/blocks.sock
+7985 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5d50aa7ec6e44.sock --storage /run/virtax/storage/blocks.sock
+8068 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5d50b70ad6da7.sock --storage /run/virtax/storage/blocks.sock
+== wrecked, then taken back
+The machine mch_35f6bb3ca66abcd7768b is back at the point pnt_a8ce48a773fa3364a2b9. It was held still for 43.4 ms.
+timed_ms rewind 54
+the counter: 624 to 641 at the point, 795 before the rewind, 625 after it
+disks, memory, programs, id, address, port and VMM process are the point's
+== again and again
+round_ms 1 87
+round_ms 2 74
+round_ms 3 72
+round_ms 4 77
+round_ms 5 78
+round_ms 6 73
+round_ms 7 74
+round_ms 8 80
+round_ms 9 80
+round_ms 10 79
+round_ms 11 74
+round_ms 12 79
+round_ms 13 87
+round_ms 14 84
+round_ms 15 79
+round_ms 16 79
+round_ms 17 80
+round_ms 18 72
+round_ms 19 74
+round_ms 20 96
+== the clock, and what a new start would have
+the guest's clock is 0 s behind
+new random numbers: 0 times at the point, 1 times after the last rewind to it
+== refused, and nothing changed
+│ Waiting for the disk dsk_71b32e4261161634b381…
+The disk dsk_71b32e4261161634b381 is ready.
+│ Waiting for the machine mch_cebec21e6d2e565cb0cc to be running…
+          ID: mch_cebec21e6d2e565cb0cc
+        Name: web-2
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_71b32e4261161634b381
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.3  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+== a machine made from a point goes back to its own
+the disks are at rest: 2561 lines of hashes, e7249e668c22e2c05915a7794a1a8dbcea919ca907379cac2bbe461f84799763  -
+│ Waiting for the point pnt_ece21a66dd91e84b7fcb…
+The point pnt_ece21a66dd91e84b7fcb is ready.
+The machine mch_cebec21e6d2e565cb0cc is back at the point pnt_ece21a66dd91e84b7fcb. It was held still for 23.0 ms.
+The machine mch_cebec21e6d2e565cb0cc is back at the point pnt_ece21a66dd91e84b7fcb. It was held still for 18.1 ms.
+The machine mch_cebec21e6d2e565cb0cc is back at the point pnt_ece21a66dd91e84b7fcb. It was held still for 24.6 ms.
+The machine mch_cebec21e6d2e565cb0cc is back at the point pnt_ece21a66dd91e84b7fcb. It was held still for 19.0 ms.
+The machine mch_cebec21e6d2e565cb0cc is back at the point pnt_ece21a66dd91e84b7fcb. It was held still for 18.6 ms.
+5 times its own point, in the same VMM process
+error: the point pnt_ece21a66dd91e84b7fcb is of the machine mch_cebec21e6d2e565cb0cc, not of this one: make a machine from it instead
+  left: untouched
+  machine: mch_35f6bb3ca66abcd7768b
+  point: pnt_ece21a66dd91e84b7fcb
+│ Waiting for the point pnt_ab542090e02aca4f0743…
+The point pnt_ab542090e02aca4f0743 is ready.
+== to the earlier of two points, and to the later one again
+The machine mch_35f6bb3ca66abcd7768b is back at the point pnt_a8ce48a773fa3364a2b9. It was held still for 54.8 ms.
+The machine mch_35f6bb3ca66abcd7768b is back at the point pnt_ab542090e02aca4f0743. It was held still for 16.9 ms.
+== the running machine's disk is copied, and the machine goes back at once
+│ Waiting for the disk dsk_57365903c4cabfd469f3…
+The disk dsk_57365903c4cabfd469f3 is ready.
+│ Waiting for the machine mch_f6fdb8420010b1dc92dd to be running…
+          ID: mch_f6fdb8420010b1dc92dd
+        Name: copied-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_57365903c4cabfd469f3
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.4  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_f6fdb8420010b1dc92dd
+The machine mch_f6fdb8420010b1dc92dd is stopped.
+│ Waiting for the disk dsk_80394831e64864cac113…
+The disk dsk_80394831e64864cac113 is ready.
+│ Waiting for the machine mch_24a50355eb8dea507860 to be running…
+          ID: mch_24a50355eb8dea507860
+        Name: copied-2
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_80394831e64864cac113
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.5  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_24a50355eb8dea507860
+The machine mch_24a50355eb8dea507860 is stopped.
+│ Waiting for the disk dsk_dd756a5a4e52b856a3a6…
+The disk dsk_dd756a5a4e52b856a3a6 is ready.
+│ Waiting for the machine mch_2fd36552e8e5d1dbee6c to be running…
+          ID: mch_2fd36552e8e5d1dbee6c
+        Name: copied-3
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_dd756a5a4e52b856a3a6
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.6  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_2fd36552e8e5d1dbee6c
+The machine mch_2fd36552e8e5d1dbee6c is stopped.
+│ Waiting for the disk dsk_9dcee9d173a46e367a06…
+The disk dsk_9dcee9d173a46e367a06 is ready.
+│ Waiting for the machine mch_c2846a915e1238900a5c to be running…
+          ID: mch_c2846a915e1238900a5c
+        Name: copied-4
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_9dcee9d173a46e367a06
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.7  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_c2846a915e1238900a5c
+The machine mch_c2846a915e1238900a5c is stopped.
+│ Waiting for the disk dsk_29e8b0e0b6546fb567d1…
+The disk dsk_29e8b0e0b6546fb567d1 is ready.
+│ Waiting for the machine mch_d820d77005fa712835ee to be running…
+          ID: mch_d820d77005fa712835ee
+        Name: copied-5
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_29e8b0e0b6546fb567d1
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.8  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_d820d77005fa712835ee
+The machine mch_d820d77005fa712835ee is stopped.
+│ Waiting for the disk dsk_2db1099793d8d223d115…
+The disk dsk_2db1099793d8d223d115 is ready.
+│ Waiting for the machine mch_f365559676ca4a32e0e3 to be running…
+          ID: mch_f365559676ca4a32e0e3
+        Name: copied-6
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_2db1099793d8d223d115
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.9  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_f365559676ca4a32e0e3
+The machine mch_f365559676ca4a32e0e3 is stopped.
+│ Waiting for the disk dsk_bf73fda063efebcd3dc8…
+The disk dsk_bf73fda063efebcd3dc8 is ready.
+│ Waiting for the machine mch_828e3d32659656b0319f to be running…
+          ID: mch_828e3d32659656b0319f
+        Name: copied-7
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_bf73fda063efebcd3dc8
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.10  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_828e3d32659656b0319f
+The machine mch_828e3d32659656b0319f is stopped.
+│ Waiting for the disk dsk_a27699cbd69f92912752…
+The disk dsk_a27699cbd69f92912752 is ready.
+│ Waiting for the machine mch_47429b2524dc0c9d7c0e to be running…
+          ID: mch_47429b2524dc0c9d7c0e
+        Name: copied-8
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_a27699cbd69f92912752
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.11  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_47429b2524dc0c9d7c0e
+The machine mch_47429b2524dc0c9d7c0e is stopped.
+│ Waiting for the disk dsk_9ad6d0867fa275aa600f…
+The disk dsk_9ad6d0867fa275aa600f is ready.
+│ Waiting for the machine mch_44633ab4485cbf81ace0 to be running…
+          ID: mch_44633ab4485cbf81ace0
+        Name: copied-9
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_9ad6d0867fa275aa600f
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.12  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_44633ab4485cbf81ace0
+The machine mch_44633ab4485cbf81ace0 is stopped.
+│ Waiting for the disk dsk_73957ea41b61dbab87e5…
+The disk dsk_73957ea41b61dbab87e5 is ready.
+│ Waiting for the machine mch_fe789eb92a5872a21795 to be running…
+          ID: mch_fe789eb92a5872a21795
+        Name: copied-10
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 256 MiB of at most 256 MiB
+     Devices: boot  block  dsk_73957ea41b61dbab87e5
+              eth0  net  net_02f2fba03d8d3d3f9cc7  10.64.0.13  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Stopping machine mch_fe789eb92a5872a21795
+The machine mch_fe789eb92a5872a21795 is stopped.
+each of 10 copies is the disk as it was copied
+│ Waiting for the disk dsk_39bbccee4c1f96e80155…
+The disk dsk_39bbccee4c1f96e80155 is ready.
+The machine mch_35f6bb3ca66abcd7768b has boot, eth0, data.
+error: its disks are not those it had at the point
+  left: untouched
+  machine: mch_35f6bb3ca66abcd7768b
+  point: pnt_ab542090e02aca4f0743
+The machine mch_35f6bb3ca66abcd7768b has boot, eth0.
+error: its disk data is still in use inside the machine
+  left: untouched
+  machine: mch_35f6bb3ca66abcd7768b
+  point: pnt_ab542090e02aca4f0743
+The machine mch_35f6bb3ca66abcd7768b is back at the point pnt_ab542090e02aca4f0743. It was held still for 9.4 ms.
+│ Stopping machine mch_35f6bb3ca66abcd7768b
+The machine mch_35f6bb3ca66abcd7768b is stopped.
+error: the machine is not running: only a running machine is taken back to a point
+  left: untouched
+  machine: mch_35f6bb3ca66abcd7768b
+  point: pnt_ab542090e02aca4f0743
+│ Starting machine mch_35f6bb3ca66abcd7768b
+The machine mch_35f6bb3ca66abcd7768b is running.
+error: the machine's memory no longer stands on the point pnt_ab542090e02aca4f0743: it was moved, hibernated or started again since, or the memory of the point was merged with that of later ones
+  left: untouched
+  machine: mch_35f6bb3ca66abcd7768b
+  point: pnt_ab542090e02aca4f0743
+the VMM 7977 is this tree's
+the VMM 8068 is this tree's
+the VMM 10453 is this tree's
+the VMM 10726 is this tree's
+PROVED machine-rewind
