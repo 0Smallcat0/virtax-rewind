@@ -1,7 +1,9 @@
 #!/bin/bash
-# Writes held back on purpose. The host's disk is made slow for the storage
-# server, or the storage server is stopped, while the guest writes past its
-# cache; the rewind is asked for with those writes under way. Then the disk is
+# Reads and writes held back on purpose. The host's disk is made slow for the
+# storage server, for its reads alone or for both, or the storage server is
+# stopped, while the guest reads and writes past its cache; the rewind is asked
+# for with those under way. With the reads alone slow the disk itself could go
+# back at once: only the wait keeps a read from landing late. Then the disk is
 # let go again, and time is given for anything late to arrive: every block of
 # the disks and the memory must be the point's.
 set -euo pipefail
@@ -30,11 +32,13 @@ STORAGE=$(systemctl show -p MainPID --value virtax-storage)
 POOL=/var/lib/virtax/pool.img
 LIMITS=/sys/fs/cgroup$(systemctl show -p ControlGroup --value virtax-storage)/io.max
 echo "the storage server is $STORAGE, its pool on $(findmnt -no SOURCE,MAJ:MIN -T "$POOL")"
-# slow [BYTES]: what it may read and write in a second of the disk its pool is on.
+# slow [READ [WRITTEN]]: the bytes it may read and write in a second of the disk
+# its pool is on. One left out has no limit.
 slow() {
     sudo systemctl set-property --runtime virtax-storage.service \
-        "IOWriteBandwidthMax=${1:+$POOL $1}" "IOReadBandwidthMax=${1:+$POOL $1}"
-    [ -z "${1:-}" ] || grep "wbps=$1" "$LIMITS" || fail "the disk is not slow: $(cat "$LIMITS")"
+        "IOReadBandwidthMax=${1:+$POOL $1}" "IOWriteBandwidthMax=${2:+$POOL $2}"
+    [ -z "${1:-}" ] || grep "rbps=$1 wbps=${2:-max}" "$LIMITS" ||
+        fail "the disk is not slow: $(cat "$LIMITS")"
 }
 # Direct writes from several programs at once over a file the point has, and
 # direct reads into memory that held bytes at the point and is let go first: a
@@ -46,7 +50,7 @@ done; usleep 300000'
 count() { awk '{r += $1; w += $2} END {print r + 0, w + 0}' "$@"; }
 under_way() {
     read -r reads writes < <(inside 'cat /sys/block/vd*/inflight' | count)
-    [ "${reads:-0}" -ge 2 ] && [ "${writes:-0}" -ge 2 ]
+    [ "${reads:-0}" -ge 2 ] && { [ "$how" = reads ] || [ "${writes:-0}" -ge 2 ]; }
 }
 held_up() { under_way && sleep 0.3 && under_way; }
 stands() {
@@ -54,13 +58,13 @@ stands() {
     [ "$now" = "$MEMORY" ] || fail "$1: the memory is not the point's"
     disks_stand || fail "$1: the disks are not the point's"
 }
-for how in slow stopped; do
+for how in reads slow stopped; do
     for round in $(seq "$rounds"); do
         inside "$WORK"
-        if [ "$how" = slow ]; then
+        if [ "$how" != stopped ]; then
             # What the host has in its cache needs no disk.
             echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
-            slow 250000
+            if [ "$how" = reads ]; then slow 250000; else slow 250000 250000; fi
             # The storage server takes writes into its own memory until its
             # room for them is full. From then on they wait for the disk.
             until_so 90 held_up || fail "$how $round: held up are only ${reads:-0} reads, ${writes:-0} writes"
@@ -81,7 +85,7 @@ for how in slow stopped; do
         sleep 1.5
         waits=no
         ! kill -0 "$asked" 2>/dev/null || waits=yes
-        if [ "$how" = slow ]; then slow; else sudo kill -CONT "$STORAGE"; fi
+        if [ "$how" != stopped ]; then slow; else sudo kill -CONT "$STORAGE"; fi
         if ! wait "$asked"; then cat "$RUNNER_TEMP/said"; fail "$how $round: the rewind"; fi
         took=$(($(now_ms) - from))
         stands "$how $round"
