@@ -36,6 +36,12 @@ on:
         description: How the programs of a machine proof are linked; fat is as a release is built
         default: "off"
         options: ["off", fat]
+      code:
+        type: string
+        description: The branch or commit whose programs a machine proof runs, if not this one
+      film:
+        type: string
+        description: For film, what film/render.sh is given
 permissions:
   contents: read
 jobs:
@@ -56,6 +62,7 @@ jobs:
       ROUNDS: ${{ inputs.rounds }}
       CPUS: ${{ inputs.cpus }}
       PLAIN: ${{ inputs.plain }}
+      FILM: ${{ inputs.film }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,6 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.code }}
           persist-credentials: false
       - name: Take one step out
         if: inputs.proof == 'machine-mutant'
