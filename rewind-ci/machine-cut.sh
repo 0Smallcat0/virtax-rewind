@@ -1,15 +1,19 @@
 #!/bin/bash
 # A program that has a part in a rewind is killed on the way. Whatever is left
 # undone, the machine never runs with a memory that is not the memory of its
-# disks: it is ended and says why, it went back whole, or it never set out.
+# disks: it is held still until the same rewind is finished, by the worker that
+# began it or by the next one, or it never set out.
 #
-# First with a step held open. Each write of the storage server takes 4 s to
-# return: the VMM has answered that the machine can go back, the first disk is
-# back, and nobody was told. Whichever of the two is killed then, the machine is
-# ended. Or the storage server is stopped, before the VMM has had the end of its
-# queues: with the worker killed the VMM still gets its answer ready and the
-# machine is ended; with the storage server killed no disk was ordered back, and
-# the machine runs on as it was. Then ROUNDS times at any moment.
+# First with a step held open, in each of the places it can be left at:
+# - stopped: the storage server is, before the VMM has had the end of its
+#   queues. With the worker killed the VMM still gets its answer ready, and the
+#   next worker takes the machine back. With the storage server killed no disk
+#   was ordered back, and the machine runs on as it was.
+# - slow: each write of the storage server takes 4 s to return. The first disk
+#   is back, the second is not, and nobody was told.
+# - late: both disks are back, and the VMM is stopped before it is told to take
+#   the memory back.
+# Then ROUNDS times at any moment.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -76,19 +80,11 @@ settled() {
     vx machine get "$M"
     fail "$1: neither stopped nor running after 120 s"
 }
-# It is stopped with a sentence, its vmm is gone, and it starts from its disks.
-ended_well() {
-    local why
-    why=$(said '.calledOff.why // ""')
-    grep -Eq 'so it was ended|does not run on' <<<"$why" || fail "$1: it does not say why it ended: $why"
-    ! sudo pgrep -af virtax-vmm | grep -F "$M" || fail "$1: its vmm still runs"
-    [ -n "${2:-}" ] || echo "$1: $why"
-}
-runs_again() {
+runs_on() {
     systemctl is-active --quiet virtax-worker virtax-storage || sleep 3
     sudo systemctl reset-failed virtax-worker virtax-storage
-    [ "$(said .phase)" = running ] || T=120 soon vx machine start "$M" --wait || fail "$1: it does not start again"
-    until_so 60 inside 'grep -q " /data " /proc/mounts' 2>/dev/null || fail "$1: it does not start from its disks"
+    until_so 60 eval '[ "$(said .phase)" = running ]' || fail "$1: it is not said to run"
+    until_so 60 inside 'grep -q " /data " /proc/mounts' 2>/dev/null || fail "$1: its second disk is gone"
 }
 pid_of() { systemctl show -p MainPID --value "virtax-$1"; }
 point() {
@@ -100,15 +96,26 @@ point() {
     fresh "after-$1" || fail "$1: the machine does not write after the point"
 }
 
-told=0
+# The VMM that runs processors: the spare ones have none.
+vmm_of() {
+    local pid
+    for pid in $(pgrep -x virtax-vmm); do
+        ! cat /proc/"$pid"/task/*/comm 2>/dev/null | grep -q '^virtax-cpu-' || echo "$pid"
+    done
+}
+# How often a unit logged these words since $SINCE.
+logged() { sudo journalctl -u "virtax-$1" --since "@$SINCE" --no-pager -o cat | grep -c "$2" || true; }
 for round in 1 2 3; do
-    for how in "worker stopped" "storage stopped" "worker slow" "storage slow"; do
+    for how in "worker stopped" "storage stopped" "worker slow" "storage slow" "worker late" "storage late"; do
         read -r victim hold <<<"$how"
         name="$victim-$hold-$round"
         what="the storage server $hold, the $victim killed, $round"
+        [ "$hold" != late ] || what="the VMM stopped with the disks back, the $victim killed, $round"
         point "$name"
         [ "$(page)" = "after-$name" ] || fail "$what: the page does not answer"
-        storage=$(pid_of storage)
+        storage=$(pid_of storage) vmm=$(vmm_of)
+        [ "$(wc -w <<<"$vmm")" = 1 ] || fail "$what: not one VMM runs the machine: $vmm"
+        SINCE=$(date +%s)
         if [ "$hold" = stopped ]; then
             sudo kill -STOP "$storage"
         else
@@ -119,39 +126,46 @@ for round in 1 2 3; do
         asked=$!
         until_so 20 eval '! page >/dev/null' || fail "$what: the machine is not held still"
         sleep 2
-        kill -0 "$asked" 2>/dev/null || { cat "$RUNNER_TEMP/said"; fail "$what: the rewind did not wait for the disk"; }
-        # A machine that is to be ended must give no answer from here on.
+        if [ "$hold" = late ]; then
+            sudo kill -STOP "$vmm"
+            until_so 40 eval '[ "$(logged storage "a volume is rewound")" = 2 ]' || fail "$what: the disks do not go back"
+            sleep 1
+        fi
+        kill -0 "$asked" 2>/dev/null || { cat "$RUNNER_TEMP/said"; fail "$what: the rewind did not wait"; }
+        # Whatever answers from here on is what the machine runs on as.
         (while :; do page || true; done) >"$RUNNER_TEMP/pages" &
         asks=$!
         sudo kill -KILL "$(pid_of "$victim")"
+        from=$(now_ms)
         sudo pkill -x strace || true
         [ "$victim" = storage ] || sudo kill -CONT "$storage"
-        ! wait "$asked" || fail "$what: the rewind says that it is done"
-        echo "$what: $(tail -n 1 "$RUNNER_TEMP/said")"
+        [ "$hold" != late ] || sudo kill -CONT "$vmm"
+        rc=0
+        wait "$asked" || rc=$?
+        echo "$what: the command ended with $rc: $(tail -n 1 "$RUNNER_TEMP/said")"
         settled "$what"
+        took=$(($(now_ms) - from))
         kill "$asks"
         wait "$asks" 2>/dev/null || true
+        [ "$(vmm_of)" = "$vmm" ] || fail "$what: another VMM process runs"
+        runs="point-$name"
+        [ "$how" != "storage stopped" ] || runs="after-$name"
+        [ "$OUTCOME" = "$runs" ] || fail "$what: it ran on as $OUTCOME and not as $runs"
+        ! grep -v "^$runs\$" "$RUNNER_TEMP/pages" || fail "$what: it answered otherwise"
         if [ "$how" = "storage stopped" ]; then
-            grep -q 'nothing of the machine went back' "$RUNNER_TEMP/said" || fail "$what: it does not say that nothing went back"
-            [ "$OUTCOME" = "after-$name" ] || fail "$what: it is not as it was: $OUTCOME"
-            ! grep -v "^after-$name\$" "$RUNNER_TEMP/pages" || fail "$what: it answered otherwise"
+            [ "$rc" != 0 ] && grep -q 'nothing of the machine went back' "$RUNNER_TEMP/said" || fail "$what: it does not say that nothing went back"
             echo "$what: it runs on as it was"
-            runs_again "$what"
-            continue
+        else
+            finished="the machine was left on its way back to the point: it is finished"
+            [ "$how" != "storage slow" ] || finished="the machine is halfway back to the point and held still"
+            [ "$how" = "storage late" ] || [ "$(logged worker "$finished")" -gt 0 ] || fail "$what: it was not left on its way"
+            echo "$what: the same rewind was finished, $took ms after the kill, in the same VMM process"
         fi
-        [ ! -s "$RUNNER_TEMP/pages" ] || fail "$what: it ran on: $(sort "$RUNNER_TEMP/pages" | uniq -c | paste -sd ,)"
-        [ "$OUTCOME" = ended ] || fail "$what: it ran on: $OUTCOME"
-        ended_well "$what"
-        runs_again "$what"
-        disks=$(inside 'cat /www/index.html /data/index.html' | paste -sd ' ')
-        echo "$what: started again, its two disks hold $disks"
-        [ "$disks" != "point-$name after-$name" ] || told=$((told + 1))
+        runs_on "$what"
     done
 done
-echo "$told times the first disk was back and the second was not"
-[ "$told" -gt 0 ] || fail "no kill came between a disk and its answer"
 
-back=0 stayed=0 ended=0
+back=0 stayed=0
 for round in $(seq "$rounds"); do
     victim=worker
     [ $((round % 2)) = 0 ] || victim=storage
@@ -166,14 +180,14 @@ for round in $(seq "$rounds"); do
     wait "$asked" || rc=$?
     settled "$what"
     case $OUTCOME in
-    ended) ended=$((ended + 1)); ended_well "$what" quiet ;;
+    ended) fail "$what: it was ended: $(said '.calledOff.why // ""')" ;;
     "point-$round") back=$((back + 1)) ;;
     "after-$round") stayed=$((stayed + 1)); [ "$rc" != 0 ] || fail "$what: said to be back and it is not" ;;
     *) fail "$what: it holds $OUTCOME" ;;
     esac
     echo "$what after $after s: $OUTCOME; the command ended with $rc: $(tail -n 1 "$RUNNER_TEMP/said" | cut -c1-200)"
-    runs_again "$what"
+    runs_on "$what"
 done
-echo "$rounds rounds: $back went back whole, $stayed never set out, $ended were ended"
+echo "$rounds rounds: $back went back whole, $stayed never set out, none was ended"
 only_our_vmms
 echo PROVED machine-cut

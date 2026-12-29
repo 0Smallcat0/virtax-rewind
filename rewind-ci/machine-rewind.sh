@@ -1,7 +1,8 @@
 #!/bin/bash
 # One machine, made with the documented commands, goes back to its point with
 # one command: every block of its disks, its memory and its running programs
-# are the point's, and its id, address, public port and VMM process stay.
+# are the point's, and its id, address, public port and VMM process stay. With
+# a second point taken, it goes to the first of them, and then to the second.
 # What cannot go back is refused, and the machine runs on as it was.
 set -euo pipefail
 source rewind-ci/vx.sh
@@ -103,10 +104,22 @@ refused 'is of the machine' "$OTHER"
 answers kept || fail "a refusal changed the machine"
 LATER=$(vx machine capture "$M" --name later --json | id)
 vx point wait "$LATER"
+inside 'sha256sum </dev/shm/held' >"$out/memory-later.txt"
+inside 'echo later >/www/index.html; echo later >/dev/shm/word; head -c 150000000 /dev/urandom >/dev/shm/held; sync'
+
+echo "== to the earlier of two points, and to the later one again"
+vx machine rewind "$M" "$POINT" || fail "no rewind to the earlier point"
+until_so 10 answers first || fail "at the earlier point: the port does not answer"
+at=$(memory) || fail "at the earlier point: the machine does not answer"
+diff "$out/memory-point.txt" - <<<"$at" || fail "at the earlier point: the memory is not its own"
+disks_stand || fail "the disks are not the earlier point's"
+inside 'echo between >/www/index.html; echo between >/dev/shm/word; head -c 50000000 /dev/urandom >/dev/shm/held; sync'
+vx machine rewind "$M" "$LATER" || fail "no rewind to the later point"
+until_so 10 answers kept || fail "at the later point: the port does not answer"
+at=$(memory) || fail "at the later point: the machine does not answer"
+{ cat "$out/memory-later.txt"; echo kept; } | diff - <(echo "$at") || fail "at the later point: the memory is not its own"
+vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"
 inside 'echo later >/www/index.html'
-refused 'no longer stands on the point' "$POINT"
-answers later || fail "a refusal changed the machine"
-[ "$(inside 'cat /dev/shm/word')" = kept ] || fail "a refusal changed the memory"
 DATA=$(vx disk create 64M --name data --json | id)
 vx disk wait "$DATA"
 said >"$out/machine-unplugged.json"
