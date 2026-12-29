@@ -23,12 +23,9 @@ use anyhow::ensure;
 use virtax_vmm as vmm;
 
 use super::{BackDisk, Target, Unaimed, no_way};
-use crate::link::Order;
 use crate::names::*;
 use crate::state::{Kept, Machine, Region, Saved};
-use crate::work::{
-    Cluster, FREEZING, Hand, HeldRegion, Processes, Shared, blocking, durable, fresh, lock,
-};
+use crate::work::{Cluster, Hand, HeldRegion, Processes, Shared, blocking, durable, fresh, lock};
 
 /// The most memory copied while a machine is held still. One that needs more is
 /// started from the point instead, which copies nothing.
