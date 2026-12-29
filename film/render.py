@@ -50,7 +50,9 @@ class Cast:
     """A recording, and the terminal it is played on. Time only goes on."""
 
     def __init__(self, name, width):
-        with open(os.path.join(HERE, "casts", name + ".cast")) as file:
+        # A take of its own, or made out of a run's files by replay.py.
+        paths = [os.path.join(HERE, of, name + ".cast") for of in ("made", "casts")]
+        with open(next(path for path in paths if os.path.exists(path)), encoding="utf-8") as file:
             head = json.loads(file.readline())
             self.events = [json.loads(line) for line in file]
         self.screen = pyte.Screen(head["width"], head["height"])
@@ -62,7 +64,7 @@ class Cast:
             size -= 1
         self.font = font(size, "DejaVuSansMono.ttf")
         self.cell = self.font.getlength("M")
-        self.line = PANE_H / head["height"] if size < 34 else size * 1.3
+        self.line = min(PANE_H / head["height"], size * 1.3)
         self.image = None
 
     def at(self, time):
@@ -159,8 +161,13 @@ class Scene:
         picture = Image.new("RGB", (WIDTH, HEIGHT), BACK)
         draw = ImageDraw.Draw(picture)
         draw.text((MARGIN, TITLE_Y), self.scene.get("title", ""), TEXT, font(46, "DejaVuSans-Bold.ttf"))
+        room = WIDTH - 2 * MARGIN - 30 - draw.textlength(self.scene.get("run", ""), font(30))
+        assert draw.textlength(self.scene.get("title", ""), font(46, "DejaVuSans-Bold.ttf")) < room, "the title is too long"
+        draw.text((WIDTH - MARGIN - 4, TITLE_Y + 12), self.scene.get("run", ""), DIM, font(30), anchor="ra")
         for (x, width, pane, _, _), head, image in zip(self.panes, heads, images):
             draw.text((x + 4, HEAD_Y), pane["name"], ACCENT, font(32))
+            room = width - 24 - draw.textlength(head, font(32, "DejaVuSansMono.ttf"))
+            assert draw.textlength(pane["name"], font(32)) < room, f"too long: {pane['name']}"
             if head:
                 draw.text((x + width - 4, HEAD_Y), head, WARN, font(32, "DejaVuSansMono.ttf"), anchor="ra")
             picture.paste(image, (x, PANE_Y))
@@ -185,6 +192,7 @@ def main():
     ask.add_argument("--sheet", help="also one picture every 3 s, as sheets SHEET-N.png")
     ask.add_argument("--scene", action="append")
     ask.add_argument("--stills", action="store_true", help="no film, only the sheets")
+    ask.add_argument("--every", type=float, default=3, help="seconds from one picture of the sheets to the next")
     ask = ask.parse_args()
     sys.path.insert(0, HERE)
     import scenes
@@ -196,20 +204,22 @@ def main():
              "-s", f"{WIDTH}x{HEIGHT}", "-r", str(FPS), "-i", "-", "-c:v", "libx264",
              "-preset", "slow", "-crf", "18", "-tune", "animation", "-pix_fmt", "yuv420p",
              "-movflags", "+faststart", ask.out], stdin=subprocess.PIPE)
-    frames, stills = 0, []
+    frames, stills, step = 0, [], round(ask.every * FPS)
     for scene in chosen:
         drawn = Scene(scene())
         count = round(drawn.seconds * FPS)
         print(f"{clock(frames / FPS)}  {scene.__name__}  {drawn.seconds:.1f} s", flush=True)
         for i in range(count):
-            if film or frames % (3 * FPS) == 0:
+            if film or frames % (step) == 0:
                 picture = drawn.frame(i / FPS)
             if film:
                 film.stdin.write(picture.tobytes())
-            if frames % (3 * FPS) == 0:
+            if frames % (step) == 0:
                 stills.append((frames / FPS, picture))
             frames += 1
     print(f"{clock(frames / FPS)}  end")
+    with open(os.path.splitext(ask.out)[0] + "-numbers.txt", "w", encoding="utf-8") as file:
+        file.write(scenes.figures.table())
     if film:
         film.stdin.close()
         if film.wait():

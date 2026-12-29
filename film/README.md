@@ -1,39 +1,43 @@
 # The film
 
-Every terminal in it is a recording made on a hosted GitHub runner. `record.py`
-types into terminals and keeps what they print with its times
-([asciicast](https://docs.asciinema.org/manual/asciicast/v2/) files in
-`casts/`), `render.py` plays the recordings and draws the pictures, and
-`scenes.py` says which part is shown with which caption.
+Every terminal in it is a recording made on a hosted GitHub runner, or the raw
+file of a run played at the times it holds. No number is written by hand:
+`figures.py` works each out of the files in `results/` that the tables of the
+main README are made of, and the render prints them all beside what the README
+says.
 
-| Scene | Recorded in |
+- `record.py` types into terminals and keeps what they print with its times
+  ([asciicast](https://docs.asciinema.org/manual/asciicast/v2/) files in `casts/`).
+- `replay.py` makes such recordings out of the raw files of a run.
+- `scenes.py` says which part is shown with which caption, `render.py` draws it.
+
+| Scene | Made of |
 | --- | --- |
-| A running Linux guest goes back | [52425839855](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52425839855), AMD EPYC 7763 |
-| The guest wipes its own disk | [52427777257](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52427777257), AMD EPYC 9V74 |
-| Back to the same point, as often as it goes | [52425839855](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52425839855), AMD EPYC 7763 |
-| The fuzzer finds a bug again | [52426194572](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52426194572), Xeon Platinum 8573C |
-| How it is known to be right | the files of [52402672197](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402672197) and [52408674124](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52408674124) in `results/`, read in 52425839855 |
+| `vx machine rewind`, on a real server | `results/machine-demo-RUN/demo-1.cast` and `results/machine-rate-RUN/machine-rate.csv` |
+| A running Linux guest goes back to a point (only in the cut without the first scene) | `casts/ticks-*`, run [52425839855](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52425839855) |
+| The guest wipes its own disk | `casts/wipe-*`, run [52427777257](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52427777257) |
+| Back to the same point, as often as it goes | `results/rate-RUN/rate.csv` |
+| A fuzzer finds a bug of the Linux kernel again | `results/fuzz-film-RUN/`: the recordings, `bugs.csv` and `campaign.csv` |
+| How it is known to be right | `results/linux-RUN/`, `results/suite-RUN/`, `results/machine-load-RUN/` |
+
+RUN is the first run of its kind that the README links and that has the file,
+and the newest if it links none. Each scene shows its run at the top right, and
+the last picture lists all of them.
 
 What is not shown as it ran:
 
-- Side by side means one after the other on one runner, drawn together.
-- In the second scene the seconds in which the VMM ends and its files are laid
-  out for `sha256sum` and `e2fsck` are cut.
-- The fuzzer's other side runs at 30 times the speed after 23.5 s, and the
-  lines of `linux.csv` at 28 times; both say so.
-
-The counters give 917 rewinds a second where the main README has 741. There the
-guest's work changes six times and the first rounds after a change are slow;
-here it never changes. The medians, 1.09 and 1.0 ms, are of the same rounds of
-16 pages. A machine that was started is ended in its round here, so its median
-is 30.04 ms; the README's 15.8 ms leaves the end out.
-
-The fuzzer was tried with seeds 1 to 8 for 90 s or up to the first crash
-([seeds.csv](casts/fuzz-seeds.csv)). Four crash on be383effaee3 first, the
-others on 3d2f0cb66c90, which is public and fixed as well. The film shows seed 1,
-recorded again both ways ([bugs.csv](casts/fuzz-bugs.csv)). A crash counts as a
-bug's when Linux 6.6 with nothing but the bug's fix does not have it.
+- Side by side means one after the other on one runner, drawn together. The rate
+  run took the two ways and the numbers of pages by turns; the film puts the
+  rounds of one way and one number of pages one after the other, each as long
+  as it took.
+- The picture is held where a caption needs longer to be read than the recording
+  lasts. The times on the picture are those of the recording.
+- In the scene with the wiped disk the seconds in which the VMM ends and its
+  files are laid out for `sha256sum` and `e2fsck` are cut.
+- Parts that run faster than they did say so above the terminal.
 
 To draw the film again, run the workflow Rewind on this branch with the proof
-`film`. `film-takes` records the shells, the counters and the files again, and
-`film-fuzz` the fuzzer; their recordings go into `casts/`.
+`film`. Its field `film` takes words, all of them optional: `without-machine`
+for the cut without `vx machine rewind`, `from=BRANCH` for the README and the
+results of another branch than main, and `KIND=RUN` for a certain run, such as
+`rate=52402574236`. `film-takes` records the shells of `casts/` again.

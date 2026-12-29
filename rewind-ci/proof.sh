@@ -90,9 +90,6 @@ suite)
 film-takes)
     bash film/takes.sh
     ;;
-film-fuzz)
-    bash film/fuzz.sh
-    ;;
 film)
     bash film/render.sh
     ;;

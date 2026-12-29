@@ -5,7 +5,7 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, rate, build, tests, suite, fuzz, machine, machine-rewind, machine-load, machine-held, machine-demo, machine-rate, machine-mutant, film-takes, film-fuzz, film]
+        options: [a, b, c, d, linux, rate, build, tests, suite, fuzz, machine, machine-rewind, machine-load, machine-held, machine-demo, machine-rate, machine-mutant, film-takes, film]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation, or for machine-mutant a step of rewind-ci/mutate.py
@@ -52,7 +52,7 @@ jobs:
       matrix:
         filter: ${{ fromJSON(inputs.filters) }}
     runs-on: ${{ inputs.host }}
-    timeout-minutes: ${{ inputs.proof == 'fuzz' && 355 || inputs.proof == 'film-fuzz' && 120 || 60 }}
+    timeout-minutes: ${{ inputs.proof == 'fuzz' && 355 || 60 }}
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
@@ -74,7 +74,7 @@ jobs:
           echo "kernel=$(uname -r)" >> "$GITHUB_OUTPUT"
           { uname -a; lscpu; git rev-parse HEAD; } > "$RUNNER_TEMP/results/host.txt"
           # The fuzzer needs no cluster: it loads the module of this tree itself.
-          if [[ " fuzz film-fuzz film " != *" $PROOF "* ]]; then
+          if [[ " fuzz film " != *" $PROOF "* ]]; then
             bash rewind-ci/make-room.sh
             bash rewind-ci/one-server.sh
             grep '^virtax_host ' /proc/modules

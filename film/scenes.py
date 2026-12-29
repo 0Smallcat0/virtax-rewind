@@ -1,21 +1,106 @@
 """The scenes of the film, in order. Each is a function, so that one can be
-swapped or left out alone. Times are taken from the marks of the takes."""
+swapped or left out alone. Times are taken from the recordings and numbers from
+the runs' files (figures.py): none is written here."""
+import csv
 import json
+import math
 import os
 import re
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+import figures
+import replay
+
+HERE = figures.HERE
+# Bugs by the commit that mended them.
+KNOWN_AS = {"be383effaee3": "CVE-2024-26982"}
 
 
 def marks(take):
-    with open(os.path.join(HERE, "casts", take + "-marks.json")) as file:
+    of = "made" if os.path.exists(os.path.join(HERE, "made", take + "-marks.json")) else "casts"
+    with open(os.path.join(HERE, of, take + "-marks.json")) as file:
         return {name: at for at, name in json.load(file)}
 
 
-def events(cast):
-    with open(os.path.join(HERE, "casts", cast + ".cast")) as file:
-        next(file)
-        return [(at, text) for at, _, text in map(json.loads, file)]
+def events(cast, of="casts"):
+    return [(at, text) for at, _, text in figures.cast(os.path.join(HERE, of, cast + ".cast"))[1]]
+
+
+def taken(take):
+    with open(os.path.join(HERE, "casts", "runs.json")) as file:
+        return "run {}, {}".format(*json.load(file)[take])
+
+
+def of(run):
+    return f"run {run.number}, {run.cpu}"
+
+
+def slowly(steps, end):
+    """Plays a recording at its own speed and holds the picture where a caption
+    needs longer to be read. `steps` are (time, seconds at least, caption)."""
+    way, captions, film = [], [], 0.0
+    for (begin, least, caption), until in zip(steps, [s[0] for s in steps[1:]] + [end]):
+        # The picture held is the one just before the next step.
+        until = max(begin, until - 0.001)
+        captions.append([film, caption])
+        way.append([begin, until, 1])
+        held = max(0.0, least - (until - begin))
+        if held:
+            way.append([until, until + held, 0])
+        film += until - begin + held
+    return way, captions
+
+
+def shop():
+    """`vx machine rewind` on a real server."""
+    run, rate, where = figures.run("machine-demo", "demo-1.cast"), figures.MachineRate(), "shop"
+    said = events("demo", "made")
+    whole, places = "", []
+    for at, text in said:
+        places.append((len(whole), at))
+        whole += text
+
+    def when(words, after=0):
+        """The time at which these words came, and where they end."""
+        match = re.compile(words).search(whole, after)
+        return next(at for begin, at in reversed(places) if begin <= match.start()), match.end()
+
+    begin, _ = when("# A shop")
+    point, _ = when("# A point")
+    sells, _ = when("# It goes on selling")
+    lost, _ = when(r"\$\S* vx machine exec \$M -- \\\s+sh -c \"rm")
+    back, place = when("# Back to the point")
+    done, place = when("is back at the point", place)
+    again, place = when(r"\$\S* curl", place)
+    same, _ = when(r"\$\S* vx machine get", place)
+    held = re.search(r"held still for ([\d.]+) ms", whole)[1]
+    right = re.search(r"(\d+) ms from the command", whole)[1]
+    took = re.search(r"(\d+) ms for the command", whole)
+    figures.shown(where, "held still, ms", held, run, "demo-1.cast", f"held still for {held} ms")
+    figures.shown(where, "ms to the shop's right answer", right, run, "demo-1.cast", f"{right} ms from the command")
+    if took:
+        figures.shown(where, "ms for the command", took[1], run, "demo-1.cast", f"{took[1]} ms for the command")
+    rate.note(where)
+    command = f"The command took {took[1]} ms, and the machine" if took else "The machine"
+    way, captions = slowly([
+        (begin, 5.5, "A shop in one machine of a Virtax server: Postgres and a web server\n"
+                     "behind a public port. curl asks from outside of the server."),
+        (point, 4, "A point is taken while it runs: its memory and its disk at one instant."),
+        (sells, 4, "It goes on selling."),
+        (lost, 5.5, "Somebody deletes the files of the database, and kills it.\nThe shop is broken."),
+        (back, 2, "One command, for the same machine."),
+        (done, 6.5, f"{command} was held still for {held} ms.\n"
+                    f"{right} ms after the command the shop gave its right answer again."),
+        (again, 4.5, "The same address, with the rows of the point. The shop goes on selling."),
+        (same, 8, "The same machine. Its id, address and public port were never let go.\n"
+                  f"With a small web server, {rate.times} times each: the right answer after {rate.median('rewind')} ms\n"
+                  f"in the median, and after {rate.median('start')} ms from a new machine, as Virtax v0.1.25 does it."),
+    ], said[-1][0] + 0.5)
+    return {
+        "title": "vx machine rewind, on a real server",
+        "run": of(run),
+        "panes": [{"name": "the shop's machine, by vx and curl", "cast": "demo", "way": way}],
+        "captions": captions,
+    }
 
 
 def goes_back():
@@ -26,7 +111,8 @@ def goes_back():
     tick = next(text for at, text in events("ticks-guest") if at > after and "tick" in text)
     held = int(tick.split()[1]) - 1
     return {
-        "title": "A running Linux guest goes back to a point of its past",
+        "title": "A running Linux guest goes back to a point",
+        "run": taken("ticks"),
         "panes": [
             {"name": "guest: its shell, over vsock", "cast": "ticks-guest", "way": way},
             {"name": "host: the VMM the guest runs in", "cast": "ticks-host", "way": way},
@@ -49,6 +135,7 @@ def wiped():
     on = lambda name, more=0: m[name] - begin + more
     return {
         "title": "The guest wipes its own disk",
+        "run": taken("wipe"),
         "panes": [
             {"name": "guest", "cast": "wipe-guest", "way": way},
             {"name": "host", "cast": "wipe-host", "way": way},
@@ -69,94 +156,147 @@ def wiped():
 
 
 def counters():
-    def pane(name, side):
-        said = events(f"counter-{side}-{side}")
-        begin = next(at for at, text in said if "clock" in text)
-        end = next(at for at, text in said if "median" in text)
-        return {"name": name, "cast": f"counter-{side}-{side}", "way": [[begin, end, 1], [end, end + 4, 0]]}
+    rate, where = figures.Rate(), "counters"
+    rate.note(where)
+    begins, _ = replay.schedule(rate)
+    way, captions, film, fast = [], [], 0.0, []
+    for pages, begin in zip(rate.pages, begins):
+        longest = max(sum(rate.times(side, pages, "wrote")) for side in ("rewind", "start"))
+        speed = 1 if longest <= 7 else math.ceil(longest / 6)
+        if speed > 1:
+            fast.append([film, f"{pages:,} pages a round, at {speed} times the speed."])
+        way += [[begin, begin + longest, speed], [begin + longest, begin + longest + replay.GAP, 1]]
+        film += longest / speed + replay.GAP
+    way.append([way[-1][1], way[-1][1] + 5.5, 0])
+    row = lambda values: ", ".join(values[:-1]) + " and " + values[-1]
+    last = f"Rounds a second: {row(rate.ways['rewind'])} against {row(rate.ways['start'])}."
+    if rate.with_disk:
+        last += (f"\nUntil the disk has answered as well: {row(rate.disk['rewind'])}"
+                 f" against {row(rate.disk['start'])}.")
     return {
         "title": "Back to the same point, as often as it goes",
-        "panes": [pane("this work", "rewind"), pane("as Virtax v0.1.25 does it", "start")],
+        "run": of(rate.run),
+        "panes": [{"name": name, "cast": f"rate-{side}", "way": way}
+                  for name, side in (("rewind in place", "rewind"),
+                                     ("started from the point, as v0.1.25 does", "start"))],
         "captions": [
-            [0, "One runner, one side after the other, shown together in real time.\n"
-                "A round: a 512 MiB Linux guest is at the point again and has written 16 pages."],
-            [7.5, "A machine that was started is also ended in its round. Here the guest's work never\n"
-                  "changes; in the README's run it does, six times: 741 against 32 a second."],
+            [0, "Every round of the README's rate run, at the time it took. A round: a Linux guest\n"
+                "is back at the point and has written its pages; a machine started is also ended in it."],
+            *fast,
+            [film - replay.GAP, last],
         ],
     }
 
 
 def found():
-    def crash(side):
-        said = events(f"fuzz-{side}")
-        begin = next(at for at, text in said if "clock" in text)
-        at, text = next((at, text) for at, text in said if "crashed" in text)
-        inputs = int(re.search(r"inputs +(\d+)", text)[1])
-        return begin, at, inputs, float(re.search(r"clock +([\d.]+)", text)[1])
-    begin, back, inputs, soon = crash("rewind")
-    start, crashed, same, late = crash("start")
-    assert inputs == same
-    # Real time until the rewinding side is there and its caption is read.
-    real, fast = back - begin + 6, 30
-    there = real + (crashed - start - real) / fast
+    run, where = figures.run("fuzz-film", "*.cast"), "found"
+    bugs, sides = run.rows("bugs.csv"), {}
+    for row in bugs:
+        side = re.search(r"-(rewind|start)-(\d+)$", row["name"])
+        sides.setdefault((row["execution"], row["fix"]), {})[side[1]] = row
+        seed = side[2]
+    both = [pair for pair in sides.values() if len(pair) == 2]
+    pair = max(both, key=lambda pair: float(pair["start"]["seconds"]))
+    inputs, fix = int(pair["rewind"]["execution"]), pair["rewind"]["fix"][:12]
+    soon, late = (float(pair[side]["seconds"]) for side in ("rewind", "start"))
+
+    def said(seconds, side):
+        """As the README writes it, if it has this time."""
+        ways = [f"{seconds:.{n}f} s" for n in (1, 2, 0)]
+        words = next((w for w in ways if figures.in_readme(w)), ways[0])
+        return figures.shown(where, f"{fix} found, {side}", words, run, "bugs.csv", words)
+
+    quick, slow = said(soon, "rewind"), said(late, "start")
+    figures.shown(where, "at input", f"{inputs:,}", run, "bugs.csv", f"{inputs:,}")
+    for row in run.rows("campaign.csv"):
+        figures.shown(where, f"{row['name']}: inputs a second; longest input {int(row['longest_us']) / 1e3:.0f} ms; "
+                      f"hangs {row.get('hangs', 'not in the file')}", row["per_second"], run, "campaign.csv")
+    lead, real = 6, max(8, soon + 7)
+    fast = max(1, math.ceil((late - real) / 13))
+    there = lead + real + (late - real) / fast
     return {
-        "title": "What it is for: a fuzzer finds a bug of the Linux kernel again",
+        "title": "A fuzzer finds a bug of the Linux kernel again",
+        "run": of(run),
         "panes": [
-            {"name": "this work", "cast": "fuzz-rewind",
-             "way": [[begin, back, 1], [back, back + there + 7 - (back - begin), 0]]},
-            {"name": "started from the point each time", "cast": "fuzz-start",
-             "way": [[start, start + real, 1], [start + real, crashed, fast], [crashed, crashed + 7, 0]]},
+            {"name": "rewind in place", "cast": "fuzz-rewind", "clock": 0,
+             "way": [[0, lead, 0], [0, soon, 1], [soon, soon + there + 7 - lead - soon, 0]]},
+            {"name": "a machine started for each input", "cast": "fuzz-start", "clock": 0,
+             "way": [[0, lead, 0], [0, real, 1], [real, late, fast], [late, late + 7, 0]]},
         ],
         "captions": [
             [0, "Each input is a mutated squashfs image that a Linux 6.6 guest mounts and reads.\n"
-                "Then the guest goes back to the point. One runner, the same seed on both sides."],
-            [9, "The two sides ran one after the other and are shown together in real time.\n"
-                "Both get the same inputs in the same order."],
-            [back - begin, f"Input {inputs:,} crashes the kernel, after {soon:.1f} s. The bug is public and fixed:\n"
-                           "be383effaee3, \u201cSquashfs: check the inode number is not the invalid value of zero\u201d."],
-            [real, f"The other side goes on at {fast} times the speed; its clock is the real one.\n"
-                   "Linux 6.6 with only that fix takes the same input without the crash."],
-            [there, f"The same input, the same crash: {late:.1f} s against {soon:.1f} s. The bug is CVE-2024-26982.\n"
-                    "Eight seeds were tried; four of them, this one too, crash on this bug first."],
+                "Then the guest goes back to the point. The two ways ran one after the other\n"
+                f"on one runner, with the same seed ({seed}) and so the same inputs."],
+            [lead + soon, f"Input {inputs:,} crashes the kernel, after {quick}. The bug is public and fixed:\n"
+                          f"{fix}, \u201c{pair['rewind']['subject']}\u201d."],
+            [lead + real, f"The other way goes on, at {fast} times the speed; its clock is the real one."],
+            [there, f"The same input, the same crash: after {slow} against {quick}."
+                    + (f"\nThe bug is {KNOWN_AS[fix]}." if fix in KNOWN_AS else "")],
         ],
     }
 
 
 def known():
-    m = marks("files")
+    m, where = marks("files"), "known"
+    run, suite = replay.linux(), figures.run("suite", "suite-tree-1.log")
+    names = ["round", "phase"]
+    with open(run.file("linux.csv"), newline="") as file:
+        rows = [dict(zip(names, row)) | {"since": row[-1]} for row in csv.reader(file)]
+    plain = sum(r["phase"] == "plain" for r in rows)
+    for value, what in ((len(rows), "rewinds"), (len(rows) - plain, "compared"), (plain, "not compared")):
+        figures.shown(where, what, f"{value:,}", run, "linux.csv", f"{value:,}")
+    passed = re.findall(r"(\d+) passed; 0 failed", figures.read(suite.file("suite-tree-1.log")))[-1]
+    figures.shown(where, "tests of the module", passed, suite, "suite-tree-1.log", f"{passed} of {passed}")
+    seconds, whole = m["end"] - m["begin"], int(rows[-1]["since"]) / 1e9
+    captions = [
+        [0, f"{len(rows):,} of {len(rows):,} rewinds of a Linux guest: {len(rows) - plain:,} with every page, every saved\n"
+            f"field and every sector compared, then {plain:,} without a comparison."],
+        [m["mutation"] - m["begin"],
+         "With the release of the written pages taken out, or the disk's way back,\n"
+         "the same proof fails in its first round."],
+        [m["suite"] - m["begin"], f"The kernel module's own suite: {passed} of {passed} tests pass."],
+    ]
+    if "load" in m:
+        load = figures.run("machine-load", "machine-load.txt")
+        rounds = len(load.rows("machine-load.csv"))
+        assert f"{rounds} rewinds in the middle of work, none missed" in figures.read(load.file("machine-load.txt"))
+        figures.shown(where, "rewinds of a machine at work", f"{rounds:,}", load, "machine-load.csv",
+                      f"{rounds:,} of {rounds:,}")
+        captions.append([m["load"] - m["begin"],
+                         f"vx machine rewind on a server, with Postgres at work: {rounds:,} of {rounds:,} right."])
     return {
         "title": "How it is known to be right",
+        "run": of(run),
         "panes": [
             {"name": "linux.csv, line by line", "cast": "proof", "clock": 0,
-             "way": [[0, 558.46, 28]]},
+             "way": [[0, whole + 0.1, math.ceil(whole / (seconds - 2))]]},
             {"name": "the raw files in the repository", "cast": "files-files",
              "way": [[m["begin"], m["end"], 1]]},
         ],
-        "captions": [
-            [0, "7,200 of 7,200 rewinds of a Linux guest: 2,200 with every page, every saved field\n"
-                "and every sector compared, then 5,000 without a comparison."],
-            [m["mutation"] - m["begin"],
-             "With the release of the written pages taken out, or the disk's way back,\n"
-             "the same proof fails in its first round."],
-            [m["suite"] - m["begin"], "The kernel module's own suite: 123 of 123 tests pass."],
-        ],
+        "captions": captions,
     }
 
 
 def end():
+    proof = "machine-demo" if figures.WITH_MACHINE else "linux"
+    seen = {}
+    for scene in FILM[:-1]:
+        for number in re.findall(r"run (\d+)", scene().get("run", "")):
+            seen[number] = True
+    for row in figures.SHOWN:
+        seen[re.search(r"-(\d+)/", row[3])[1]] = True
     return {
         "seconds": 9,
         "title": "Rewind in place for Virtax",
         "card": [
             (72, "accent", "github.com/0Smallcat0/virtax-rewind"),
             (46, "text", "Run a proof on a hosted runner, from a fork:"),
-            (46, "text", "Actions  >  Rewind  >  Run workflow  >  proof: linux"),
-            (40, "dim", "README.md has the measurements, each with its run and its raw files.\n"
+            (46, "text", f"Actions  >  Rewind  >  Run workflow  >  proof: {proof}"),
+            (38, "dim", "README.md has the measurements, each with its run and its raw files.\n"
                         "REWIND.md goes through every field: what puts it back, and what is refused."),
-            (40, "dim", "Everything in this film ran on hosted GitHub runners.\n"
-                        "On the branch film, film/README.md names the run of every scene."),
+            (38, "dim", "Everything in this film ran on hosted GitHub runners, in the runs\n" + ", ".join(seen) + "."),
         ],
     }
 
 
-FILM = [goes_back, wiped, counters, found, known, end]
+FILM = [shop if figures.WITH_MACHINE else goes_back, wiped, counters, found, known, end]

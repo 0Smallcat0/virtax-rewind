@@ -36,15 +36,9 @@ failed=
 for take in film/takes/*.py; do
     name=$(basename "$take" .py)
     [[ -z "${FILTER:-}" || " $FILTER " == *" $name "* ]] || continue
-    if [[ "$name" == counter-* ]]; then
-        export VIRTAX_TRY_ROOT="$guest/root.ext4" VIRTAX_TRY_WORK="$guest/work.ext4"
-    else
-        export VIRTAX_TRY_ROOT="$guest/shell.ext4" VIRTAX_TRY_WORK="$guest/notes.ext4"
-    fi
+    export VIRTAX_TRY_ROOT="$guest/shell.ext4" VIRTAX_TRY_WORK="$guest/notes.ext4"
     export VIRTAX_FILM_SOCKET="$RUNNER_TEMP/$name.sock"
     program shell
-    program counter rewind
-    program counter start
     python3 film/record.py "$take" "$out/$name" || failed="$failed $name"
 done
 quiet_kernel "$since"
