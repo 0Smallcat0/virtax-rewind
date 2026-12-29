@@ -82,6 +82,20 @@ MUTATIONS = {
         "machine-cut",
         "FAILED: the storage server .*, the storage killed, .*: it ran on",
     ),
+    "checkpoint": (
+        "worker/storage/src/engine/layer.rs",
+        "        snapshot.below,\n        &snapshot.extents,\n",
+        "        crate::engine::extents::Below::Next,\n        &snapshot.extents,\n",
+        "machine-kept",
+        "FAILED: with the storage server killed: the disks are not what they were",
+    ),
+    "space": (
+        "worker/bin/src/work/passed_over.rs",
+        "                        link.heard.passed_over(cluster, volume, layer);\n",
+        "                        let _ = layer;\n",
+        "machine-kept",
+        "FAILED: the room of the passed over layers does not come back",
+    ),
 }
 
 
