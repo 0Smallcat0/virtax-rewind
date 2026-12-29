@@ -153,6 +153,17 @@ minix)
         python3 "$here/minix.py" "$samples/version-$kind" "${kind%-*}" "${kind#*-}"
     done
     ;;
+qnx4)
+    for kind in plain extents; do
+        python3 "$here/qnx4.py" "$samples/$kind" "$kind"
+    done
+    ;;
+qnx6)
+    for kind in 512-little-0 512-big-0 1024-little-1 2048-big-0; do
+        # shellcheck disable=SC2086 # KIND is three words
+        python3 "$here/qnx6.py" "$samples/$kind" ${kind//-/ }
+    done
+    ;;
 cramfs)
     image() {
         local name=$1 source=$2

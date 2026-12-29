@@ -1,7 +1,7 @@
 #!/bin/bash
 # A file system of Linux under the fuzzer: an input is a disk, which the kernel
 # mounts and reads. FILTER is "linux", then words of the form key=value:
-#   of=squashfs   or iso9660, erofs, ufs, minix, cramfs, romfs, partitions
+#   of=squashfs   or iso9660, erofs, ufs, minix, cramfs, romfs, qnx4, qnx6, partitions
 #   reset=rewind  or lazy, start; rewind+start runs one and then the other on
 #                 the same runner, the second for no more inputs than the first
 #   seed=1 seconds=600 executions=...

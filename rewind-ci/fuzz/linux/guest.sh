@@ -20,6 +20,7 @@ iso9660) source=fs/isofs/inode.c frees=isofs_free_inode skipped=32768 ;;
 ufs) frees=ufs_free_in_core_inode options=ufstype=44bsd ;;
 minix) source=fs/minix/inode.c frees=minix_free_in_core_inode ;;
 cramfs) source=fs/cramfs/inode.c frees= ;;
+qnx4 | qnx6) source=fs/$of/inode.c ;;
 partitions) source=block/partitions/core.c frees= ;;
 *) exit 2 ;;
 esac
@@ -54,6 +55,11 @@ EOF
         sed -i 's/^\treturn sum;$/\treturn 0;/' "$sums/amiga.c"
         test "$(cat "$sums"/{efi,sun,sgi}.c | grep -c '^	if (0) {$')" = 4
         test "$(grep -c '^	return 0;$' "$sums/amiga.c")" = 1
+    fi
+    if [[ "$of" = qnx6 ]]; then
+        # The same for the sums of the two superblocks.
+        sed -i 's/^\tif (fs32_to_cpu(sbi, sb[12]->sb_checksum) !=$/\tif (0 \&\& fs32_to_cpu(sbi, sb1->sb_checksum) !=/' "$tree/$source"
+        test "$(grep -c '^	if (0 && fs32_to_cpu' "$tree/$source")" = 2
     fi
     # Clang gives each function with counters a section of its own, and what is
     # outside of the kernel's text is no place a stack trace goes through.
