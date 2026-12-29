@@ -1,8 +1,8 @@
 #!/bin/bash
 # The module's own suite on the module of v0.1.25 and on this tree's, one after
 # the other on one runner. What counts is a test that fails here and
-# passes there, and any test of back.rs: v0.1.25 has nothing to go back with, so
-# all of them fail there. FILTER runs a part of it, ROUNDS times. With MUTANT a
+# passes there, and any test of back.rs: what it tests is new and in both
+# modules, so it fails in both. FILTER runs a part of it, ROUNDS times. With MUTANT a
 # step of mutate.py is taken out of this tree's module, and a test must say so.
 set -euo pipefail
 out="$RUNNER_TEMP/results"

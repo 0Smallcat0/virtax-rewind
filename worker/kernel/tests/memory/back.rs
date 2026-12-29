@@ -277,8 +277,8 @@ fn in_the_kernel() -> (i64, i64) {
 }
 
 /// A million times back, between two points: pages are laid, laid over and
-/// given back each time. A page kept by every hundredth, or eight bytes by
-/// each, would be seen.
+/// given back each time. A page kept by every twentieth, or eight bytes by
+/// each, would be seen: what else the host has in use moves by less.
 #[test]
 #[ignore = "needs root and the host module loaded"]
 fn a_million_times_back_keep_no_memory_of_the_host() {
