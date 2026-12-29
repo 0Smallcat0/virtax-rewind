@@ -555,7 +555,7 @@ async fn a_stop_or_start_in_the_instant_a_machine_ends_itself_waits_until_its_di
         paused.message()
     );
     let saved = orders
-        .save(Request::new(crate::proto::SaveRequest { point: None }))
+        .save(Request::new(crate::proto::SaveRequest::default()))
         .await
         .expect_err("a machine that is ending is not saved");
     assert!(saved.message().contains("is ending"), "{}", saved.message());

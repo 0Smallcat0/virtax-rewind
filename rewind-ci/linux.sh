@@ -101,7 +101,7 @@ if [[ "${CPUS:-1}" -gt 1 ]]; then
 fi
 mutate no-release "$dir/kept.rs" '/back.dropped += memory.release(from, size.0/d' 20 0 'pages differ in round 1:'
 mutate no-copy "$dir/kept.rs" '/now.copy_from_slice(point);/d' 20 0 'pages differ in round'
-mutate no-devices "$dir/rewind.rs" '/root.rewind(&state.devices)?;/d' 20 0 'transport of .* in round'
+mutate no-devices "$dir/rewind.rs" '/root.rewind(&state.devices, point.index)?;/d' 20 0 'transport of .* in round'
 # The disk's threads are joined only after the memory went back.
 mutate late-join "$dir/rewind.rs" 's/^        self\.park_for_rewind()?;/        self.pause();/; s/^\( *times.pages = back.dropped.*\)$/\1 self.park_for_rewind()?;/' 0 40 'pages differ in round'
 mutate no-wall-clock "$dir/arch/x86_64/state.rs" 's/&& !WALL_CLOCK.contains(&msr.index)//' 20 0 'pages differ in round 1:'
@@ -113,7 +113,7 @@ if grep -qs Y /sys/module/kvm_intel/parameters/enable_apicv /sys/module/kvm_amd/
 else
     mutate one-lapic "$dir/arch/x86_64/state.rs" '/^pub fn rewind_processor/,/^}/{/vcpu.set_lapic/,+1d}' 300 0 'lapic\[0xa0\]'
 fi
-mutate no-disk "$dir/virtio/block.rs" '/^        self.alone()?.rewind()?;/d' 20 0 'the disk differs in round 1:'
+mutate no-disk "$dir/virtio/block.rs" '/^        self.alone()?.rewind(point)?;/d' 20 0 'the disk differs in round 1:'
 # The host's side of the connections stays as it is while the guest's goes back.
 mutate no-connections "$dir/virtio/vsock/mod.rs" '/.go_back(&point.connections);/d' 20 0 'over vsock in round 1:'
 exit "$survived"

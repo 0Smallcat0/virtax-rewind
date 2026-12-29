@@ -44,8 +44,8 @@ pub trait Function: Send {
     fn keep_writes(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
-    /// Makes what the backend holds now what [`Function::rewind`] goes back
-    /// to, its queues held.
+    /// Makes what the backend holds now a point [`Function::rewind`] goes
+    /// back to, its queues held.
     fn keep_point(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -56,9 +56,10 @@ pub trait Function: Send {
     /// Lets go of the addresses KVM has of the function, where `device` has
     /// it elsewhere: another function may have been there at the point.
     fn give_way(&mut self, _device: &saved::Device) {}
-    /// Puts a function that has run back as `device` has it. Nothing of it
+    /// Puts a function that has run back as `device` has it, with what its
+    /// backend kept at `point`, by the order they were kept. Nothing of it
     /// runs until [`Function::thaw`].
-    fn rewind(&mut self, _device: &saved::Device) -> anyhow::Result<()> {
+    fn rewind(&mut self, _device: &saved::Device, _point: usize) -> anyhow::Result<()> {
         anyhow::bail!("{} cannot go back to a point", self.label().shown())
     }
     fn thaw(&mut self);
@@ -599,7 +600,7 @@ impl Root {
             .try_for_each(|function| function.keep_writes())
     }
 
-    /// Has every disk go back to what it is now, the functions held.
+    /// Has every disk keep what it is now as a point, the functions held.
     pub fn keep_point(&mut self) -> anyhow::Result<()> {
         self.functions()
             .try_for_each(|function| function.keep_point())
@@ -614,10 +615,10 @@ impl Root {
     }
 
     /// Puts the functions back as `devices` has them, each in the slot it
-    /// has, though they have run since: they are quiesced, and start again at
-    /// the thaw. Every function that moved lets go of its addresses before
+    /// has, though they have run since, and what they keep themselves as it was
+    /// at `point`: they are quiesced, and start again at the thaw. Every function that moved lets go of its addresses before
     /// any takes its own back.
-    pub fn rewind(&mut self, devices: &[saved::Device]) -> anyhow::Result<()> {
+    pub fn rewind(&mut self, devices: &[saved::Device], point: usize) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.held == 0 && self.owed == 0 && self.functions().count() == devices.len(),
             "the machine's devices are not those of the point"
@@ -637,7 +638,7 @@ impl Root {
             function.give_way(device);
         }
         for (function, device) in pairs {
-            function.rewind(device)?;
+            function.rewind(device, point)?;
         }
         Ok(())
     }

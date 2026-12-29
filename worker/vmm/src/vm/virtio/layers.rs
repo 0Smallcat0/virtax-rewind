@@ -1,14 +1,17 @@
 //! What a machine reads and writes as a disk: a file, and over it, for a
 //! machine that goes back to a point, what it wrote, kept in memory. The
-//! file is then never written. One layer has the writes from before the
-//! point and one those since; going back empties the second. Each layer is a
-//! file in memory as long as the disk, with one bit a sector that says
-//! whether the layer has the sector, so that what it does not have is read
-//! from below, whatever its file holds there.
+//! file is then never written. Each point has a layer of the writes up to it,
+//! over that of the point the machine had come from, and one more layer has
+//! the writes since; going back empties that one and puts it over the
+//! point's. Each layer is a file in memory as long as the disk, with one bit
+//! a sector that says whether the layer has the sector, so that what it does
+//! not have is read from below, whatever its file holds there.
 use std::fs::File;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::Context as _;
 
 use super::block::SECTOR;
 
@@ -18,7 +21,8 @@ use super::block::SECTOR;
 pub struct Disk {
     base: File,
     length: u64,
-    point: Option<Layer>,
+    /// One for each point, in the order they were taken.
+    points: Vec<Layer>,
     since: Option<Layer>,
 }
 
@@ -27,7 +31,7 @@ impl Disk {
         Ok(Self {
             length: base.metadata()?.len(),
             base,
-            point: None,
+            points: Vec::new(),
             since: None,
         })
     }
@@ -47,21 +51,23 @@ impl Disk {
         Ok(())
     }
 
-    /// Makes the disk as it is now the one [`Self::rewind`] goes back to.
+    /// Makes the disk as it is now one [`Self::rewind`] goes back to.
     pub fn keep_point(&mut self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.since.is_some() && self.point.is_none(),
-            "the disk keeps no writes, or has a point"
-        );
-        let fresh = Layer::new(self.length)?;
-        self.point = self.since.replace(fresh);
+        let since = self.since.as_mut().context("the disk keeps no writes")?;
+        let mut fresh = Layer::new(self.length)?;
+        fresh.over = Some(self.points.len());
+        self.points.push(std::mem::replace(since, fresh));
         Ok(())
     }
 
-    /// Drops every write since the point: how many sectors had one.
-    pub fn rewind(&mut self) -> anyhow::Result<u64> {
-        anyhow::ensure!(self.point.is_some(), "the disk has no point");
-        Ok(self.since.as_mut().map_or(0, Layer::clear))
+    /// Makes the disk what it was at `point`, by the order they were taken,
+    /// which every other point stays as well. How many sectors written since
+    /// the last way back or point were dropped.
+    pub fn rewind(&mut self, point: usize) -> anyhow::Result<u64> {
+        anyhow::ensure!(point < self.points.len(), "the disk has no such point");
+        let since = self.since.as_mut().context("the disk keeps no writes")?;
+        since.over = Some(point);
+        Ok(since.clear())
     }
 
     /// The file that has the bytes from `offset` on, and how many of the
@@ -69,12 +75,14 @@ impl Disk {
     pub fn source(&self, offset: u64, length: usize) -> (&File, usize) {
         let first = offset / SECTOR;
         let mut end = (offset + length as u64).div_ceil(SECTOR);
-        for layer in [&self.since, &self.point].into_iter().flatten() {
+        let mut next = self.since.as_ref();
+        while let Some(layer) = next {
             let (held, sectors) = layer.run(first, end);
             end = first + sectors;
             if held {
                 return (&layer.file, piece(offset, length, end));
             }
+            next = layer.over.map(|point| &self.points[point]);
         }
         (&self.base, piece(offset, length, end))
     }
@@ -131,6 +139,9 @@ fn piece(offset: u64, length: usize, end: u64) -> usize {
 
 struct Layer {
     file: File,
+    /// The point whose layer has what this one has not; none for the disk's
+    /// own file.
+    over: Option<usize>,
     /// One bit a sector: whether the layer has it.
     held: Vec<AtomicU64>,
     /// One bit a word of `held`: whether any bit of it may be set, so that
@@ -158,6 +169,7 @@ impl Layer {
         let touched = words(held.len());
         Ok(Self {
             file,
+            over: None,
             held,
             touched,
         })

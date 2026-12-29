@@ -1,13 +1,16 @@
-//! A machine that has run goes back to a point of its own, in the vmm that
-//! runs it. [`Session`] is a local, single-owner VM whose disks are kept here;
-//! its owner must also serialize module control operations on its region. A
-//! worker's machine ([`Back`]) goes back with the disks its storage server
-//! puts back: the worker holds the machine, has both done and lets it run.
+//! A machine that has run goes back to any point of its own, and from there to
+//! a later one again, in the vmm that runs it. [`Session`] is a local,
+//! single-owner VM whose disks are kept here; its owner must also serialize
+//! module control operations on its region. A worker's machine ([`Back`]) goes
+//! back with the disks its storage server puts back: the worker holds the
+//! machine, has both done and lets it run.
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, ensure};
 use virtax_host_module::{Control, Memory, MemoryLayerName, MemoryName, PAGE, RegionName};
+use virtax_machine::Machine;
 
 use super::{
     Backing, Built, How, Setup, Shape, Vm, Wanted, arch, comeback, hotplug, kept, lock, memory,
@@ -48,6 +51,9 @@ struct Source {
 }
 
 struct Point {
+    /// Which it is of the points whose disks are kept here, by the order they
+    /// were taken; nothing looks at it for a worker's machine.
+    index: usize,
     state: saved::State,
     clocks: arch::Still,
     /// What the machine was told on its registers and had not read, which a
@@ -63,8 +69,11 @@ struct Point {
 pub struct Session {
     vm: Vm,
     source: Source,
-    /// With the layer the memory's writes since the point are in.
-    point: Option<(Point, MemoryLayerName)>,
+    /// Each with the memory's layer that has what was written last before it.
+    points: Vec<(Point, MemoryLayerName)>,
+    /// The layer the memory's writes are in now.
+    own: MemoryLayerName,
+    /// Of the last point.
     kept: kept::Kept,
     failed: bool,
 }
@@ -140,7 +149,8 @@ impl Session {
         Ok(Self {
             vm,
             source,
-            point: None,
+            points: Vec::new(),
+            own: row.own,
             kept: kept::Kept::of(shape.size),
             failed: false,
         })
@@ -157,10 +167,10 @@ impl Session {
         self.vm.connector()
     }
 
-    /// The caller chooses a new layer name. Exactly one point per session.
-    /// Refused while a device waits for its driver to reset it or is of a
-    /// kind that cannot go back: the machine then runs on, and may be asked
-    /// again.
+    /// Takes a point, the next in their order, from 0. The caller chooses a new
+    /// layer name for what the machine writes from now on. Refused while a
+    /// device waits for its driver to reset it or is of a kind that cannot go
+    /// back: the machine then runs on, and may be asked again.
     pub fn capture(&mut self, own: MemoryLayerName) -> anyhow::Result<()> {
         self.capture_with(own, |_| Ok(()))
     }
@@ -170,10 +180,7 @@ impl Session {
         own: MemoryLayerName,
         parked: impl FnOnce(&Vm) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
-        ensure!(
-            !self.failed && self.point.is_none(),
-            "session already held a point or failed"
-        );
+        ensure!(!self.failed, "a failed session takes no point");
         self.failed = true;
         self.vm.park_for_rewind()?;
         let fit = self.vm.goes_back(Disks::Here);
@@ -195,17 +202,21 @@ impl Session {
         let cache = self.vm.cache_ranges()?;
         self.vm.continue_from(&clocks)?;
         let point = Point {
+            index: self.points.len(),
             state,
             clocks,
             hotplug,
             presence,
             cache,
         };
-        self.point = Some((point, own));
+        self.points
+            .push((point, std::mem::replace(&mut self.own, own)));
+        self.kept.forget();
         self.failed = false;
         Ok(())
     }
 
+    /// Goes back to the last point.
     pub fn rewind(&mut self) -> anyhow::Result<Times> {
         self.rewind_as(Mode::default())
     }
@@ -214,17 +225,46 @@ impl Session {
         self.checked(mode, |_, _| Ok(()))
     }
 
+    /// Goes to the point `to`, by the order they were taken, whichever the
+    /// machine came from: every other point stays as it is.
+    pub fn rewind_to(&mut self, to: usize, mode: Mode) -> anyhow::Result<Times> {
+        self.checked_to(to, mode, |_, _| Ok(()))
+    }
+
+    fn last(&self) -> Option<&Point> {
+        self.points.last().map(|(point, _)| point)
+    }
+
     fn checked(
         &mut self,
         mode: Mode,
         verify: impl FnOnce(&Vm, &Point) -> anyhow::Result<()>,
     ) -> anyhow::Result<Times> {
+        let last = self.points.len().checked_sub(1);
+        self.checked_to(last.context("capture a point first")?, mode, verify)
+    }
+
+    fn checked_to(
+        &mut self,
+        to: usize,
+        mode: Mode,
+        verify: impl FnOnce(&Vm, &Point) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Times> {
         ensure!(!self.failed, "a failed session cannot resume");
-        let (point, own) = self.point.as_ref().context("capture a point first")?;
+        let (point, layer) = self.points.get(to).context("no such point")?;
+        // What the machine wrote since the last point, and only that, is in
+        // its own layer: that way back has less to do.
+        let earlier = (to + 1 < self.points.len()).then_some(layer);
         self.failed = true;
-        let times = self
-            .vm
-            .rewind(&self.source, point, own, &mut self.kept, mode, verify)?;
+        let times = self.vm.rewind(
+            &self.source,
+            point,
+            &self.own,
+            earlier,
+            &mut self.kept,
+            mode,
+            verify,
+        )?;
         self.failed = false;
         Ok(times)
     }
@@ -284,11 +324,14 @@ impl Vm {
         Ok(())
     }
 
+    /// `earlier`: the layer to go back to, for a point that is not the last.
+    #[allow(clippy::too_many_arguments, reason = "all of it the session's")]
     fn rewind(
         &mut self,
         source: &Source,
         point: &Point,
         own: &MemoryLayerName,
+        earlier: Option<&MemoryLayerName>,
         kept: &mut kept::Kept,
         mode: Mode,
         verify: impl FnOnce(&Vm, &Point) -> anyhow::Result<()>,
@@ -304,13 +347,22 @@ impl Vm {
         self.runs_no_machine()?;
         self.put_back(point, &source.out, &mut times, || {
             let held = source.check(own)?;
-            let back = kept.back(
-                &source.control,
-                &source.region,
-                &source.memory,
-                &self.maker.guest,
-                held,
-            )?;
+            let back = match earlier {
+                Some(layer) => {
+                    kept.forget();
+                    kept::Back {
+                        dropped: source.memory.back(layer)??,
+                        copied: 0,
+                    }
+                }
+                None => kept.back(
+                    &source.control,
+                    &source.region,
+                    &source.memory,
+                    &self.maker.guest,
+                    held,
+                )?,
+            };
             source.check(own)?;
             Ok(back)
         })?;
@@ -358,7 +410,7 @@ impl Vm {
         let start = Instant::now();
         {
             let mut root = lock(&self.root);
-            root.rewind(&state.devices)?;
+            root.rewind(&state.devices, point.index)?;
             root.set_address(legacy.pci_address);
         }
         self.hotplug.note_again(&point.hotplug);
@@ -403,18 +455,22 @@ pub enum Disks {
     Served,
 }
 
-/// The last point taken of a worker's machine, by its name, and what
-/// speaks against going back to it.
-struct Aim {
-    name: String,
+/// A point taken of a worker's machine.
+struct Kept {
+    /// The point, or what speaks against going back to it.
     point: Result<Point, String>,
+    /// What the machine had.
+    had: Machine,
 }
+
+/// The points kept of a worker's machine, by their names.
+type Points = BTreeMap<String, Kept>;
 
 /// What a worker's machine goes back with.
 pub struct Back {
     giver: Arc<memory::Giver>,
     out: serial::Output,
-    aim: Mutex<Option<Aim>>,
+    points: Mutex<Points>,
 }
 
 impl Back {
@@ -422,12 +478,12 @@ impl Back {
         Self {
             giver,
             out,
-            aim: Mutex::new(None),
+            points: Mutex::default(),
         }
     }
 
-    fn aim(&self) -> std::sync::MutexGuard<'_, Option<Aim>> {
-        self.aim.lock().unwrap_or_else(PoisonError::into_inner)
+    fn points(&self) -> std::sync::MutexGuard<'_, Points> {
+        self.points.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn memory(&self) -> anyhow::Result<&Memory> {
@@ -441,28 +497,27 @@ impl Back {
 }
 
 impl Vm {
-    /// Has the held machine, whose `state` was just taken, go back to what it
-    /// is now when asked for `name`, in place of any point before. A machine
-    /// that cannot is captured all the same: why is said when it is asked.
-    /// Its memory's layer is frozen by the worker before the machine runs.
-    pub fn keep_point(&self, name: &str, state: &saved::State) {
+    /// Has the held machine `had`, whose `state` was just taken, go back to
+    /// what it is now when asked for `name`. A machine that cannot is captured
+    /// all the same: why is said when it is asked. Its memory's layer is frozen
+    /// by the worker before the machine runs.
+    pub fn keep_point(&self, name: &str, state: &saved::State, had: &Machine) {
         let point = self
             .point_now(state)
             .map_err(|error| format!("{error:#}"))
             .inspect_err(
                 |why| tracing::info!(point = %name, %why, "the machine cannot go back to this point"),
             );
-        *self.back.aim() = Some(Aim {
-            name: name.to_owned(),
-            point,
-        });
+        let had = had.clone();
+        self.back
+            .points()
+            .insert(name.to_owned(), Kept { point, had });
     }
 
-    /// Lets go of the point: the machine's memory is about to be frozen again
-    /// or taken elsewhere, so what it wrote since the point is no longer all
-    /// in its own layer.
-    pub fn forget_point(&self) {
-        *self.back.aim() = None;
+    /// Lets go of every point but those of `names`: the others are deleted, or
+    /// the machine's memory is about to be taken elsewhere.
+    pub fn keep_points(&self, names: &[String]) {
+        self.back.points().retain(|name, _| names.contains(name));
     }
 
     fn point_now(&self, state: &saved::State) -> anyhow::Result<Point> {
@@ -476,6 +531,7 @@ impl Vm {
             .clone()
             .context("its clocks are not held, as a machine's that boots by firmware")?;
         Ok(Point {
+            index: 0,
             state: state.clone(),
             clocks,
             hotplug: self.hotplug.noted(),
@@ -501,13 +557,20 @@ impl Vm {
         self.goes_back(Disks::Served)
     }
 
-    /// Whether the paused machine can go back to the point of `name`. Nothing
-    /// of the machine changes, and once this answers none of its devices
-    /// reads or writes its memory or its disks until it is resumed: what a
-    /// queue had taken up is done, and answered in memory.
-    pub fn check_rewind(&self, name: &str) -> anyhow::Result<()> {
-        let aim = self.back.aim();
-        let point = Self::aimed(aim.as_ref(), name)?;
+    /// Whether the paused machine, which is `now`, can go back to the point of
+    /// `name`, its memory to `layers`, one for each region of it: the last each
+    /// had before the point. Nothing of the machine changes, and once this
+    /// answers none of its devices reads or writes its memory or its disks
+    /// until it is resumed: what a queue had taken up is done, and answered in
+    /// memory.
+    pub fn check_rewind(&self, name: &str, layers: &[String], now: &Machine) -> anyhow::Result<()> {
+        let points = self.back.points();
+        let (point, had) = Self::kept(&points, name)?;
+        ensure!(
+            (had.cpus, had.memory, &had.blocks, &had.nets)
+                == (now.cpus, now.memory, &now.blocks, &now.nets),
+            "its processors, memory, disks or nets are not those it had at the point"
+        );
         self.held_whole()?;
         ensure!(
             lock(&self.root).is_as(&point.state.devices),
@@ -521,30 +584,53 @@ impl Vm {
             present == point.state.present,
             "its processors are not those it had at the point"
         );
+        let memory = self.back.memory()?;
+        for layer in Self::layers(layers)? {
+            memory.can_go_back(&layer)?.ok().with_context(|| {
+                format!(
+                    "its memory's layer {} is not there on its own any more: it was \
+                     merged with those over it",
+                    layer.as_str()
+                )
+            })?;
+        }
         Ok(())
     }
 
-    fn aimed<'a>(aim: Option<&'a Aim>, name: &str) -> anyhow::Result<&'a Point> {
-        let aim = aim.context("no point was taken of it since it last started or moved")?;
-        ensure!(
-            aim.name == name,
-            "another point was taken of it since, and it goes back only to the last"
-        );
-        aim.point
+    fn kept<'a>(points: &'a Points, name: &str) -> anyhow::Result<(&'a Point, &'a Machine)> {
+        let kept = points
+            .get(name)
+            .context("this point was not taken of it since it last started, woke or moved")?;
+        let point = kept
+            .point
             .as_ref()
-            .map_err(|why| anyhow::anyhow!("it cannot go back to this point: {why}"))
+            .map_err(|why| anyhow::anyhow!("it cannot go back to this point: {why}"))?;
+        Ok((point, &kept.had))
     }
 
-    /// Takes the paused machine back to the point of `name`, its disks aside,
-    /// and leaves it paused. A machine this fails on is part of the point and
-    /// part not, and must not run again.
-    pub fn go_back(&self, name: &str, boot: &Boot) -> anyhow::Result<Times> {
-        let aim = self.back.aim();
-        let point = Self::aimed(aim.as_ref(), name)?;
+    fn layers(names: &[String]) -> anyhow::Result<Vec<MemoryLayerName>> {
+        ensure!(!names.is_empty(), "no layer of its memory is named");
+        let layers = names.iter().map(String::as_str);
+        Ok(layers
+            .map(MemoryLayerName::try_from)
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Takes the paused machine to the point of `name`, its disks aside, and
+    /// leaves it paused; every point kept of it, those after this one too, it
+    /// can still go to. A machine this fails on is part of the point and part
+    /// not, and must not run again.
+    pub fn go_back(&self, name: &str, layers: &[String], boot: &Boot) -> anyhow::Result<Times> {
+        let points = self.back.points();
+        let (point, _) = Self::kept(&points, name)?;
         let memory = self.back.memory()?;
+        let layers = Self::layers(layers)?;
         let mut times = Times::default();
         self.put_back(point, &self.back.out, &mut times, || {
-            let dropped = memory.release(0, memory.size().0 / virtax_host_module::PAGE)?;
+            let mut dropped = 0;
+            for layer in &layers {
+                dropped += memory.back(layer)??;
+            }
             Ok(kept::Back { dropped, copied: 0 })
         })?;
         self.tell_gone_back(boot)?;

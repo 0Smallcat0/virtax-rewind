@@ -73,6 +73,9 @@ d)
 linux)
     bash rewind-ci/linux.sh
     ;;
+jumps)
+    bash rewind-ci/jumps.sh
+    ;;
 rate)
     bash rewind-ci/rate.sh
     ;;

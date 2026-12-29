@@ -212,6 +212,7 @@ fn busy(held: &Held) -> proto::Busy {
         why_ended: held.why_ended.clone(),
         faulted: held.faulted,
         going_back: held.going_back.is_some(),
+        going_back_to: held.going_back.clone(),
     }
 }
 
@@ -1554,7 +1555,7 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::SaveRequest>,
     ) -> Result<Response<proto::Saved>, Status> {
-        let point = request.into_inner().point;
+        let proto::SaveRequest { point, points } = request.into_inner();
         self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
@@ -1570,13 +1571,13 @@ impl vmm_server::Vmm for Orders {
                 return Err(wrong_phase(held.phase));
             };
             let started = std::time::Instant::now();
-            vm.forget_point();
+            vm.keep_points(&points);
             let (mut state, mut steps) = vm
                 .save_timed()
                 .map_err(|error| cannot_save(format!("{error:#}")))?;
             if let Some(point) = &point {
                 let keeping = std::time::Instant::now();
-                vm.keep_point(point, &state);
+                vm.keep_point(point, &state, &held.machine);
                 steps.push((String::from("keep"), keeping.elapsed().as_micros()));
             }
             let mut last = std::time::Instant::now();
@@ -1608,7 +1609,11 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::RewindRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        let proto::RewindRequest { point, only_check } = request.into_inner();
+        let proto::RewindRequest {
+            point,
+            only_check,
+            layers,
+        } = request.into_inner();
         self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
@@ -1620,8 +1625,11 @@ impl vmm_server::Vmm for Orders {
             let (Phase::Paused, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
             };
+            if let Some(other) = held.going_back.as_ref().filter(|to| **to != point) {
+                return Err(going_back(other));
+            }
             let started = std::time::Instant::now();
-            vm.check_rewind(&point)
+            vm.check_rewind(&point, &layers, &held.machine)
                 .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
             if only_check {
                 held.going_back = Some(point);
@@ -1629,7 +1637,7 @@ impl vmm_server::Vmm for Orders {
                 shared.publish(&holding);
                 return Ok(Response::new(reply));
             }
-            match vm.go_back(&point, &held.fittings.boot) {
+            match vm.go_back(&point, &layers, &held.fittings.boot) {
                 Ok(times) => {
                     held.going_back = None;
                     // The machine is told to drop its side of these.

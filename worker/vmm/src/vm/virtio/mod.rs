@@ -192,11 +192,12 @@ pub trait Backend: Send {
     fn keep_writes(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
-    /// Makes what the backend holds now what [`Backend::rewind`] goes back to.
+    /// Makes what the backend holds now a point [`Backend::rewind`] goes back
+    /// to, the next in their order.
     fn keep_point(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
-    fn rewind(&mut self) -> anyhow::Result<()> {
+    fn rewind(&mut self, _point: usize) -> anyhow::Result<()> {
         Ok(())
     }
     /// Ends what may still serve the device before a rewind, as a reset does.
@@ -1183,7 +1184,7 @@ impl Transport {
     /// joined what served it) nor when it returns: the queues start at the
     /// thaw, so that nothing writes the machine's memory before the machine
     /// runs.
-    fn rewind(&mut self, device: &saved::Device) -> anyhow::Result<()> {
+    fn rewind(&mut self, device: &saved::Device, point: usize) -> anyhow::Result<()> {
         // A device its driver reset has no queue held, and may have left a
         // thread to end.
         let ended = self.backend.end_for_rewind();
@@ -1199,7 +1200,7 @@ impl Transport {
             let _ = kick.read();
         }
         self.msix.forget_raised();
-        self.backend.rewind()?;
+        self.backend.rewind(point)?;
         let (positions, placed) = self.take_back(device)?;
         let name = &self.label.name;
         anyhow::ensure!(placed, "KVM does not take the notifications of {name} back");
@@ -1308,8 +1309,8 @@ impl Function for Transport {
         }
     }
 
-    fn rewind(&mut self, device: &saved::Device) -> anyhow::Result<()> {
-        Self::rewind(self, device)
+    fn rewind(&mut self, device: &saved::Device, point: usize) -> anyhow::Result<()> {
+        Self::rewind(self, device, point)
     }
 
     fn relocate(&mut self, slot: usize) {

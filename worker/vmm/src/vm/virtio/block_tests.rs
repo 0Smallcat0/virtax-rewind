@@ -132,9 +132,9 @@ fn a_disk_that_a_thread_still_has_is_not_put_back() {
     block.keep_writes().unwrap();
     block.keep_point().unwrap();
     let held = block.disk.clone();
-    assert!(block.rewind().is_err());
+    assert!(block.rewind(0).is_err());
     drop(held);
-    block.rewind().unwrap();
+    block.rewind(0).unwrap();
 }
 
 #[test]

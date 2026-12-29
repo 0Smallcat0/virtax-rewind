@@ -12437,7 +12437,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             let left = STATE_AGAIN.saturating_sub(since.elapsed());
             let why = match tokio::time::timeout(
                 left,
-                running.orders.save(vmm::SaveRequest { point: None }),
+                running.orders.save(vmm::SaveRequest::default()),
             )
             .await
             {

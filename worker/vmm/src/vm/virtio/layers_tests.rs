@@ -65,10 +65,10 @@ fn a_disk_goes_back_to_its_point_again_and_again_and_its_file_is_never_written()
         let mut now = model.clone();
         scribble(&disk, &mut now, &mut random);
         let differ = seen(&disk) != model;
-        let dropped = disk.rewind().unwrap();
+        let dropped = disk.rewind(0).unwrap();
         assert!(!differ || dropped > 0);
         assert!(seen(&disk) == model, "the disk is not the point's");
-        assert_eq!(disk.rewind().unwrap(), 0);
+        assert_eq!(disk.rewind(0).unwrap(), 0);
     }
     let mut base = vec![0; LENGTH];
     disk.base().read_exact_at(&mut base, 0).unwrap();
@@ -83,5 +83,32 @@ fn a_disk_that_keeps_no_writes_writes_its_file_and_goes_back_nowhere() {
     disk.base().read_exact_at(&mut base, 0).unwrap();
     assert!(base == model);
     assert!(disk.keep_point().is_err());
-    assert!(disk.rewind().is_err());
+    assert!(disk.rewind(0).is_err());
+}
+
+#[test]
+fn a_disk_goes_to_any_of_its_points_and_every_point_stays_whole() {
+    let (mut disk, bytes) = disk();
+    let mut random = Random(2);
+    let mut now = bytes.clone();
+    disk.keep_writes().unwrap();
+    let mut points = Vec::new();
+    for round in 0..400 {
+        scribble(&disk, &mut now, &mut random);
+        // Points are also taken after a jump, over what was jumped to.
+        if points.len() < 7 && (points.is_empty() || random.below(8) == 0) {
+            disk.keep_point().unwrap();
+            points.push(now.clone());
+            scribble(&disk, &mut now, &mut random);
+        }
+        let to = random.below(points.len());
+        disk.rewind(to).unwrap();
+        now.clone_from(&points[to]);
+        assert!(seen(&disk) == now, "round {round}: not the point {to}");
+    }
+    assert_eq!(points.len(), 7);
+    assert!(disk.rewind(points.len()).is_err());
+    let mut base = vec![0; LENGTH];
+    disk.base().read_exact_at(&mut base, 0).unwrap();
+    assert!(base == bytes, "the file was written");
 }

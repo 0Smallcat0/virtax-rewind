@@ -2,6 +2,8 @@
 //! is captured as ever, and refuses to go back.
 use std::sync::Arc;
 
+use virtax_machine::Machine;
+
 use super::{Vm, memory, saved, serial};
 use crate::fitting::Boot;
 
@@ -25,15 +27,15 @@ pub struct Times {
 }
 
 impl Vm {
-    pub fn keep_point(&self, _: &str, _: &saved::State) {}
+    pub fn keep_point(&self, _: &str, _: &saved::State, _: &Machine) {}
 
-    pub fn forget_point(&self) {}
+    pub fn keep_points(&self, _: &[String]) {}
 
-    pub fn check_rewind(&self, _: &str) -> anyhow::Result<()> {
+    pub fn check_rewind(&self, _: &str, _: &[String], _: &Machine) -> anyhow::Result<()> {
         anyhow::bail!("a machine goes back to a point on x86-64 hosts only")
     }
 
-    pub fn go_back(&self, name: &str, _: &Boot) -> anyhow::Result<Times> {
-        self.check_rewind(name).map(|()| Times::default())
+    pub fn go_back(&self, _: &str, _: &[String], _: &Boot) -> anyhow::Result<Times> {
+        anyhow::bail!("a machine goes back to a point on x86-64 hosts only")
     }
 }

@@ -62,7 +62,8 @@ struct Point {
 pub struct Vsock {
     shared: Arc<Shared>,
     worker: Option<Worker>,
-    point: Option<Point>,
+    /// In the order they were taken; none is kept of a worker's machine.
+    points: Vec<Point>,
     /// The connections went back with the machine, which has not run since:
     /// both sides of each agree, so the machine is not told to drop its own.
     went_back: bool,
@@ -77,7 +78,7 @@ impl Vsock {
                 listened: std::sync::atomic::AtomicBool::new(false),
             }),
             worker: None,
-            point: None,
+            points: Vec::new(),
             went_back: false,
         })
     }
@@ -102,17 +103,17 @@ impl Vsock {
 
 impl Backend for Vsock {
     fn keep_point(&mut self) -> anyhow::Result<()> {
-        self.point = Some(Point {
+        self.points.push(Point {
             connections: lock(&self.shared.connections).point(),
             listened: self.shared.listened.load(Ordering::Relaxed),
         });
         Ok(())
     }
 
-    fn rewind(&mut self) -> anyhow::Result<()> {
+    fn rewind(&mut self, point: usize) -> anyhow::Result<()> {
         // A machine whose connections are kept by no one is told to drop its
         // own, as one started from a point is.
-        let Some(point) = &self.point else {
+        let Some(point) = self.points.get(point) else {
             lock(&self.shared.connections).reset();
             self.shared.listened.store(false, Ordering::Relaxed);
             return Ok(());

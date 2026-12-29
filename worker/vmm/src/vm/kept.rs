@@ -121,6 +121,16 @@ impl Kept {
         }
     }
 
+    /// Lets go of what was learned: the machine goes on from another point.
+    pub fn forget(&mut self) {
+        self.pages.clear();
+        self.idle.clear();
+        self.learning = false;
+        self.wait = 0;
+        self.then = 1;
+        self.last = 0;
+    }
+
     /// Takes the memory back to the point: every page of it that is not the
     /// point's is either copied over or given back. Nothing else may touch
     /// the memory meanwhile. `held`: how many pages the machine's own layer
