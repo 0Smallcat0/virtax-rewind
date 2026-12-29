@@ -96,21 +96,30 @@ each; the [raw times](results/rate-52402574236/rate.csv) are here.
 | v0.1.25: a machine built beforehand, given the point's state | 6.5 (11.6) | 14.8 (20.4) | 120 (198) |
 | v0.1.25: a machine started from the point | 15.8 (20.8) | 23.0 (27.1) | 127 (204) |
 
-| Such rounds in a second | 16 pages | 512 pages | 8,192 pages |
+| Such rounds in a second, until the pages are written | 16 pages | 512 pages | 8,192 pages |
 | --- | ---: | ---: | ---: |
 | Rewind in place | **741** | **314** | **72** |
 | A machine built beforehand | 45 | 33 | 7 |
 | A machine started | 32 | 26 | 6 |
 
-Two more runs of the same code gave 750, 282 and 89 rewinds a second
+Counted on until the disk has answered a request of the guest as well:
+
+| Rounds in a second, until the disk has answered | 16 pages | 512 pages | 8,192 pages |
+| --- | ---: | ---: | ---: |
+| Rewind in place | **527** | **271** | **68** |
+| A machine built beforehand | 35 | 28 | 7 |
+| A machine started | 28 | 23 | 6 |
+
+Two more runs of the same code gave 750, 282 and 89 rewinds a second, until the
+pages are written
 ([Xeon 8573C](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402558045))
 and 598, 277 and 81
 ([Xeon 6975P-C](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52402605861)),
 against 40, 33 and 9, and 33, 26 and 6 machines started.
 
 A machine that was started has to be ended before the next round, about 15 ms,
-which counts in the second table and not in the first. Building one beforehand
-is in neither.
+which counts in the rounds a second and not in the first table. Building one
+beforehand is in none of them.
 
 Most of a round is not the way back but what follows it: every page the guest
 writes again leaves the guest, faults in the module and is copied, about 15 µs
