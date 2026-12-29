@@ -80,6 +80,10 @@ struct Flags {
     /// How long an input may run.
     #[arg(long, default_value_t = 200)]
     patience_ms: u64,
+    /// Over how many inputs at most the pages the guest writes are gathered,
+    /// before they are asked for and kept.
+    #[arg(long, default_value_t = 128)]
+    gather: u32,
     /// Where the corpus, the crashes and the times go.
     #[arg(long)]
     out: PathBuf,
@@ -208,6 +212,7 @@ pub fn main() -> anyhow::Result<()> {
     };
     let rig = Rig::new(
         guest,
+        flags.gather,
         &before,
         Duration::from_millis(flags.patience_ms),
         runtime.handle().clone(),

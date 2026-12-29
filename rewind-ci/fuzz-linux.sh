@@ -7,22 +7,23 @@
 #   seed=1 seconds=600 executions=...
 #   longer=...    the seconds of the campaigns after the first
 #   at=current    mainline as of the commit below, and not 6.6
+#   gather=128    ask for the pages written after so many inputs at most
 #   exits=no      do not count and time the exits to KVM, which costs a little
 #   check=1       only run the samples and compare rewinds with starts
 set -euo pipefail
 source rewind-ci/fuzz/common.sh
 current=ec4bfec84a86f7dc056c3d44d7bf27e394e2c2d7
 release=6.6 checksum=d926a06c63dd8ac7df3f86ee1ffc2ce2a3b81a2d168484e76b5b389aba8e56d0
-of=squashfs at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' exits=yes
+of=squashfs at=release reset=rewind seed=1 seconds=600 executions='' check='' longer='' gather='' exits=yes
 for word in ${FILTER#linux}; do
-    [[ "$word" =~ ^(of|at|reset|seed|seconds|executions|check|longer|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
+    [[ "$word" =~ ^(of|at|reset|seed|seconds|executions|check|longer|gather|exits)=[a-z0-9+-]+$ ]] || { echo "not a word it knows: $word"; exit 1; }
     declare "$word"
 done
 [[ "$exits" == yes ]] || exits=''
 source rewind-ci/fuzz/sealed.sh
 
 [[ "$of" == squashfs || "$at" == current ]] || { echo "only squashfs has a list of fixes for 6.6"; exit 1; }
-sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools xorriso zisofs-tools erofs-utils attr >/dev/null
+sudo apt-get install -y -q flex bison bc libelf-dev squashfs-tools xorriso erofs-utils attr >/dev/null
 linux="$build/linux"
 mkdir -p "$linux"/{release,current}
 fetch() { curl -fsSL --retry 5 -o "$1" "$2"; }

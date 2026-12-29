@@ -68,8 +68,10 @@ iso9660)
     mkdir long
     for name in $(seq 100 120); do : >"long/a-name-that-does-not-fit-into-one-record-of-the-directory-$name"; done
     image long long -R
-    mkzftree tree squeezed
-    image squeezed squeezed -R -z
+    rm whole
+    xorriso -outdev stdio:whole -padding 0 -md5 off -joliet off -map tree / -set_filter_r --zisofs / -- 2>/dev/null
+    grep -q ZF whole
+    tail -c +32769 whole >"$samples/squeezed"
     ;;
 erofs)
     image() {

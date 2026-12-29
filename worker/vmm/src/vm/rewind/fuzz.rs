@@ -315,8 +315,10 @@ impl Rig {
     /// Boots `guest` and takes the point once the guest waits for its first
     /// input after those of `before`, which it runs one after the other: a
     /// point behind a handshake or a header is one with inputs before it.
+    /// `gather`: see [`Kept::varied`].
     pub fn new(
         guest: Guest,
+        gather: u32,
         before: &[Vec<u8>],
         patience: Duration,
         runtime: tokio::runtime::Handle,
@@ -329,7 +331,7 @@ impl Rig {
         control.map(&region.name, &memory, Bytes(0))??;
         let (out, mut written) = serial::output();
         let mut session = Session::boot(parts.setup(&Backing::Module(memory), out))?;
-        session.kept = Kept::of(guest.memory).varied();
+        session.kept = Kept::of(guest.memory).varied(gather);
         let bell = EventFd::new(EFD_NONBLOCK)?;
         listen(&session.vm, &bell)?;
         let began = Instant::now();
