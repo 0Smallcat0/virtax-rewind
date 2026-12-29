@@ -27,6 +27,10 @@ writes to, the chain under it and what the cluster knows of both stay as they
 are. What was written since the point still takes its room in the pool until the
 layer is cleaned up, as any block that was written over.
 
+The wait in step 2 is seen to twice. The storage server answers that a queue has
+stopped only when every request it took from it has been answered, and the VMM
+then looks for itself whether they have been.
+
 If something fails before step 3, the machine runs on as it was. If something
 fails between the first disk and the end of step 4, the machine is ended and
 says why: its memory would not be the memory of its disks.
