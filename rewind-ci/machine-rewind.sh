@@ -197,7 +197,7 @@ until_so 30 vx machine rewind "$M" "$LATER" || fail "no rewind once the disk is 
 until_so 10 answers kept
 vmm_of | grep -F "$(head -n 1 "$out/vmm-point.txt")" >/dev/null || fail "another VMM process runs"
 
-echo "== started from a point: it is stopped, has started again, and one its copy took"
+echo "== started from a point: it is stopped, and has started again"
 begins() {
     vx machine rewind "$M" "$1" --json | jq -e .started >/dev/null || fail "$2: it was not started from the point"
     until_so 30 answers "$3" || fail "$2: the port does not answer"
@@ -208,7 +208,11 @@ begins "$LATER" "stopped" kept
 vx machine stop "$M" --wait
 vx machine start "$M" --wait
 begins "$LATER" "started again" kept
-begins "$OTHER" "a point of the machine made from its own" own
-memory | diff "$out/memory-made.txt" - || fail "started from the other machine's point: the memory is not that point's"
+echo "== in place to a point of the machine made from its own"
+VMM=$(vmm_of)
+vx machine rewind "$M" "$OTHER" --json | tee "$out/other.json" | jq -e '.started != true' >/dev/null || fail "the other machine's point: it was started from the point"
+[ "$(vmm_of)" = "$VMM" ] || fail "the other machine's point: another VMM process runs"
+until_so 30 answers own || fail "the other machine's point: the port does not answer"
+memory | diff "$out/memory-made.txt" - || fail "the other machine's point: the memory is not that point's"
 only_our_vmms
 echo PROVED machine-rewind
