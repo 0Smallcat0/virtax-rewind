@@ -10,22 +10,27 @@ point is taken, or excluded by what a session accepts.
 
 ## A machine on a server
 
-`vx machine rewind MACHINE POINT` takes a machine back that was made with
-`vx machine create`. Four programs have a part in it, and
+`vx machine rewind MACHINE POINT` takes a machine that was made with
+`vx machine create` to any point of it that is still kept: the last one, an
+earlier one, and a later one again after that. Every other point stays as it
+is. Four programs have a part in it, and
 [the worker](worker/bin/src/work/rewind.rs) keeps their order:
 
 | Step | Who | What | What it makes sure of |
 | --- | --- | --- | --- |
-| 1 | worker | Looks whether the machine still stands on the point, and holds back every other order for it. | A refusal here has not touched the machine. |
-| 2 | VMM | Pauses the machine, ends what its devices have in hand, disks and nets, and answers whether all of it can go back. | From this answer until step 5 no device reads or writes the memory or the disks. |
-| 3 | storage server | Writes one record to the log of each disk's live layer: from here on the whole disk is read from the layers under it again. It refuses while a queue of the disk still runs. | A write from before the rewind is in the log before this record, so it is gone. None can come after it. |
-| 4 | VMM | Memory, devices, interrupt controllers, processors and clocks go back. | An answer from before the rewind was written to the memory before this step, so it is gone too. |
+| 1 | worker | Looks whether the machine's memory and disks still stand on the layers they had at the point, and holds back every other order for it. | A refusal here has not touched the machine. |
+| 2 | VMM | Pauses the machine, ends what its devices have in hand, disks and nets, and answers whether all of it can go back to that point. It keeps the saved state of every point it took. | From this answer until step 5 no device reads or writes the memory or the disks. |
+| 3 | storage server | Writes one record to the log of each disk's live layer. It names the last layer the disk had at the point: from here on the whole disk is read from that layer and those under it, and from none between. It refuses while a queue of the disk still runs. | A write from before the rewind is in the log before this record, so it is gone. None can come after it. |
+| 4 | VMM | Memory, devices, interrupt controllers, processors and clocks go to the point. Of the memory, every page written in a layer after the point's is given back, and where an earlier point is passed on the way to a later one, the later one's layers lie on top again. | An answer from before the rewind was written to the memory before this step, so it is gone too. |
 | 5 | VMM | The machine runs on. | |
 
 A disk goes back by a record and not by a new layer, so the layer the machine
 writes to, the chain under it and what the cluster knows of both stay as they
 are. What was written since the point still takes its room in the pool until the
-layer is cleaned up, as any block that was written over.
+layer is cleaned up, as any block that was written over. The layers of the
+points it passed over stay for as long as one of those points does. After that
+nothing reads them any more, and [the worker](worker/bin/src/work/passed_over.rs)
+has them taken out, so that their room comes back.
 
 The record is as safe as any write of a machine here. It outlives the end of the
 storage server and of the worker's program. A loss of the host's power it
@@ -37,12 +42,27 @@ stopped only when every request it took from it has been answered, and the VMM
 then looks for itself whether they have been.
 
 A refusal before step 3 leaves the machine running as it was. From the first
-order to a disk on there is no way but forward. If the storage server, the VMM
-or the worker's program dies or fails between it and the end of step 4, the
-machine is ended and says why, for its memory may not be the memory of its
-disks. The VMM refuses to run it on, whoever asks, and a worker that finds it
-that way ends it. Each of its disks may then be at the point or as it was
-before the rewind, and the machine starts again from them.
+order to a disk on there is no way but forward, for its memory may not be the
+memory of its disks. If the storage server or the worker's program dies between
+that order and the end of step 4, the machine is held still, and the VMM lets it
+run on from no other place than the point it is on its way to, whoever asks.
+Every step done twice leaves what it left the first time, so the worker does all
+of them again as soon as it can, and so does the next worker that finds the
+machine that way. Only when the way cannot be finished, as the VMM itself failed
+in step 4 or the storage server refuses for a minute, is the machine ended.
+Each of its disks may then be at the point or as it was before the rewind, and
+the machine starts again from them.
+
+A rewind that fails says what the machine is left in. `vx` has it as `left` with
+`--json`, and so have the errors of the Rust, TypeScript and Python SDKs:
+
+| `left` | The machine |
+| --- | --- |
+| `untouched` | Runs as it did before. |
+| `held` | Is held still on its way to the point, goes on by itself, and runs from there. |
+| `paused` | Is whole and held still, and runs on as soon as its worker can have it. |
+| `ended` | Was ended: a part of it had gone back and the rest could not. |
+| `unknown` | The answer was lost on its way. The machine is as it was, or goes on to the point by itself. |
 
 | Of the machine | After a rewind |
 | --- | --- |
@@ -56,11 +76,13 @@ before the rewind, and the machine starts again from them.
 
 Refused, each with a sentence of its own and the machine running on:
 
-- a point of another machine, or one that is not there;
-- a point that is not the last one taken of the machine;
-- any point once the machine has moved, hibernated or started again, or the
-  worker's program has: the memory the machine runs on no longer lies over the
-  point's;
+- a point of another machine, or one that is not there any more;
+- a point from before the machine last moved, hibernated or started again: the
+  memory it runs on no longer lies over the point's;
+- a point whose memory was merged with that of later ones. That is done once 32
+  points lie over one another, and the newest 16 are left out of it. v0.1.25
+  merges them all. A new machine can still be made from a point it was done to;
+- another point than the one a machine is on its way to, while it is held still;
 - a machine that is not running;
 - processors, memory, disks or nets that are not those of the point;
 - a machine that boots from firmware, or has room for memory or processors to

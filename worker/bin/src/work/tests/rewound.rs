@@ -477,6 +477,44 @@ fn ended(answer: Result<Rewound, NotBack>) -> String {
     }
 }
 
+/// Points are taken until the memory under the machine is merged: the oldest
+/// ones it can no longer go to, and says why, and of the newest it can go to
+/// any, with every one of them kept.
+#[tokio::test]
+async fn past_many_points_it_still_goes_to_the_newest_of_them() {
+    let bench = bench().await;
+    runs(&bench, "m-many").await;
+    let most = super::super::MOST_LAYERS / 2 + 1;
+    for n in 0..most {
+        captured(&bench, "m-many", &format!("p-{n}")).await;
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let layers = || {
+            bench.local.state().machines[&MachineId::from("m-many")].regions[0]
+                .layers
+                .len()
+        };
+        while bench.memory.0.lock().unwrap().merged == 0 || layers() > super::super::MOST_LAYERS / 2
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the oldest layers are merged");
+    let words = why(rewound(&bench, "m-many", "p-0").await);
+    assert!(words.contains("merged with that of later ones"), "{words}");
+    let vmm = vmm_of(&bench.processes, "m-many");
+    let oldest = most - super::super::POINTS_KEEP + 1;
+    for n in [oldest, most - 1, oldest + 3] {
+        let point = format!("p-{n}");
+        rewound(&bench, "m-many", &point)
+            .await
+            .unwrap_or_else(|error| panic!("{point} of {most}: {error:?}"));
+        assert_eq!(memory_of(&vmm.lock().unwrap()), Some(point));
+    }
+    bench.end().await;
+}
+
 /// The storage server takes the disk back and dies before it says so: nobody
 /// knows whether the disk went back, so it is asked to again once it is there,
 /// and the caller hears of nothing but a longer wait.

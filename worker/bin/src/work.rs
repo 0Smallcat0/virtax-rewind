@@ -259,17 +259,23 @@ const MERGE_AGAIN: Duration = Duration::from_secs(60);
 /// such lie one on the other. A point, of the machine's own or of another
 /// machine alike, holds its layers back only while the region, its own
 /// layer counted, has at most half of [`MOST_LAYERS`], that is while `under`
-/// has fewer: past that they are merged too, and the point goes on naming
-/// the layers it had, which stay in the pool while it names them. Another
-/// machine's region always holds its layers back.
+/// has fewer: past that all but the [`POINTS_KEEP`] highest are merged too, and
+/// the point goes on naming the layers it had, which stay in the pool while it
+/// names them. The highest are the newest points', which the machine can go
+/// back to only while its own region stands on them. Another machine's region
+/// always holds its layers back.
 fn mergeable(state: &State, id: &MachineId, under: &[MemoryLayerName]) -> Vec<MemoryLayerName> {
-    let points_hold = under.len() < MOST_LAYERS / 2;
+    let held_from = match under.len() < MOST_LAYERS / 2 {
+        true => 0,
+        false => under.len().saturating_sub(POINTS_KEEP),
+    };
+    let held: BTreeSet<&MemoryLayerName> = under.iter().skip(held_from).collect();
     let elsewhere: BTreeSet<&MemoryLayerName> = state
         .points
         .values()
-        .filter(|_| points_hold)
         .filter_map(|point| point.taken.as_ref())
         .flat_map(|taken| taken.memory.iter().flat_map(|region| &region.layers))
+        .filter(|layer| held.contains(layer))
         .chain(
             state
                 .machines
@@ -363,6 +369,10 @@ fn brought(
 
 /// How many layers the host module lets a region of memory have under it.
 const MOST_LAYERS: usize = 64;
+
+/// How many of the highest layers under a region points hold back from a merge
+/// however many it has: the machine can always go to its newest points.
+const POINTS_KEEP: usize = MOST_LAYERS / 4;
 
 /// A freeze of a machine's memory in words: the host module refuses one
 /// more layer under a region that has as many as it may have with no room

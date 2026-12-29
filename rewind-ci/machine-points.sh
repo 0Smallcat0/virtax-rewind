@@ -196,7 +196,7 @@ for n in 1 2 3 4 5 6; do
 done
 echo "of the first 6 of 50 points it goes to $went, and $gone are refused"
 [ "$gone" -gt 0 ] || fail "no point was merged with later ones"
-for n in 50 30 45; do
+for n in 50 36 45; do
     vx machine rewind "$M" "${POINT[$n]}" >/dev/null || fail "no rewind to point $n of 50"
     [ "$(inside 'cat /dev/shm/word')" = "$n" ] || fail "the memory is not that of point $n"
 done
