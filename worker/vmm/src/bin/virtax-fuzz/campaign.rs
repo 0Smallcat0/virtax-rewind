@@ -30,6 +30,8 @@ enum Reset {
     CompareStart,
     /// Run each file of `--seeds` once, from the point, and say how it ended.
     Replay,
+    /// The same, each file in a machine started for it.
+    ReplayStart,
 }
 
 #[derive(Parser)]
@@ -265,7 +267,8 @@ pub fn main() -> anyhow::Result<()> {
         rewinds: 0,
     };
     match campaign.flags.reset {
-        Reset::Replay => campaign.replay()?,
+        Reset::Replay => campaign.replay(Way::Rewind)?,
+        Reset::ReplayStart => campaign.replay(Way::Start)?,
         Reset::Compare => campaign.compare(Way::Rewind)?,
         Reset::CompareLazy => campaign.compare(Way::Lazy)?,
         Reset::CompareStart => campaign.compare(Way::Start)?,
@@ -566,10 +569,10 @@ impl Campaign {
         Ok(())
     }
 
-    fn replay(&mut self) -> anyhow::Result<()> {
+    fn replay(&mut self, way: Way) -> anyhow::Result<()> {
         let directory = self.flags.seeds.as_deref();
         for path in paths(directory.context("--reset replay needs --seeds")?)? {
-            let (ended, _) = self.rig.run(Way::Rewind, &std::fs::read(&path)?)?;
+            let (ended, _) = self.rig.run(way, &std::fs::read(&path)?)?;
             let name = path.file_name().unwrap_or_default().display();
             match ended {
                 Ended::Done => println!("replay file={name} ended=done"),

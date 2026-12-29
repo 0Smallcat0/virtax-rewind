@@ -56,5 +56,7 @@ awk 'NR == 1 || FNR == 2' "$out"/lwip-*.csv >"$out/campaign.csv"
 if [[ "$at" == release ]]; then
     { echo "$release"; git -C "$build/lwip" rev-list --reverse --first-parent "$release..$current" -- src; } >"$build/commits"
     python3 -I rewind-ci/fuzz/attribute.py rewind-ci/fuzz/lwip "$build/lwip" "$build/commits" "$fuzzer" "$private" "$out" "${names[@]}"
+else
+    for name in "${names[@]}"; do again "$name" --guest "$guest" "${point[@]}"; done
 fi
 quiet

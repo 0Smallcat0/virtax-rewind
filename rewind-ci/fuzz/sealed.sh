@@ -42,6 +42,17 @@ compared() {
     grep -h '^compared' "$private"/compare*.log | tee "$out/compared.txt"
     test -z "$failed"
 }
+# again NAME ARGUMENTS: what a campaign kept, each in a machine started for it
+# and with ten seconds, not one, so that slow and endless are told apart. What
+# comes of it is not public.
+again() {
+    local name=$1 kept="$private/again-$1-inputs"
+    shift
+    mkdir -p "$kept"
+    find "$private/$name" -maxdepth 1 -name 'crash-*' -exec cp -t "$kept" {} +
+    find "$private/$name" -maxdepth 1 -name 'hang-*' | sort -V | head -20 | xargs -r cp -t "$kept"
+    [[ -z "$(ls -A "$kept")" ]] || run "again-$name" 1200 --reset replay-start --patience-ms 2000 --seeds "$kept" "$@"
+}
 # campaign NAME ARGUMENTS: only these numbers are public, and not whether it
 # crashed or hung.
 campaign() {

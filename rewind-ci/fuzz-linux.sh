@@ -77,5 +77,7 @@ if [[ "$at" == release ]]; then
     { echo release; cut -d' ' -f1 rewind-ci/fuzz/linux/fixes.txt; echo current; } >"$build/commits"
     python3 -I rewind-ci/fuzz/attribute.py rewind-ci/fuzz/linux "$linux" "$build/commits" "$fuzzer" "$private" "$out" "${names[@]}" -- "${machine[@]}"
     [[ -z "$say" ]] || python3 -I rewind-ci/fuzz/cast.py "$private" "$out" "${names[@]}"
+else
+    for name in "${names[@]}"; do again "$name" "${booted[@]}"; done
 fi
 quiet
