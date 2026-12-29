@@ -1,5 +1,5 @@
 {
-  "id": "mch_35f6bb3ca66abcd7768b",
+  "id": "mch_2a507168c52284a9d2b7",
   "inside": {
     "args": [
       "sh",
@@ -15,7 +15,7 @@
     "services": []
   },
   "labels": {},
-  "made": "2026-12-29T20:57:51.264474849Z",
+  "made": "2026-12-29T21:11:21.873884899Z",
   "name": "web-1",
   "needs": {
     "architecture": "x86-64"
@@ -26,7 +26,7 @@
     "cpus": 2,
     "devices": [
       {
-        "disk": "dsk_42a9e73839147eecf80c",
+        "disk": "dsk_844a3aede7ae386d5706",
         "kind": "block",
         "name": "boot"
       },
@@ -36,7 +36,7 @@
         "kind": "net",
         "name": "eth0",
         "names": [],
-        "network": "net_02f2fba03d8d3d3f9cc7"
+        "network": "net_d4b8518669dd8469e47a"
       }
     ],
     "kind": "oci",
