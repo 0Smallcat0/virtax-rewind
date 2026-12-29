@@ -1,0 +1,33 @@
+# Sourced: vx against the cluster one-server.sh made, and what the proofs on
+# real machines share.
+ADDR=$(ip route get 1.1.1.1 | sed -n 's/.* src \([^ ]*\).*/\1/p')
+export PATH=$HOME/.local/bin:$PATH VIRTAX_API=$ADDR
+VIRTAX_API_KEY=$(cat ~/one/.virtax-state/api-key)
+export VIRTAX_API_KEY
+id() { jq -r .id; }
+now_ms() { echo $(($(date +%s%N) / 1000000)); }
+# timed WORDS COMMAND...: runs the command and says how long it took.
+timed() {
+    local words=$1 from
+    shift
+    from=$(now_ms)
+    "$@"
+    echo "timed_ms $words $(($(now_ms) - from))"
+}
+# until_so SECONDS COMMAND...: runs the command until it succeeds.
+until_so() {
+    local end=$((SECONDS + $1))
+    shift
+    until "$@"; do
+        [ "$SECONDS" -lt "$end" ] || { echo "not so in time: $*"; return 1; }
+        sleep 0.2
+    done
+}
+# Everything that says what a node did, for the results.
+node_logs() {
+    local out=$1
+    for unit in virtax-worker virtax-storage virtax-control virtax-ingress; do
+        sudo journalctl -u "$unit" --no-pager -o short-precise >"$out/$unit.log" 2>&1 || true
+    done
+    sudo dmesg >"$out/dmesg.log" 2>&1 || true
+}
