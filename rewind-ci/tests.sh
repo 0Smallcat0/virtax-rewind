@@ -1,23 +1,24 @@
 #!/bin/bash
-# Runs the tests of the packages named in FILTER, as "-p virtax-storage"; words
-# after "--" choose among them, "--ignored" those that need /dev/kvm. ROUNDS
-# times over, each round's failures said.
+# The tests FILTER chooses, on v0.1.25 (this checkout) and on the branch across,
+# one after the other on one runner, ROUNDS times: how often each fails.
 set -euo pipefail
 source rewind-ci/tools.sh
 out="$RUNNER_TEMP/results"
-# fsck.erofs, which tests of the VMM read an image with.
-sudo apt-get install -y -q erofs-utils >"$out/apt.log" 2>&1
-# The tests that need /dev/kvm are run as the runner's user too.
-[ ! -e /dev/kvm ] || sudo chmod a+rw /dev/kvm
-# Some tests ask cargo about the whole workspace without the network.
+git fetch -q --depth 1 origin across
+git worktree add -q ../ours FETCH_HEAD
 cargo fetch --locked >"$out/fetch.log" 2>&1
-rc=0
+build() { cargo test --locked -p virtax-storage --test engine --no-run --message-format=json 2>"$out/build-$1.log" | jq -r 'select(.executable != null and .target.name == "engine") | .executable' | tail -1; }
+before=$(build before)
+ours=$(cd ../ours && build ours)
+here=$PWD
 for round in $(seq "${ROUNDS:-1}"); do
-    log="$out/tests-$round.log"
-    # FILTER is a list of words.
-    # shellcheck disable=SC2086
-    cargo test --locked --no-fail-fast ${FILTER:?which packages} >"$log" 2>&1 || rc=$?
-    echo "round $round"
-    grep -E '^error|^warning: unused|^test result|FAILED|panicked at' "$log" | cut -c1-300 | head -80 || true
+    for which in before ours; do
+        if [ $which = before ]; then bin=$before; dir=$here/worker/storage; else bin=$ours; dir=$here/../ours/worker/storage; fi
+        (cd "$dir" && timeout 300 "$bin" a_freeze_that_cannot_make_its_new_layer an_open_whose_forgetting_is_not_made_safe >"$out/$which-$round.log" 2>&1) || true
+    done
 done
-exit "$rc"
+for which in before ours; do
+    for t in a_freeze_that an_open_whose; do
+        echo "$which $t failed $(grep -lE "^---- .*$t.* stdout" "$out"/$which-*.log | wc -l) passed $(grep -lE "^test .*$t.* ok$" "$out"/$which-*.log | wc -l)"
+    done
+done | tee "$out/both.txt"
