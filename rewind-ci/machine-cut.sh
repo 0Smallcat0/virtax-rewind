@@ -56,7 +56,7 @@ settled() {
         if all=$(holds 2>/dev/null) && [ "$(wc -l <<<"$all")" = 3 ]; then
             [ "$(sort -u <<<"$all" | wc -l)" = 1 ] ||
                 fail "$1: it ran on with a memory that is not its disks': $(cut -c1-24 <<<"$all" | paste -sd ,)"
-            OUTCOME=$(cut -d ' ' -f 1 <<<"$all")
+            OUTCOME=$(head -n 1 <<<"$all" | cut -d ' ' -f 1)
             return
         fi
         sleep 0.3
