@@ -2,6 +2,7 @@
 swapped or left out alone. Times are taken from the marks of the takes."""
 import json
 import os
+import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -85,6 +86,42 @@ def counters():
     }
 
 
+def found():
+    def crash(side):
+        said = events(f"fuzz-{side}")
+        begin = next(at for at, text in said if "clock" in text)
+        at, text = next((at, text) for at, text in said if "crashed" in text)
+        inputs = int(re.search(r"inputs +(\d+)", text)[1])
+        return begin, at, inputs, float(re.search(r"clock +([\d.]+)", text)[1])
+    begin, back, inputs, soon = crash("rewind")
+    start, crashed, same, late = crash("start")
+    assert inputs == same
+    # Real time until the rewinding side is there and its caption is read.
+    real, fast = back - begin + 6, 30
+    there = real + (crashed - start - real) / fast
+    return {
+        "title": "What it is for: a fuzzer finds a bug of the Linux kernel again",
+        "panes": [
+            {"name": "this work", "cast": "fuzz-rewind",
+             "way": [[begin, back, 1], [back, back + there + 7 - (back - begin), 0]]},
+            {"name": "started from the point each time", "cast": "fuzz-start",
+             "way": [[start, start + real, 1], [start + real, crashed, fast], [crashed, crashed + 7, 0]]},
+        ],
+        "captions": [
+            [0, "Each input is a mutated squashfs image that a Linux 6.6 guest mounts and reads.\n"
+                "Then the guest goes back to the point. One runner, the same seed on both sides."],
+            [9, "The two sides ran one after the other and are shown together in real time.\n"
+                "Both get the same inputs in the same order."],
+            [back - begin, f"Input {inputs:,} crashes the kernel, after {soon:.1f} s. The bug is public and fixed:\n"
+                           "be383effaee3, \u201cSquashfs: check the inode number is not the invalid value of zero\u201d."],
+            [real, f"The other side goes on at {fast} times the speed; its clock is the real one.\n"
+                   "Linux 6.6 with only that fix takes the same input without the crash."],
+            [there, f"The same input, the same crash: {late:.1f} s against {soon:.1f} s. The bug is CVE-2024-26982.\n"
+                    "Eight seeds were tried; four of them, this one too, crash on this bug first."],
+        ],
+    }
+
+
 def known():
     m = marks("files")
     return {
@@ -122,4 +159,4 @@ def end():
     }
 
 
-FILM = [goes_back, wiped, counters, known, end]
+FILM = [goes_back, wiped, counters, found, known, end]

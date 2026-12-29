@@ -149,11 +149,9 @@ class Scene:
         for x, width, pane, way, cast in self.panes:
             at, speed = way.at(min(time, way.seconds))
             images.append(cast.at(at))
-            head = ""
+            head = "" if speed in (0, 1) else f"{speed:g}x speed"
             if pane.get("clock") is not None:
-                head = clock(max(0, at - pane["clock"]))
-                if speed not in (0, 1):
-                    head = f"{speed:g}x speed  {head}"
+                head = f"{head}  {clock(max(0, at - pane['clock']))}".strip()
             heads.append(head)
         key = self.caption(time), tuple(heads), tuple(id(image) for image in images)
         if key == self.last[0]:
