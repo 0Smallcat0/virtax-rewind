@@ -56,8 +56,8 @@ the code.
 | [Host module](worker/kernel/zig/release.zig) | Giving back written pages goes from one written page to the next. It used to ask every page of the machine. |
 | VMM | v0.1.25 loads a point's state into a new machine. Here the VMM puts it [into the running one](worker/vmm/src/vm/rewind.rs), and first clears what came after the point in the memory, the processors and [each device](worker/vmm/src/vm/virtio), nets included. Pages the guest writes after every rewind [stay mapped](worker/vmm/src/vm/kept.rs) and get the point's bytes. |
 | [Storage server](worker/storage/src/engine/engine.rs) | Has a new record in the log of a layer. It hides everything the layer holds so far, so the whole disk is read from the layers under it again. |
-| [Worker](worker/bin/src/work/rewind.rs) | Keeps the order between the VMM and the storage server, and finishes a rewind that a program's end cut short. |
-| [Control plane](control/api/proto/virtax/control/machine.proto) | Has a new call, `Rewind`, on the machine service. For a point the machine does not stand on, a [new change of the cluster](cluster/src/apply/go_to_point.rs) puts its record there, and the machine starts from it. |
+| [Worker](worker/bin/src/work/rewind.rs) | Keeps the order between the VMM and the storage server, and finishes a rewind that a program's end cut short. For [another machine's point](worker/bin/src/work/rewind/across.rs) it gets ready what the two do not share while the machine still runs. |
+| [Control plane](control/api/proto/virtax/control/machine.proto) | Has a new call, `Rewind`, on the machine service. For a point it cannot go to in place, a [new change of the cluster](cluster/src/apply/go_to_point.rs) puts its record there, and the machine starts from it. |
 | [`vx`](cli/src/machine.rs) and the SDKs for [Rust](sdk/rust/src/machines.rs), [TypeScript](sdk/typescript/src/machine.ts) and [Python](sdk/python/src/virtax/_async/machine.py) | `vx machine rewind MACHINE POINT` and `machine.rewind(point)`. They say how long the machine was held still, and after a failure what the machine is left in. |
 | [Guest init](guest/init/src/told.rs) | After a rewind the worker tells it the machine's settings again. It writes them to the disk only if they differ, so the disk stays the point's. |
 | [Fuzzer](worker/vmm/src/bin/virtax-fuzz) | A new program built from [the VMM's own rewind](worker/vmm/src/vm/rewind/fuzz.rs). It has no storage server: its guest's disk is kept in the VMM. |
@@ -203,9 +203,10 @@ because the rate falls during a run, and more with the rewind.
 
 ## What it does not do
 
-- **Not every point in place.** To another machine's point, and to one from before
-  the machine last moved, hibernated or was started again, the machine
-  [is started](REWIND.md#a-point-the-machine-does-not-stand-on). It keeps its id,
+- **Not every point in place.** To a point from before the machine last moved,
+  hibernated or was started again, and to another machine's with over 512 MiB of
+  memory or 64 MiB of a disk between them, the machine
+  [is started](REWIND.md#a-point-it-cannot-go-to-in-place). It keeps its id,
   address and ports, but the VMM process is new and open connections are cut. So
   it is past 32 layers of memory for all but the newest 16 points, and for
   machines with firmware or with room for more memory or processors.
@@ -216,7 +217,7 @@ because the rate falls during a run, and more with the rewind.
   the new record. It must not serve such a disk again, because it would lose what
   was written after the rewind. A rewind is refused if the machine's own server is
   too old. The other servers are not asked. A start from a point also waits until
-  the cluster has [raised its rules](REWIND.md#a-point-the-machine-does-not-stand-on).
+  the cluster has [raised its rules](REWIND.md#a-point-it-cannot-go-to-in-place).
 - **A power cut of the host** right after a rewind may leave the disk as it was
   before the rewind. [REWIND.md](REWIND.md#a-machine-on-a-server) says until when.
 - **All numbers are from hosted runners**, which are virtual machines themselves,

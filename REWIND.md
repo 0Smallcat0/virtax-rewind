@@ -17,9 +17,11 @@ point of another machine of its tree: one that began from a point of this one,
 or from one this one came from. Every other point stays as it is.
 
 As long as the memory it runs on lies over that of the point, the machine goes
-back in place, and most of this chapter is about that. To any other point it is
-[started from there](#a-point-the-machine-does-not-stand-on), and it is still
-the same machine.
+back in place, and most of this chapter is about that. It goes in place to
+[a point of another machine](#a-point-of-another-machine) too, once what the
+two do not share is ready to be copied. To any other point it is
+[started from there](#a-point-it-cannot-go-to-in-place), and it is still the
+same machine.
 
 In place, four programs have a part in it, and
 [the worker](worker/bin/src/work/rewind.rs) keeps their order:
@@ -86,16 +88,47 @@ A rewind that fails says what the machine is left in. `vx` has it as `left` with
 | A TCP connection | The machine has its end as it was at the point. One that was idle since goes on. One used since then hangs until it times out, so the caller has to connect again. New ones work at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582425425)). |
 | `vx machine exec` in progress | Ends: its connection over vsock is reset. |
 
-### A point the machine does not stand on
+### A point of another machine
+
+Two machines of one tree share layers, of the memory and of each disk, up to
+where they parted. [The worker](worker/bin/src/work/rewind/across.rs) finds the
+last layer both have. The machine goes back to that one as it goes to a point of
+its own, and what the other had written from there to its point is copied over
+it. So the VMM process stays, and so do the machine's own layers, the ids of its
+disks and the way to each of its own points.
+
+What that needs is got ready while the machine still runs. The worker makes a
+second memory out of the point's layers, which nothing runs on, and the storage
+server reads what each disk lacks. Then the steps are those above, with this
+added:
+
+- In step 2 the VMM holds the state the point was saved with against the machine
+  it runs: the same devices, processors, memory and features of the processors.
+- In step 3 the blocks copied go into the log in one append with the record that
+  takes the disk back, and [they count only with it](worker/storage/src/engine/across.rs).
+  A disk is as it was, or at the point, and never between.
+- In step 4 the pages are [copied over the memory](worker/vmm/src/vm/rewind/other.rs)
+  once that is back at the shared layer, by up to four threads. Processors and
+  devices are set from the saved state.
+
+If a program dies on the way, the next worker makes all of it ready again and
+finishes it. The point has to be kept until then.
+
+At most 512 MiB of memory and 64 MiB of each disk are copied. With more between
+the two, the machine is started from the point, which copies nothing. A machine
+that was started from another point goes to its own from before that the same
+way.
+
+### A point it cannot go to in place
 
 In place a machine cannot go to a point
 
-- of another machine of its tree;
-- from before it last moved, hibernated or started again: the memory it runs on
-  no longer lies over the point's;
-- whose memory was merged with that of later ones. That begins once a machine's
-  memory has 32 layers, and the newest 16 points can always be reached in place.
-  v0.1.25 merges those too;
+- of another machine, when there is more than that to copy;
+- from before it last moved, hibernated or started again by itself: the memory
+  it runs on no longer lies over the point's;
+- whose memory was merged with that of later ones, so that the two share no
+  layer any more. Merging begins once a machine's memory has 32 layers, and the
+  newest 16 points can always be reached in place. v0.1.25 merges those too;
 - while it is paused, hibernated or stopped;
 - when it boots from firmware, has room for memory or processors to be plugged
   in, or is set up to run virtual machines of its own (VMX is on, or on an AMD
