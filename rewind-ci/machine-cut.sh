@@ -92,6 +92,8 @@ runs_again() {
 }
 pid_of() { systemctl show -p MainPID --value "virtax-$1"; }
 point() {
+    # The last one, or the points of all rounds fill the pool.
+    [ -z "${POINT:-}" ] || soon vx point remove "$POINT" >/dev/null || fail "$1: the last point is not removed"
     fresh "point-$1" || fail "$1: the machine does not write before the point"
     POINT=$(soon vx machine capture "$M" --name "p-$1" --json | id) || fail "$1: no point is taken"
     T=120 soon vx point wait "$POINT" || fail "$1: the point is not ready"

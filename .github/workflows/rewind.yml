@@ -136,7 +136,7 @@ jobs:
           { uname -a; lscpu; git rev-parse HEAD; cat programs/commit programs/sums; } > "$RUNNER_TEMP/results/host.txt"
           bash rewind-ci/make-room.sh
           source rewind-ci/caller.sh
-          bash rewind-ci/one-server.sh
+          POOL=${{ inputs.proof == 'machine-cut' && '60GiB' || '20GiB' }} bash rewind-ci/one-server.sh
           curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
       - name: Put this tree's programs in its place
         run: bash rewind-ci/ours.sh programs 2>&1 | tee "$RUNNER_TEMP/results/ours.log"
