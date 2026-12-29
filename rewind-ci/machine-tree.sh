@@ -1,8 +1,9 @@
 #!/bin/bash
 # A machine goes to points that are not the last it came from: one of another
 # machine that began from a point of it, in place and in the same VMM process,
-# and one of before it was hibernated, paused or stopped, or whose memory was
-# merged with that of later ones, from which it is started. Each time every
+# one of before it was hibernated, in place too, and one while it is paused,
+# hibernated or stopped, or whose memory was merged with that of later ones,
+# from which it is started. Each time every
 # block of its disks, its memory and its programs are the point's, and it is
 # still the machine it was, with its id, its address and its public port. After
 # that it goes back in place again. A point of a machine it has nothing in
@@ -174,7 +175,7 @@ work over
 vx machine hibernate "$M" --wait >/dev/null
 vx machine wake "$M" --wait >/dev/null
 work over
-go a4 any "hibernated and awake again"
+go a4 false "hibernated and awake again"
 vx machine pause "$M" --wait >/dev/null
 go a2 true "paused"
 work over

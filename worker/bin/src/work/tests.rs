@@ -1857,7 +1857,7 @@ impl Vmm for FakeVmm {
                 ));
             }
             if !crosses && !held.points.contains(&point) {
-                return Err(Status::failed_precondition("no such point was taken of it"));
+                return Err(Status::out_of_range("no such point was taken of it"));
             }
             if only_check && machine.id.contains("no-check") {
                 let why = "a device of it does not go back";

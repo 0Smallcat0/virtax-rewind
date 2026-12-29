@@ -5,7 +5,8 @@
 
 use super::alter::did_of;
 use super::rewound::{
-    asked_back, at_the_point, captured, disks_back, left_halfway_to, rewound, runs_now, vmm_until,
+    asked_back, at_the_point, captured, disks_back, left_halfway_to, rewound, runs_now,
+    sleeps_and_wakes, vmm_until,
 };
 use super::*;
 use crate::work::rewind::{NotBack, Rewound};
@@ -81,6 +82,19 @@ fn made_beside(bench: &Bench) -> usize {
             memory.starts_with("virtax-across") && module.regions.contains_key(*region)
         })
         .count()
+}
+
+/// The point a vmm was last told to go to, and whether across.
+fn last_went(vmm: &Mutex<Held>) -> Option<(String, bool)> {
+    (vmm.lock().unwrap().did.iter().rev()).find_map(|did| match did {
+        Did::AskedBack {
+            point,
+            only_check: false,
+            across,
+            ..
+        } => Some((point.clone(), across.is_some())),
+        _ => None,
+    })
 }
 
 /// Nothing of `machine` was held still, ordered or made.
@@ -203,17 +217,57 @@ async fn what_shares_no_layer_or_no_build_goes_the_other_way() {
 /// takes it the rest of the way.
 #[tokio::test]
 async fn a_worker_started_again_finishes_a_way_across() {
-    let left = left_halfway_to(("n", "q"), |_| {}).await;
+    let left = left_halfway_to(("n", "q"), false, |_| {}).await;
     vmm_until(&left.vmm, "it runs again", runs_now).await;
-    let last = (left.vmm.lock().unwrap().did.iter().rev()).find_map(|did| match did {
-        Did::AskedBack {
-            point,
-            only_check: false,
-            across,
-            ..
-        } => Some((point.clone(), across.is_some())),
-        _ => None,
-    });
-    assert_eq!(last, Some((String::from("q"), true)));
+    assert_eq!(last_went(&left.vmm), Some((String::from("q"), true)));
+    left.end();
+}
+
+/// Its layers lie over the point's still, but the vmm it woke in has never
+/// heard of the point: it is asked, says so, and is given the point's state
+/// while the machine runs on. Nothing is copied. A point taken since is one its
+/// vmm knows.
+#[tokio::test]
+async fn a_machine_that_slept_goes_to_its_points_from_before() {
+    let bench = bench().await;
+    bench.create("m-a", "10.64.0.3").await;
+    want(&bench.local, phase_of("m-a", Phase::Running)).await;
+    captured(&bench, "m-a", "p-before").await;
+    sleeps_and_wakes(&bench.local, "m-a").await;
+    let (last, _) = at_the_point(&bench, "p-before");
+    rewound(&bench, "m-a", "p-before")
+        .await
+        .expect("it goes in place");
+    let asked: Vec<_> = (asked_across(&bench, "m-a").into_iter())
+        .map(|(only_check, layers, across)| (only_check, layers, across.map(|across| across.runs)))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (true, last.clone(), None),
+            (true, last.clone(), Some(vec![])),
+            (false, last, Some(vec![])),
+        ]
+    );
+    assert_eq!(bench.phase("m-a"), Phase::Running);
+    captured(&bench, "m-a", "p-since").await;
+    rewound(&bench, "m-a", "p-since")
+        .await
+        .expect("it knows this one");
+    let since = asked_across(&bench, "m-a").split_off(3);
+    assert!(
+        since.len() == 2 && since.iter().all(|(_, _, across)| across.is_none()),
+        "{since:?}"
+    );
+    bench.end().await;
+}
+
+/// As above, with the worker killed once the disk went: the one started again
+/// finds a machine held still whose vmm does not know the point.
+#[tokio::test]
+async fn a_worker_started_again_finishes_the_way_of_a_machine_that_slept() {
+    let left = left_halfway_to(("m", "p"), true, |_| {}).await;
+    vmm_until(&left.vmm, "it runs again", runs_now).await;
+    assert_eq!(last_went(&left.vmm), Some((String::from("p"), true)));
     left.end();
 }

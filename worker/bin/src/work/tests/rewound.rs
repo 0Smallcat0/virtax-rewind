@@ -857,15 +857,28 @@ impl LeftHalfway {
     }
 }
 
+pub(super) async fn sleeps_and_wakes(local: &Arc<Local>, machine: &str) {
+    for phase in [Phase::Hibernated, Phase::Running] {
+        let wanted = Want::Want {
+            machine: machine.into(),
+            phase,
+        };
+        want(local, wanted).await;
+        want(local, phase_of(machine, phase)).await;
+    }
+}
+
 /// `then` is done to the storage server between the two workers.
 async fn left_halfway(then: impl FnOnce(&mut Here)) -> LeftHalfway {
-    left_halfway_to(("m", "p"), then).await
+    left_halfway_to(("m", "p"), false, then).await
 }
 
 /// As [`left_halfway`], of a machine and the point it was on its way to: m to
-/// its point p, or n, started from p, to the point q taken of m since.
+/// its point p, or n, started from p, to the point q taken of m since. `slept`:
+/// the machine was hibernated and woken before it went.
 pub(super) async fn left_halfway_to(
     (goes, to): (&str, &str),
+    slept: bool,
     then: impl FnOnce(&mut Here),
 ) -> LeftHalfway {
     let directory = tempfile::tempdir().unwrap();
@@ -998,6 +1011,9 @@ pub(super) async fn left_halfway_to(
         )
         .await;
         want(&local, until(Awaited::Ready { point: to.into() })).await;
+    }
+    if slept {
+        sleeps_and_wakes(&local, goes).await;
     }
     let vmm = vmm_of(&processes, goes);
     here.lock().unwrap().dies_after_rewind = true;

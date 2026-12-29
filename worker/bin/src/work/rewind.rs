@@ -545,6 +545,17 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             Err(Unaimed::Never(why)) => why,
             Err(yet) => return Err(yet.into()),
         };
+        self.or_across(id, point, why).await
+    }
+
+    /// What `point` is for the machine `id`, which `why` keeps from going
+    /// there as to one it stands on: ready to be reached across, or `why`.
+    async fn or_across(
+        &mut self,
+        id: &MachineId,
+        point: &PointId,
+        why: String,
+    ) -> Result<(Machine, Target), NotBack> {
         match self.across(id, point).await {
             Ok(ready) => {
                 // It ran on meanwhile, and may have been asked to do more.
@@ -567,6 +578,31 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let _going = GoingBack::begun(&self.shared, id);
         self.can_go_back(id)?;
         let (found, target) = self.point_for(id, point).await?;
+        let (stands, tried) = (target.across.is_none(), Instant::now());
+        match self.go(id, point, &found, target).await {
+            // Its layers are there, but its vmm began after the point was
+            // taken, as one woken from hibernation did, and knows nothing of
+            // it: it is given the state the point was saved with.
+            Err(NotBack::Elsewhere(why)) if stands => {
+                let first = micros(tried);
+                let (found, target) = self.or_across(id, point, why).await?;
+                let mut went = self.go(id, point, &found, target).await?;
+                went.held_still_us += first;
+                Ok(went)
+            }
+            went => went,
+        }
+    }
+
+    /// Takes `id` to what `target` says `point` is, in place, and lets it run
+    /// on.
+    async fn go(
+        &mut self,
+        id: &MachineId,
+        point: &PointId,
+        found: &Machine,
+        target: Target,
+    ) -> Result<Rewound, NotBack> {
         (self.frozen_as_agreed(&target).await).map_err(|error| {
             no(format!(
                 "its disks are not frozen yet as the cluster has them: {error:#}"
@@ -601,7 +637,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let gone = match self.disks_back(&back).await {
             Ok(()) => {
                 let disks_us = micros(disks);
-                (self.memory_back(id, &found, point, &back).await)
+                (self.memory_back(id, found, point, &back).await)
                     .map(|memory_us| (disks_us, memory_us))
             }
             Err((error, true)) => {
@@ -643,7 +679,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             running.phase = Phase::Running;
         }
         let held_still_us = micros(held);
-        self.tell(id, &found);
+        self.tell(id, found);
         tracing::info!(%id, %point, held_still_us, disks_us, memory_us, "the machine is back at the point, in place");
         Ok(Rewound {
             held_still_us,
@@ -779,7 +815,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let state = self.parts.cluster.state();
         let halfway = (self.running.as_ref()).and_then(|running| running.halfway.as_ref());
         let known = halfway.and_then(|halfway| halfway.target.clone());
-        let (found, target) = match (known, state.machines.get(id)) {
+        let (found, mut target) = match (known, state.machines.get(id)) {
             (Some(target), Some(found)) => (found.clone(), target),
             _ => match self.target(id, point) {
                 Err(Unaimed::Never(why)) => (self.across(id, point).await).map_err(|unaimed| {
@@ -791,17 +827,28 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 known => known?,
             },
         };
-        if let Some(halfway) = (self.running.as_mut()).and_then(|running| running.halfway.as_mut())
-        {
-            halfway.target = Some(target.clone());
-        }
-        (self.frozen_as_agreed(&target).await)
-            .map_err(|error| Unfinished::Yet(format!("{error:#}")))?;
-        let back = self.aim(&target)?;
-        let mut orders = (self.running.as_ref())
-            .map(|running| running.orders.clone())
-            .ok_or_else(|| Unfinished::Yet(String::from("it has no vmm here")))?;
-        orders.rewind(asked(point, &back, true)).await?;
+        let back = loop {
+            let halfway = (self.running.as_mut()).and_then(|running| running.halfway.as_mut());
+            if let Some(halfway) = halfway {
+                halfway.target = Some(target.clone());
+            }
+            (self.frozen_as_agreed(&target).await)
+                .map_err(|error| Unfinished::Yet(format!("{error:#}")))?;
+            let back = self.aim(&target)?;
+            let mut orders = (self.running.as_ref())
+                .map(|running| running.orders.clone())
+                .ok_or_else(|| Unfinished::Yet(String::from("it has no vmm here")))?;
+            match orders.rewind(asked(point, &back, true)).await {
+                Ok(_) => break back,
+                // A vmm that began after the point was taken, as in `rewind`.
+                Err(status)
+                    if status.code() == tonic::Code::OutOfRange && target.across.is_none() =>
+                {
+                    (_, target) = self.across(id, point).await?;
+                }
+                Err(status) => return Err(status.into()),
+            }
+        };
         self.disks_back(&back)
             .await
             .map_err(|(error, _)| disk_unfinished(&error))?;

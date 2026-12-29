@@ -1,6 +1,7 @@
 //! The way of a machine, in place, to a point it does not stand on: one of
 //! another machine begun from the same point as itself, or one of its own from
-//! before it was started from another point.
+//! before it was started from another point. Also to one it stands on whose
+//! state its vmm does not have, as after a hibernation: then nothing is copied.
 //!
 //! The two share layers, of the memory and of each disk, up to where they
 //! parted. The machine goes back to the last of those, as it goes to a point

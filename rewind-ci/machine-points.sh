@@ -7,7 +7,8 @@
 # port, its id and its VMM process are the ones it always had. After that a new
 # machine from each point is right, and so are a point taken after a jump and a
 # new machine from that one. At last the points it does not stand on any more,
-# as their memory was merged or it was hibernated: it is started from those.
+# as their memory was merged: it is started from those. And one of before it was
+# hibernated, to which it goes in place in the vmm it woke in.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -207,7 +208,7 @@ refused 'no such point|is not known|not found' "${POINT[45]}"
 vx machine hibernate "$M" --wait >/dev/null
 vx machine wake "$M" --wait >/dev/null
 [ "$(inside 'cat /dev/shm/word')" = 45 ] || fail "it did not wake as it was"
-from_there 50 || fail "it went in place to a point of before it was hibernated"
+if from_there 50; then fail "it was started from a point of before it was hibernated, not taken there in place"; fi
 [ "$(inside 'cat /dev/shm/word')" = 50 ] || fail "the memory is not that of point 50"
 only_our_vmms
 echo PROVED machine-points
