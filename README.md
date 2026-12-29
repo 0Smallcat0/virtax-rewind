@@ -151,7 +151,12 @@ changes the network of its runner, so it is meant for a disposable one. `linux`
 is the Linux guest ([its program](rewind-ci/guest.c),
 [the test](worker/vmm/src/vm/rewind_linux_test.rs)), `rate` times it against
 machines started from the same point, `c` is the small guest, `d` the memory,
-`suite` the module's own tests.
+`suite` the module's own tests. `fuzz` is the fuzzer, and its filters say what
+of: `first` and `seeds` are the planted bug, `lwip` and `linux` the two targets,
+with the words explained in [fuzz-lwip.sh](rewind-ci/fuzz-lwip.sh) and
+[fuzz-linux.sh](rewind-ci/fuzz-linux.sh), as in `linux seed=2 seconds=300`. The
+inputs that crash or hang a target come out encrypted, since some may be news to
+its maintainers.
 
 The [license terms](LICENSE) of Virtax apply, GPL-2.0-only for the module and
 PolyForm Noncommercial with the Virtax exception for the VMM.
