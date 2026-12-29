@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use super::cluster::{LayerName, VolumeName};
-use super::extents::{Piece, Place};
+use super::extents::{Below, Piece, Place};
 use super::layer::{AppendError, Layer, Write};
 use super::store::{Came, StoreError};
 use super::{DiskError, SECTOR};
@@ -251,14 +251,19 @@ impl Disk {
         let mut holes = vec![(first, into.len() as u64 / SECTOR)];
         let mut steps = Vec::new();
         let mut pieces = Vec::new();
+        let mut below = Below::Next;
         for layer in chain.top_down() {
-            if holes.is_empty() {
+            if holes.is_empty() || below == Below::Nothing {
                 break;
+            }
+            // A layer between one that went back and the point it went to.
+            if matches!(below, Below::Layer(tag) if tag != layer.tag) {
+                continue;
             }
             let mut left = Vec::new();
             for (sector, sectors) in holes.drain(..) {
                 pieces.clear();
-                layer.pieces(sector, sectors, &mut pieces);
+                below = layer.pieces(sector, sectors, &mut pieces);
                 for piece in &pieces {
                     match *piece {
                         Piece::Found {
@@ -284,6 +289,13 @@ impl Disk {
                 }
             }
             holes = left;
+        }
+        // Never read as zeroes what a layer not in the chain holds.
+        if let (false, Below::Layer(_)) = (holes.is_empty(), below) {
+            return Err(DiskError::Corrupt(format!(
+                "volume {} went back to a layer that is not among its layers here",
+                self.volume
+            )));
         }
         for (sector, sectors) in holes {
             steps.push(Step::Zero {

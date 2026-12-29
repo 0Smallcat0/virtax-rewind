@@ -3,9 +3,17 @@ use virtax_machine::VolumeName;
 
 use crate::engine::{
     AnyLayer, Chain, LayerName, LiveLeft, NewestCheckpoint, NoSuchDiskLayer, NoSuchLayer,
-    NoSuchPoint, NoSuchVolume, NodeName, PointId, PoolFull, PoolName, SeenFile, Segment, Tail,
-    Told, Use, Volume,
+    NoSuchPoint, NoSuchVolume, NodeName, PointId, PoolFull, PoolName, RewindTo, SeenFile, Segment,
+    Tail, Told, Use, Volume,
 };
+
+/// The layer `to` names, as the wire says it: empty for none.
+pub(crate) fn layer_of(to: &RewindTo) -> String {
+    match to {
+        RewindTo::Layer(layer) => layer.as_str().to_owned(),
+        RewindTo::Begun | RewindTo::Nothing => String::new(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the worker sent a message that cannot be read: {0}")]
@@ -352,9 +360,10 @@ pub fn told(told: &Told) -> crate::Told {
                         .collect(),
                 })
             }
-            Told::Rewound { volume, live } => crate::told::Told::Rewound(crate::TellRewound {
+            Told::Rewound { volume, live, to } => crate::told::Told::Rewound(crate::TellRewound {
                 volume: volume.as_str().to_owned(),
                 live: live.as_str().to_owned(),
+                to: layer_of(to),
             }),
             Told::Unwritten { volume, live, top } => {
                 crate::told::Told::Unwritten(crate::TellUnwritten {
@@ -510,10 +519,11 @@ pub enum Order {
         live: LayerName,
         if_written: bool,
     },
-    /// Take the volume back to where its live layer `live` was begun.
+    /// Take the volume, whose live layer is `live`, back to `to`.
     Rewind {
         volume: VolumeName,
         live: LayerName,
+        to: RewindTo,
     },
     Save(MemoryLayerName),
     Bring(Vec<MemoryLayerName>),
@@ -601,6 +611,11 @@ pub fn order(ordered: crate::Ordered) -> Result<Order, Unreadable> {
         Some(crate::ordered::Order::Rewind(rewind)) => Ok(Order::Rewind {
             volume: volume_name(rewind.volume)?,
             live: layer_name(rewind.live)?,
+            to: match (rewind.to_nothing, rewind.to.is_empty()) {
+                (true, _) => RewindTo::Nothing,
+                (false, true) => RewindTo::Begun,
+                (false, false) => RewindTo::Layer(layer_name(rewind.to)?),
+            },
         }),
         Some(crate::ordered::Order::Save(save)) => memory_layer_name(save.layer).map(Order::Save),
         Some(crate::ordered::Order::Bring(bring)) => bring
@@ -802,31 +817,45 @@ mod tests {
 
     #[test]
     fn a_rewind_and_its_answer_cross_the_wire_whole() {
-        let rewind = crate::Ordered {
-            order: Some(crate::ordered::Order::Rewind(crate::OrderRewind {
-                volume: String::from("v"),
-                live: String::from("v-2"),
-            })),
-            trace: None,
-        };
-        assert_eq!(
-            order(rewind),
-            Ok(Order::Rewind {
-                volume: VolumeName::from("v"),
-                live: LayerName::from("v-2"),
-            })
-        );
+        for (to, name, nothing) in [
+            (RewindTo::Begun, "", false),
+            (RewindTo::Layer(LayerName::from("v-0")), "v-0", false),
+            (RewindTo::Nothing, "", true),
+        ] {
+            let rewind = crate::Ordered {
+                order: Some(crate::ordered::Order::Rewind(crate::OrderRewind {
+                    volume: String::from("v"),
+                    live: String::from("v-2"),
+                    to: String::from(name),
+                    to_nothing: nothing,
+                })),
+                trace: None,
+            };
+            assert_eq!(
+                order(rewind),
+                Ok(Order::Rewind {
+                    volume: VolumeName::from("v"),
+                    live: LayerName::from("v-2"),
+                    to,
+                })
+            );
+        }
         let crate::told::Told::Rewound(rewound) = told(&Told::Rewound {
             volume: VolumeName::from("v"),
             live: LayerName::from("v-2"),
+            to: RewindTo::Layer(LayerName::from("v-0")),
         })
         .told
         .expect("a tell") else {
             panic!("told rewound");
         };
         assert_eq!(
-            (rewound.volume.as_str(), rewound.live.as_str()),
-            ("v", "v-2")
+            (
+                rewound.volume.as_str(),
+                rewound.live.as_str(),
+                rewound.to.as_str()
+            ),
+            ("v", "v-2", "v-0")
         );
     }
 

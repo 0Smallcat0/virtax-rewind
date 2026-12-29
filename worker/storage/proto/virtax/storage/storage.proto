@@ -232,11 +232,11 @@ message TellUnwritten {
   string top = 3;
 }
 
-// The volume reads again as it did when its live layer `live` was begun, which
-// is as the point that began it left it.
+// The volume reads again as OrderRewind had it, and writes to `live` as before.
 message TellRewound {
   string volume = 1;
   string live = 2;
+  string to = 3;
 }
 
 message TellWarm {
@@ -340,6 +340,10 @@ message TellSizes {
   // This server takes OrderRewind. A server of a build before leaves it unset,
   // and a worker refuses a rewind while it does.
   bool rewinds = 8;
+  // It takes OrderRewind to any layer the volume has. A server of a build
+  // before leaves it unset and would take the volume to its last point,
+  // whatever the order names: a worker refuses every rewind while it does.
+  bool rewinds_to_any = 9;
 }
 
 message Told {
@@ -547,13 +551,18 @@ message OrderFreeze {
   bool if_written = 3;
 }
 
-// Take the volume back to where its live layer `live` was begun: every write
-// since then is gone, and the layer goes on under its name. Refused, nothing
-// changed, while a queue of the volume runs, and if the volume writes to
-// another layer than `live` by now. Answered TellRewound.
+// Take the volume back to a point: every write since then is gone, and the
+// live layer `live` goes on under its name. Refused, nothing changed, while a
+// queue of the volume runs, if the volume writes to another layer than `live`
+// by now, and if it has no layer `to`. Answered TellRewound.
 message OrderRewind {
   string volume = 1;
   string live = 2;
+  // The volume's top layer as the point has it. The frozen layers over it stay
+  // as they are and are not read any more. Empty: to where `live` was begun,
+  // or, with `to_nothing`, to before the volume's first layer.
+  string to = 3;
+  bool to_nothing = 4;
 }
 
 message OrderSave {

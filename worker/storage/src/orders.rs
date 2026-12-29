@@ -9,7 +9,7 @@ use virtax_machine::VolumeName;
 use crate::blocks::Blocks;
 use crate::engine::{
     AnyLayer, DropFor, Engine, EngineError, LayerName, LocalLayer, NotRewound, PointId, PoolName,
-    Refused, SeenFile, Tail, Told,
+    Refused, RewindTo, SeenFile, Tail, Told,
 };
 use crate::link::Link;
 use crate::memory::Module;
@@ -62,6 +62,7 @@ enum Job {
     Rewind {
         volume: VolumeName,
         live: LayerName,
+        to: RewindTo,
     },
     Unchain {
         volume: VolumeName,
@@ -168,10 +169,12 @@ impl Job {
                     live: live.as_str().to_owned(),
                     if_written: *if_written,
                 }),
-                Self::Rewind { volume, live } => {
+                Self::Rewind { volume, live, to } => {
                     crate::ordered::Order::Rewind(crate::OrderRewind {
                         volume: volume.as_str().to_owned(),
                         live: live.as_str().to_owned(),
+                        to: wire::layer_of(to),
+                        to_nothing: *to == RewindTo::Nothing,
                     })
                 }
                 Self::Unchain { volume, layers } => {
@@ -458,7 +461,7 @@ impl Orders {
                 live,
                 if_written,
             }],
-            Order::Rewind { volume, live } => vec![Job::Rewind { volume, live }],
+            Order::Rewind { volume, live, to } => vec![Job::Rewind { volume, live, to }],
             Order::Unchain { volume, layers } => vec![Job::Unchain { volume, layers }],
             Order::Save(layer) => vec![Job::Save(layer)],
             Order::Bring(layers) => layers.into_iter().map(Job::Bring).collect(),
@@ -715,11 +718,11 @@ impl Orders {
             } => {
                 self.engine.freeze_if_written(volume, live.clone())?;
             }
-            Job::Rewind { volume, live } => {
+            Job::Rewind { volume, live, to } => {
                 // A queue that runs may hold a request read before the
                 // rewind, whose write would land after it.
                 match self.blocks.rings(volume) {
-                    0 => self.engine.rewind(volume, live)?,
+                    0 => self.engine.rewind(volume, live, to)?,
                     rings => {
                         return Err(Failed::Running {
                             volume: volume.clone(),
@@ -1054,6 +1057,7 @@ mod tests {
         orders.order(Order::Rewind {
             volume: volume.clone(),
             live: LayerName::from("v-cold-0"),
+            to: RewindTo::Begun,
         });
         while link.failures().len() < 3 {
             assert!(

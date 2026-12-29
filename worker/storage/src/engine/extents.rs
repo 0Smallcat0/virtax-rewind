@@ -37,9 +37,23 @@ pub enum Piece {
     },
 }
 
+/// What a sector the map does not hold is read from.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Below {
+    /// The next layer under this one, as any layer is begun.
+    #[default]
+    Next,
+    /// The layer with this tag, and none between: a volume that went back to
+    /// a point before its last one.
+    Layer(u64),
+    /// Nothing: a volume that went back to before its first layer.
+    Nothing,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct ExtentMap {
     runs: BTreeMap<u64, Run>,
+    below: Below,
     /// Every run with data, by where its data starts in the log and then by
     /// its first sector, with its length in sectors: so the runs whose data
     /// lies in one stretch of the log are found without walking the map.
@@ -118,9 +132,27 @@ impl ExtentMap {
             .collect();
         Self {
             runs,
+            below: Below::Next,
             by_place,
             live: Live::default(),
         }
+    }
+
+    /// The same map with what it does not hold read from `below`.
+    pub fn over(self, below: Below) -> Self {
+        Self { below, ..self }
+    }
+
+    pub fn below(&self) -> Below {
+        self.below
+    }
+
+    /// Empties the map, and has every sector read from `below`.
+    pub fn go_back(&mut self, below: Below) {
+        self.runs.clear();
+        self.by_place.clear();
+        self.live.bytes.clear();
+        self.below = below;
     }
 
     /// The map of `extents` built one insert at a time: what the bulk build
@@ -258,7 +290,7 @@ impl ExtentMap {
 
     /// Leaves `sectors` from `sector` on out of the map: a read of them finds
     /// a hole, and goes to the layers under this one.
-    pub fn clear(&mut self, sector: u64, sectors: u64) {
+    fn clear(&mut self, sector: u64, sectors: u64) {
         if sectors == 0 {
             return;
         }

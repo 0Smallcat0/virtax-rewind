@@ -1,6 +1,8 @@
 use virtax_host_module::Pages;
 use virtax_machine::Bytes;
 
+use super::extents::Below;
+
 pub const BLOCK: usize = 4096;
 pub const BLOCK_U64: u64 = 4096;
 const VERSION: u16 = 1;
@@ -238,9 +240,33 @@ pub enum EntryKind {
         crc: u32,
     },
     Zero,
-    /// The sectors read from the layers under this one again, as before
-    /// anything was written to them here: a rewind's.
-    Under,
+    /// Nothing written before it is read any more, and what is not written
+    /// after it is read from `to`: a rewind's.
+    Back {
+        to: Below,
+    },
+}
+
+/// What a map or a rewind's record says of [`Below`]: a layer by its tag.
+const NEXT_BELOW: u64 = 0;
+const NOTHING_BELOW: u64 = u64::MAX;
+
+impl Below {
+    fn encoded(self) -> u64 {
+        match self {
+            Self::Next => NEXT_BELOW,
+            Self::Layer(tag) => tag,
+            Self::Nothing => NOTHING_BELOW,
+        }
+    }
+
+    fn decoded(value: u64) -> Self {
+        match value {
+            NEXT_BELOW => Self::Next,
+            NOTHING_BELOW => Self::Nothing,
+            tag => Self::Layer(tag),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,7 +311,11 @@ impl Descriptor {
                     put.u32(at + 16, crc);
                 }
                 EntryKind::Zero => put.bytes[at + 12] = 2,
-                EntryKind::Under => put.bytes[at + 12] = 3,
+                EntryKind::Back { to } => {
+                    // To the next layer is a kind of its own, the older one.
+                    put.bytes[at + 12] = if to == Below::Next { 3 } else { 4 };
+                    put.u64(at, to.encoded());
+                }
             }
         }
         sealed_block(&mut block);
@@ -307,12 +337,16 @@ impl Descriptor {
                     crc: get.u32(at + 16)?,
                 },
                 2 => EntryKind::Zero,
-                3 => EntryKind::Under,
+                3 => EntryKind::Back { to: Below::Next },
+                4 => EntryKind::Back {
+                    to: Below::decoded(get.u64(at)?),
+                },
                 _ => return Err(FormatError::Invalid("unknown kind of entry")),
             };
+            let of_sectors = !matches!(kind, EntryKind::Back { .. });
             entries.push(Entry {
-                sector: get.u64(at)?,
-                sectors: get.u32(at + 8)?,
+                sector: if of_sectors { get.u64(at)? } else { 0 },
+                sectors: if of_sectors { get.u32(at + 8)? } else { 0 },
                 kind,
             });
         }
@@ -419,25 +453,39 @@ pub struct MapHeader {
     pub next_seq: u64,
     pub extents: u64,
     pub crc: u32,
+    pub below: Below,
 }
+
+const MAP: &[u8; 4] = b"VXMP";
+/// A map with another [`Below`] than the next layer: a server that does not
+/// know of it takes this for no map, never for one over the next layer.
+const MAP_GONE_BACK: &[u8; 4] = b"VXMB";
 
 impl MapHeader {
     pub fn encode(&self) -> Vec<u8> {
         let mut block = vec![0; BLOCK];
         let mut put = Put { bytes: &mut block };
-        put.bytes(0, b"VXMP");
+        put.bytes(
+            0,
+            match self.below {
+                Below::Next => MAP,
+                Below::Layer(_) | Below::Nothing => MAP_GONE_BACK,
+            },
+        );
         put.u16(4, VERSION);
         put.u64(8, self.tag);
         put.u64(16, self.log_end);
         put.u64(24, self.next_seq);
         put.u64(32, self.extents);
         put.u32(40, self.crc);
+        put.u64(48, self.below.encoded());
         sealed_block(&mut block);
         block
     }
 
     pub fn decode(block: &[u8]) -> Result<Self, FormatError> {
-        opened_block(block, b"VXMP")?;
+        let gone_back = block.starts_with(MAP_GONE_BACK);
+        opened_block(block, if gone_back { MAP_GONE_BACK } else { MAP })?;
         let get = Get { bytes: block };
         Ok(Self {
             tag: get.u64(8)?,
@@ -445,6 +493,10 @@ impl MapHeader {
             next_seq: get.u64(24)?,
             extents: get.u64(32)?,
             crc: get.u32(40)?,
+            below: match gone_back {
+                true => Below::decoded(get.u64(48)?),
+                false => Below::Next,
+            },
         })
     }
 
@@ -467,7 +519,13 @@ impl MapHeader {
     }
 }
 
-pub fn encode_map(tag: u64, log_end: u64, next_seq: u64, extents: &[Extent]) -> Vec<u8> {
+pub fn encode_map(
+    tag: u64,
+    log_end: u64,
+    next_seq: u64,
+    below: Below,
+    extents: &[Extent],
+) -> Vec<u8> {
     let mut body = Vec::with_capacity(extents.len() * EXTENT_BYTES);
     for extent in extents {
         body.extend_from_slice(&extent.sector.to_le_bytes());
@@ -480,6 +538,7 @@ pub fn encode_map(tag: u64, log_end: u64, next_seq: u64, extents: &[Extent]) -> 
         next_seq,
         extents: extents.len() as u64,
         crc: crc(&body),
+        below,
     };
     let mut stream = header.encode();
     stream.extend_from_slice(&body);
@@ -1027,6 +1086,11 @@ mod tests {
 
     #[test]
     fn a_descriptor_round_trips_and_checks_its_payload_size() {
+        let back = |to| Entry {
+            sector: 0,
+            sectors: 0,
+            kind: EntryKind::Back { to },
+        };
         let descriptor = Descriptor {
             tag: tag("layer"),
             seq: 41,
@@ -1047,6 +1111,9 @@ mod tests {
                     sectors: 1,
                     kind: EntryKind::Data { crc: 5 },
                 },
+                back(Below::Next),
+                back(Below::Layer(tag("a point's"))),
+                back(Below::Nothing),
             ],
         };
         let block = descriptor.encode().expect("encodes");
@@ -1079,7 +1146,14 @@ mod tests {
                 place: Some(1 << 40),
             },
         ];
-        let stream = encode_map(tag("l"), 12288, 3, &extents);
+        for below in [Below::Next, Below::Layer(tag("p")), Below::Nothing] {
+            let stream = encode_map(tag("l"), 12288, 3, below, &extents);
+            let header = MapHeader::decode(&stream[..BLOCK]).expect("decodes");
+            assert_eq!(header.below, below);
+            // One that did not go back is as it always was.
+            assert_eq!(stream.starts_with(b"VXMP"), below == Below::Next);
+        }
+        let stream = encode_map(tag("l"), 12288, 3, Below::Next, &extents);
         assert_eq!(stream.len(), 2 * BLOCK);
         let header = MapHeader::decode(&stream[..BLOCK]).expect("decodes");
         assert_eq!(
@@ -1092,7 +1166,7 @@ mod tests {
         );
         let mut overlapping = extents;
         overlapping[1].sector = 7;
-        let stream = encode_map(tag("l"), 12288, 3, &overlapping);
+        let stream = encode_map(tag("l"), 12288, 3, Below::Next, &overlapping);
         let header = MapHeader::decode(&stream[..BLOCK]).expect("decodes");
         assert!(decode_extents(&header, &stream[BLOCK..]).is_err());
         let mut bad = stream.clone();

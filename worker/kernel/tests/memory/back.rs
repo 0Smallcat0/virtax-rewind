@@ -191,29 +191,30 @@ fn going_back_gives_the_pages_only_the_own_layer_has_back() {
         mapping.write(index, 3);
     }
     let own = &second.chain.own;
+    let (before, last) = (frozen_layer(&first), frozen_layer(&second));
     let held = |of| pages(&control.holds(of).unwrap().unwrap());
     assert_eq!(held(own), vec![(100, 100)]);
     assert_eq!(
-        mapping.memory.back(&frozen_layer(&second)).unwrap(),
+        mapping.memory.back(&last).unwrap(),
         Ok(100),
         "to the last point"
     );
     assert_eq!(held(own), vec![]);
     mapping.write(150, 4);
-    assert_eq!(mapping.memory.back(&frozen_layer(&first)).unwrap(), Ok(2));
+    assert_eq!(mapping.memory.back(&before).unwrap(), Ok(2));
     assert_eq!(
         held(own),
         vec![(70, 1)],
         "to the one before it, only what the layer between has is held"
     );
-    assert_eq!(held(&frozen_layer(&second)), vec![(70, 1)]);
+    assert_eq!(held(&last), vec![(70, 1)]);
     assert_eq!(mapping.page(3)[100], 1);
     assert_eq!(mapping.page(70), vec![0; PAGE as usize]);
-    assert_eq!(mapping.memory.back(&frozen_layer(&second)).unwrap(), Ok(1));
+    assert_eq!(mapping.memory.back(&last).unwrap(), Ok(1));
     assert_eq!(held(own), vec![]);
     assert_eq!(mapping.page(70)[100], 2, "and forward again");
     removed(&control, vec![(region, mapping)]);
-    forgotten(&control, [&frozen_layer(&second), &frozen_layer(&first)]);
+    forgotten(&control, [&last, &before]);
 }
 
 #[test]

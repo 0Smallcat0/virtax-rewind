@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::EngineError;
 use super::cluster::{AnyLayer, LayerName, PoolName, Segment, Told};
-use super::extents::{ExtentMap, Piece, Place};
+use super::extents::{Below, ExtentMap, Piece, Place};
 use super::format::{
     BLOCK, BLOCK_U64, Descriptor, EXTENT_BYTES, Entry, EntryKind, Extent, MAX_ENTRIES, MapHeader,
     Pushed, SegmentKind, data_crc, decode_extents, encode_map, tag,
@@ -302,7 +302,7 @@ impl Drop for Drained {
 enum Owned {
     Data { sector: u64, data: Vec<u8> },
     Zero { sector: u64, sectors: u64 },
-    Under { sector: u64, sectors: u64 },
+    Back { to: Below },
 }
 
 impl Owned {
@@ -313,7 +313,7 @@ impl Owned {
                 data: data.to_vec(),
             },
             Write::Zero { sector, sectors } => Self::Zero { sector, sectors },
-            Write::Under { sector, sectors } => Self::Under { sector, sectors },
+            Write::Back { to } => Self::Back { to },
         }
     }
 
@@ -327,10 +327,7 @@ impl Owned {
                 sector: *sector,
                 sectors: *sectors,
             },
-            Self::Under { sector, sectors } => Write::Under {
-                sector: *sector,
-                sectors: *sectors,
-            },
+            Self::Back { to } => Write::Back { to: *to },
         }
     }
 }
@@ -393,6 +390,7 @@ fn now_ms() -> u64 {
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
     pub extents: Vec<Extent>,
+    pub below: Below,
     pub at: u64,
     pub seq: u64,
     pub slot: u8,
@@ -451,6 +449,7 @@ struct Refs {
 /// `safe`, so every place it names is there.
 struct Snapshot {
     extents: Vec<Extent>,
+    below: Below,
     end: u64,
     seq: u64,
     safe: u64,
@@ -707,11 +706,10 @@ pub enum Write<'a> {
         sector: u64,
         sectors: u64,
     },
-    /// The sectors read from the layers under this one again: what a rewind
-    /// writes, as one record, whatever was written to them before it.
-    Under {
-        sector: u64,
-        sectors: u64,
+    /// Every sector read from `to` again, whatever was written before: what
+    /// a rewind writes, as one record.
+    Back {
+        to: Below,
     },
 }
 
@@ -1244,7 +1242,7 @@ impl Layer {
             .iter()
             .map(|write| match write {
                 Write::Data { data, .. } => data.len() as u64,
-                Write::Zero { .. } | Write::Under { .. } => 0,
+                Write::Zero { .. } | Write::Back { .. } => 0,
             })
             .sum();
         data + self.batches(writes).len() as u64 * 2 * BLOCK_U64
@@ -1738,23 +1736,29 @@ impl Layer {
         self.log().phase
     }
 
-    pub fn pieces(&self, sector: u64, sectors: u64, out: &mut Vec<Piece>) {
-        match self.map.read() {
-            Ok(map) => map.pieces(sector, sectors, out),
-            Err(poisoned) => poisoned.into_inner().pieces(sector, sectors, out),
-        }
+    /// What the layer holds of the sectors, and what the rest is read from.
+    pub fn pieces(&self, sector: u64, sectors: u64, out: &mut Vec<Piece>) -> Below {
+        let map = self
+            .map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.pieces(sector, sectors, out);
+        map.below()
     }
 
     pub fn extents(&self) -> usize {
         self.map.read().map(|map| map.len()).unwrap_or(0)
     }
 
-    /// Whether the layer's map has no extent at all: no sector written,
-    /// zeroed or discarded. A map whose lock was poisoned (a thread panicked
+    /// Whether the layer's map has no extent at all (no sector written,
+    /// zeroed or discarded) and lies over the next layer, so that a read is
+    /// the same without it. A map whose lock was poisoned (a thread panicked
     /// while it changed it) is not known to hold nothing, and is answered
     /// as holding something.
     pub fn holds_nothing(&self) -> bool {
-        self.map.read().is_ok_and(|map| map.len() == 0)
+        self.map
+            .read()
+            .is_ok_and(|map| map.len() == 0 && map.below() == Below::Next)
     }
 
     /// Appends a guest's writes. When another thread holds the log, small
@@ -1785,7 +1789,7 @@ impl Layer {
             .iter()
             .map(|write| match write {
                 Write::Data { data, .. } => data.len(),
-                Write::Zero { .. } | Write::Under { .. } => 0,
+                Write::Zero { .. } | Write::Back { .. } => 0,
             })
             .sum();
         if bytes > QUEUED_MOST {
@@ -2001,22 +2005,19 @@ impl Layer {
                         batcher.push(Write::Data { sector, data: part }, part.len() as u64);
                     }
                 }
-                Write::Zero { sector, sectors } | Write::Under { sector, sectors } => {
+                Write::Back { .. } => batcher.push(*write, 0),
+                Write::Zero { sector, sectors } => {
                     let mut done = 0;
                     while done < sectors {
                         let step = (sectors - done).min(u64::from(u32::MAX) / 8 * 8);
                         let sector = sector + done;
-                        let part = match write {
-                            Write::Under { .. } => Write::Under {
+                        batcher.push(
+                            Write::Zero {
                                 sector,
                                 sectors: step,
                             },
-                            _ => Write::Zero {
-                                sector,
-                                sectors: step,
-                            },
-                        };
-                        batcher.push(part, 0);
+                            0,
+                        );
                         done += step;
                     }
                 }
@@ -2170,7 +2171,7 @@ impl Layer {
                 .iter()
                 .map(|write| match write {
                     Write::Data { data, .. } => data.len(),
-                    Write::Zero { .. } | Write::Under { .. } => 0,
+                    Write::Zero { .. } | Write::Back { .. } => 0,
                 })
                 .sum();
             let bytes = BLOCK_U64 * (1 + data.div_ceil(BLOCK) as u64);
@@ -2371,10 +2372,10 @@ impl Layer {
                     sectors: sectors as u32,
                     kind: EntryKind::Zero,
                 }),
-                Write::Under { sector, sectors } => entries.push(Entry {
-                    sector,
-                    sectors: sectors as u32,
-                    kind: EntryKind::Under,
+                Write::Back { to } => entries.push(Entry {
+                    sector: 0,
+                    sectors: 0,
+                    kind: EntryKind::Back { to },
                 }),
             }
         }
@@ -2422,7 +2423,7 @@ impl Layer {
                         offset += data.len() as u64;
                     }
                     Write::Zero { sector, sectors } => map.set(sector, sectors, Place::Zero),
-                    Write::Under { sector, sectors } => map.clear(sector, sectors),
+                    Write::Back { to } => map.go_back(to),
                 }
             }
         }
@@ -3006,7 +3007,7 @@ impl Replay {
     pub fn starting(layer_tag: u64, segment: u64, from: Option<&Checkpoint>) -> Self {
         let (map, at, seq) = match from {
             Some(checkpoint) => (
-                ExtentMap::from_extents(&checkpoint.extents),
+                ExtentMap::from_extents(&checkpoint.extents).over(checkpoint.below),
                 checkpoint.at,
                 checkpoint.seq,
             ),
@@ -3066,7 +3067,7 @@ impl Replay {
                 offset += len;
                 good
             }
-            EntryKind::Zero | EntryKind::Under => true,
+            EntryKind::Zero | EntryKind::Back { .. } => true,
         });
         Ok(match sound {
             true => Batch::Whole(descriptor),
@@ -3084,7 +3085,7 @@ impl Replay {
                     offset += sectors * 512;
                 }
                 EntryKind::Zero => self.map.set(entry.sector, sectors, Place::Zero),
-                EntryKind::Under => self.map.clear(entry.sector, sectors),
+                EntryKind::Back { to } => self.map.go_back(to),
             }
         }
         self.at += descriptor.bytes();
@@ -3245,6 +3246,7 @@ fn decoded(
     };
     Ok(Some(Checkpoint {
         extents,
+        below: header.below,
         at: header.log_end,
         seq: header.next_seq,
         slot,
@@ -3551,21 +3553,23 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
             (true, true) => {
                 held.pending = Some(Snapshot {
                     extents: map.extents(),
+                    below: map.below(),
                     end: log.end,
                     seq: log.seq,
                     safe: log.end,
                 });
                 None
             }
-            (true, false) => Some((log.end, log.seq)),
+            (true, false) => Some((log.end, log.seq, map.below())),
             (false, _) => None,
         }
     };
-    if let Some((end, seq)) = begun {
+    if let Some((end, seq, below)) = begun {
         let extents = copied(layer);
         let safe = layer.log().end;
         layer.checkpoints().pending = Some(Snapshot {
             extents,
+            below,
             end,
             seq,
             safe,
@@ -3637,7 +3641,13 @@ fn write_checkpoint(
         }
     }
     let mark = shared.pools.mark();
-    let stream = encode_map(layer.tag, snapshot.end, snapshot.seq, &snapshot.extents);
+    let stream = encode_map(
+        layer.tag,
+        snapshot.end,
+        snapshot.seq,
+        snapshot.below,
+        &snapshot.extents,
+    );
     let layout = Stream {
         segment: shared.segment,
     };
@@ -6042,13 +6052,17 @@ fn write_whole_map(
     // A map whose lock was poisoned is not known whole: the layer is not
     // made whole from it (an empty map written for it would lose all it
     // holds), and its push says why at each turn.
-    let extents = layer.map.read().map(|map| map.extents()).map_err(|_| {
-        EngineError::Invalid(format!(
-            "layer {}'s map was left half changed by a thread that panicked: it is not made whole",
-            layer.name
-        ))
-    })?;
-    let stream = encode_map(layer.tag, end, seq, &extents);
+    let (extents, below) = layer
+        .map
+        .read()
+        .map(|map| (map.extents(), map.below()))
+        .map_err(|_| {
+            EngineError::Invalid(format!(
+                "layer {}'s map was left half changed by a thread that panicked: it is not made whole",
+                layer.name
+            ))
+        })?;
+    let stream = encode_map(layer.tag, end, seq, below, &extents);
     let layout = Stream {
         segment: shared.segment,
     };
@@ -6115,7 +6129,7 @@ fn finish(shared: &Arc<Shared>, layer: &Arc<Layer>) -> Result<(), EngineError> {
     layer.log().phase = Phase::Whole;
     // Made whole holding nothing: said so, for the record to take it out of
     // its chains (rules 10).
-    if extents == 0 {
+    if layer.holds_nothing() {
         shared.say_empty(&layer.name);
     }
     layer.changed.notify_all();
@@ -6208,8 +6222,8 @@ mod tests {
     fn the_newest_checkpoint_that_reads_back_whole_is_taken_and_a_torn_one_is_not() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let layer_tag = tag("v-0");
-        let older = encode_map(layer_tag, 5 * 4096, 5, &extents(10));
-        let newer = encode_map(layer_tag, 9 * 4096, 9, &extents(20));
+        let older = encode_map(layer_tag, 5 * 4096, 5, Below::Next, &extents(10));
+        let newer = encode_map(layer_tag, 9 * 4096, 9, Below::Next, &extents(20));
         fs::write(local_slot(dir.path(), 0), &older).expect("slot 0");
         fs::write(local_slot(dir.path(), 1), &newer).expect("slot 1");
         let none = BTreeMap::new();
@@ -6250,6 +6264,7 @@ mod tests {
                 next_seq: 1,
                 extents,
                 crc: 0,
+                below: Below::Next,
             };
             fs::write(local_slot(dir.path(), 0), header.encode()).expect("a write");
         };

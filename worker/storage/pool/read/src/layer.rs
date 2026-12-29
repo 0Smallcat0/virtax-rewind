@@ -271,7 +271,13 @@ impl Layer {
         }
         let mut head = vec![0u8; BLOCK as usize];
         stream(&parts, 0, &mut head)?;
-        sealed(&head, b"VXMP").map_err(|why| anyhow::anyhow!("{name}'s map header: {why:?}"))?;
+        // A volume that went back to an earlier point has a map of its own kind.
+        let magic = if head.starts_with(b"VXMB") {
+            b"VXMB"
+        } else {
+            b"VXMP"
+        };
+        sealed(&head, magic).map_err(|why| anyhow::anyhow!("{name}'s map header: {why:?}"))?;
         let tag = u64_at(&head, 8);
         let log_end = u64_at(&head, 16);
         let next_seq = u64_at(&head, 24);
@@ -471,7 +477,8 @@ impl Layer {
                     data_sectors += sectors;
                     entries.push(Some((sectors, u32_at(&block, entry + 16))));
                 }
-                2 => entries.push(None),
+                // Zeroes, and the two records of a rewind: no data of theirs.
+                2..=4 => entries.push(None),
                 other => {
                     return Ok(Err(NoBatch::NotADescriptor(format!(
                         "an entry of unknown kind {other}"

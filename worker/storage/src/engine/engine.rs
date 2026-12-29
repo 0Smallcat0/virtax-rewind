@@ -10,7 +10,7 @@ use super::cluster::{
     Told, Use, VolumeName,
 };
 use super::disk::{Chain, Disk};
-use super::extents::ExtentMap;
+use super::extents::{Below, ExtentMap};
 use super::format::{
     BLOCK, BLOCK_U64, LayerState, MapHeader, PinnedOpen, Pushed, decode_extents, tag,
 };
@@ -21,7 +21,7 @@ use super::layer::{
 use super::place::{Found, PoolPlace, Stream};
 use super::shared::Shared;
 use super::store::{LayerStore, Opening, StoreError, escaped, unescaped};
-use super::{EngineConfig, EngineError, SECTOR};
+use super::{EngineConfig, EngineError};
 
 #[path = "follow.rs"]
 mod follow;
@@ -37,6 +37,25 @@ const CHUNKS_EVERY: Duration = Duration::from_secs(10);
 /// How long the record that rewinds a disk waits for room at the most: its
 /// machine is held still meanwhile.
 const REWIND_WAITS: Duration = Duration::from_secs(5);
+
+/// What a live layer over `frozen` reads what it does not hold from, for the
+/// volume to be as it was at `to`: none when that layer is not among them. A
+/// layer that holds nothing is never named, as it is taken out of its chains:
+/// the next under it that holds something reads the same.
+fn below(frozen: &[Arc<Layer>], to: &RewindTo) -> Option<Below> {
+    let under = match to {
+        RewindTo::Begun => frozen.len(),
+        RewindTo::Layer(to) => 1 + frozen.iter().position(|layer| layer.name == *to)?,
+        RewindTo::Nothing => 0,
+    };
+    let holds = |layer: &Arc<Layer>| !layer.holds_nothing();
+    let (kept, over) = frozen.split_at(under);
+    Some(match kept.iter().rev().find(|layer| holds(layer)) {
+        _ if !over.iter().any(holds) => Below::Next,
+        Some(layer) => Below::Layer(layer.tag),
+        None => Below::Nothing,
+    })
+}
 
 /// Why a volume was not rewound, and what that leaves of it.
 #[derive(Debug, thiserror::Error)]
@@ -2500,7 +2519,12 @@ impl Engine {
             held: false,
             quiet: false,
         };
-        let layer = Layer::new(name.clone(), store, ExtentMap::from_extents(&extents), log);
+        let layer = Layer::new(
+            name.clone(),
+            store,
+            ExtentMap::from_extents(&extents).over(header.below),
+            log,
+        );
         layer.set_map_places(found.map.clone());
         let unfound = referenced(&extents, self.shared.segment)
             .into_iter()
@@ -3283,19 +3307,24 @@ impl Engine {
         Ok(())
     }
 
-    /// Takes `volume` back to where its live layer `live` was begun, as a
-    /// point leaves it: one record in the layer's log has every sector read
-    /// from the layers under it again, so the layer keeps its name and the
-    /// cluster's record of the volume stays true. Refused, with nothing
-    /// changed, when the volume writes to another layer by now: a point taken
-    /// since then froze `live`, and this layer does not begin at the point.
+    /// Takes `volume` back to `to`: one record in the log of its live layer
+    /// `live` has every sector read as it was there, whatever points were
+    /// taken since. The layer keeps its name, so the cluster's record of the
+    /// volume stays true, and the layers of the later points stay as they are,
+    /// so that the volume goes forward to one of them the same way. Refused, with nothing changed, when the volume writes to
+    /// another layer by now or has no such layer under it.
     ///
     /// The caller sees to it that no queue of the volume runs meanwhile: a
     /// write appended after this record is one from after the rewind.
     ///
     /// The record waits for room as a guest's write does, but not as long: the
     /// machine is held still for it, and one that finds no room is refused.
-    pub fn rewind(&self, volume: &VolumeName, live: &LayerName) -> Result<(), NotRewound> {
+    pub fn rewind(
+        &self,
+        volume: &VolumeName,
+        live: &LayerName,
+        to: &RewindTo,
+    ) -> Result<(), NotRewound> {
         let untouched = NotRewound::Untouched;
         let disk = self
             .disk(volume)
@@ -3306,10 +3335,15 @@ impl Engine {
         };
         if layer.name != *live {
             return Err(untouched(EngineError::Invalid(format!(
-                "volume {volume} writes to layer {} and not to {live}, which began at the point: a later point stands between, and the volume is left as it is",
+                "volume {volume} writes to layer {} and not to {live}: a point was taken meanwhile, and the volume is left as it is",
                 layer.name
             ))));
         }
+        let below = below(&chain.frozen, to).ok_or_else(|| {
+            untouched(EngineError::Invalid(format!(
+                "volume {volume} has no such layer under {live} ({to:?}): the volume is left as it is"
+            )))
+        })?;
         if layer.is_released() {
             return Err(untouched(EngineError::Invalid(format!(
                 "the live layer {live} of volume {volume} is let go for a switch: it is not rewound, and the volume is left as it is"
@@ -3317,12 +3351,9 @@ impl Engine {
         }
         let started = Instant::now();
         let extents = layer.extents();
-        if layer.written() {
-            let under = [super::layer::Write::Under {
-                sector: 0,
-                sectors: disk.size().div_ceil(SECTOR),
-            }];
-            let append = |most| super::serving::within(most, || layer.append(&under));
+        if layer.written() || below != Below::Next {
+            let back = [super::layer::Write::Back { to: below }];
+            let append = |most| super::serving::within(most, || layer.append(&back));
             let appended = match append(Duration::ZERO) {
                 Err(super::layer::AppendError::Ended) => append(REWIND_WAITS),
                 appended => appended,
@@ -3341,10 +3372,11 @@ impl Engine {
                 ))),
             })?;
         }
-        tracing::info!(%volume, %live, extents, took_us = started.elapsed().as_micros(), "a volume is rewound to where its live layer was begun");
+        tracing::info!(%volume, %live, ?to, extents, took_us = started.elapsed().as_micros(), "a volume is rewound");
         self.shared.tell(Told::Rewound {
             volume: volume.clone(),
             live: live.clone(),
+            to: to.clone(),
         });
         Ok(())
     }

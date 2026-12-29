@@ -150,6 +150,17 @@ impl Segment {
     }
 }
 
+/// Where a volume is taken back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindTo {
+    /// Where its live layer was begun.
+    Begun,
+    /// The point whose top layer of the volume this is.
+    Layer(LayerName),
+    /// Before its first layer.
+    Nothing,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
     /// The volume is warm here, and the layer its writes go to; `held` while
@@ -174,10 +185,11 @@ pub enum Told {
         live: LayerName,
         top: Option<LayerName>,
     },
-    /// The volume reads as it did when its live layer `live` was begun.
+    /// The volume reads as it did at `to`, and writes to `live` as before.
     Rewound {
         volume: VolumeName,
         live: LayerName,
+        to: RewindTo,
     },
     /// Frozen disk layers whole in the pool that hold nothing: no extent at
     /// all, so that no read of a chain changes without them.
