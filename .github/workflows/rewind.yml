@@ -5,10 +5,10 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, rate, build, tests, suite, machine, machine-rewind, machine-demo, machine-rate]
+        options: [a, b, c, d, linux, rate, build, tests, suite, machine, machine-rewind, machine-load, machine-held, machine-demo, machine-rate, machine-mutant]
       mutant:
         type: string
-        description: Optional checksum of the independent no-release mutation
+        description: Optional checksum of the independent no-release mutation, or for machine-mutant a step of rewind-ci/mutate.py
       filter:
         type: string
         description: Words that choose tests of the module's suite; for tests, the packages
@@ -83,12 +83,14 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       LTO: ${{ inputs.lto }}
+      MUTANT: ${{ inputs.mutant }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: host
-        run: echo "kernel=$(uname -r)" >> "$GITHUB_OUTPUT"
+      - name: Take one step out
+        if: inputs.proof == 'machine-mutant'
+        run: python3 rewind-ci/mutate.py "$MUTANT"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: programs
         with:
@@ -119,6 +121,7 @@ jobs:
     env:
       PROOF: ${{ inputs.proof }}
       ROUNDS: ${{ inputs.rounds }}
+      MUTANT: ${{ inputs.mutant }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

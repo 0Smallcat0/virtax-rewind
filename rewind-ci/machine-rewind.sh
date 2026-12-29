@@ -18,7 +18,7 @@ M=$(vx machine create "$BOOT" --name web-1 --cpus 2 --memory 512M --net "eth0=$N
 vx machine wait "$M" running
 PORT=$(vx port allocate "$RANGE" tcp --to "$M:eth0:8080" --json | id)
 AT=$(vx port get "$PORT" --json | jq -r '"\(.address):\(.port)"')
-inside() { vx machine exec "$M" -- sh -c "$1"; }
+inside() { timeout 120 vx machine exec "$M" -- sh -c "$1"; }
 answers() { [ "$(outside curl -fsS -m 2 "http://$AT/" 2>/dev/null)" = "$1" ]; }
 until_so 30 answers first
 # Every block of every disk the machine has, read past the guest's cache.
@@ -66,8 +66,8 @@ BEFORE=$(count)
 inside 'rm -rf /www /etc /bin' || true
 ! answers second || fail "the machine is not wrecked"
 timed rewind vx machine rewind "$M" "$POINT"
-AFTER=$(count)
-until_so 10 answers first
+AFTER=$(count) || fail "the machine does not answer"
+until_so 10 answers first || fail "the port does not answer"
 echo "the counter: $FROM to $TO at the point, $BEFORE before the rewind, $AFTER after it"
 [ "$AFTER" -ge "$FROM" ] && [ "$AFTER" -lt "$BEFORE" ] || fail "the running program is not the point's"
 memory | diff "$out/memory-point.txt" - || fail "the memory is not the point's"
