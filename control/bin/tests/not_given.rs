@@ -442,6 +442,14 @@ async fn machine_requests_name_what_they_leave_out() {
     case!("machine", m.hibernate(machine::HibernateRequest::default()));
     case!("machine", m.wake(machine::WakeRequest::default()));
     case!("machine", m.capture(machine::CaptureRequest::default()));
+    case!("machine", m.rewind(machine::RewindRequest::default()));
+    case!(
+        "point",
+        m.rewind(machine::RewindRequest {
+            machine: s("mch_x"),
+            point: s(""),
+        })
+    );
     case!("machine", m.back(machine::BackRequest::default()));
     case!("machine", m.moving(machine::MovingRequest::default()));
     case!("machine", m.r#move(machine::MoveRequest::default()));

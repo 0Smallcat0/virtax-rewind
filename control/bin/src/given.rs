@@ -308,6 +308,13 @@ impl Given for machine::MoveRequest {
     }
 }
 
+impl Given for machine::RewindRequest {
+    fn given(&self) -> Result<(), Status> {
+        filled(&self.machine, &of("machine"))?;
+        filled(&self.point, &of("point"))
+    }
+}
+
 impl Given for machine::ResizeRequest {
     fn given(&self) -> Result<(), Status> {
         filled(&self.machine, &of("machine"))?;

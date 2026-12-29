@@ -232,6 +232,13 @@ message TellUnwritten {
   string top = 3;
 }
 
+// The volume reads again as it did when its live layer `live` was begun, which
+// is as the point that began it left it.
+message TellRewound {
+  string volume = 1;
+  string live = 2;
+}
+
 message TellWarm {
   string volume = 1;
   // The layer this storage server writes the volume's writes to; empty from
@@ -327,6 +334,9 @@ message TellSizes {
   // This server takes OrderLetGo. A server of a build before leaves it unset,
   // and a worker sends it none.
   bool lets_go = 7;
+  // This server takes OrderRewind. A server of a build before leaves it unset,
+  // and a worker refuses a rewind while it does.
+  bool rewinds = 8;
 }
 
 message Told {
@@ -357,6 +367,7 @@ message Told {
     TellUnwritten unwritten = 24;
     TellUnchained unchained = 25;
     TellEmpty empty = 26;
+    TellRewound rewound = 27;
   }
 }
 
@@ -533,6 +544,15 @@ message OrderFreeze {
   bool if_written = 3;
 }
 
+// Take the volume back to where its live layer `live` was begun: every write
+// since then is gone, and the layer goes on under its name. Refused, nothing
+// changed, while a queue of the volume runs, and if the volume writes to
+// another layer than `live` by now. Answered TellRewound.
+message OrderRewind {
+  string volume = 1;
+  string live = 2;
+}
+
 message OrderSave {
   string layer = 1;
 }
@@ -636,6 +656,7 @@ message Ordered {
     OrderUnpin unpin = 23;
     OrderLetGo let_go = 24;
     OrderUnchain unchain = 25;
+    OrderRewind rewind = 26;
   }
   optional TraceContext trace = 11;
 }

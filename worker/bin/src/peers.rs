@@ -9,7 +9,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
 use virtax_vmm::vm::arch::Shown as Processors;
 
-use crate::names::{MachineId, MemoryLayerName, NodeName};
+use crate::names::{MachineId, MemoryLayerName, NodeName, PointId};
 use crate::proto::{self as wire, workers_server::Workers};
 
 pub type Client = wire::workers_client::WorkersClient<
@@ -74,6 +74,13 @@ pub enum Asked {
     Carry {
         request: wire::CarryRequest,
         carried: oneshot::Sender<Result<u64, String>>,
+    },
+    /// A machine that runs here goes back, in place, to the last point its
+    /// caller took of it. Asked by a control node, not by another worker.
+    Rewind {
+        machine: MachineId,
+        point: PointId,
+        back: oneshot::Sender<Result<crate::work::rewind::Rewound, crate::work::rewind::NotBack>>,
     },
     Pushed {
         request: wire::PushedRequest,
@@ -153,6 +160,14 @@ pub struct Peers {
     /// coming machine's state carries are not compared, and its restore
     /// decides.
     msrs: Option<Arc<std::collections::BTreeSet<u32>>>,
+}
+
+impl Peers {
+    /// Where what is asked about a machine goes, to be taken up with its
+    /// other work, in order.
+    pub fn asking(&self) -> mpsc::Sender<Asking> {
+        self.asking.clone()
+    }
 }
 
 pub fn peers() -> (Peers, mpsc::Receiver<Asking>) {

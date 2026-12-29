@@ -89,6 +89,13 @@ mod gone {
             )))
         }
 
+        async fn rewind(
+            &self,
+            _: tonic::Request<crate::reach::proto::RewindRequest>,
+        ) -> Result<Response<crate::reach::proto::RewindAnswer>, Status> {
+            Err(Status::unimplemented("rewind"))
+        }
+
         async fn progress(
             &self,
             _: tonic::Request<ProgressRequest>,

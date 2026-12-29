@@ -433,12 +433,7 @@ fn as_told(
         Ok(_) | Err(Errno::ENOENT) => return Ok(Told::Not),
         Err(errno) => return Err(errno.into()),
     }
-    let Ok(opened) = nix::fcntl::openat(
-        directory,
-        name,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    ) else {
+    let Ok(opened) = untraced(directory, name, OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK) else {
         return Ok(Told::Not);
     };
     let found = nix::sys::stat::fstat(&opened)?;
@@ -660,12 +655,31 @@ fn remove(
     touched.add(&directory, parent, name)
 }
 
+/// Opens `name` in `directory` for reading and leaves no trace of it in its
+/// access time: what init only compares is not written to the disk for it, so
+/// that a machine told the same again, as one that goes back to a point is,
+/// keeps the disk of the point. What the kernel lets nobody but its owner
+/// read so is read as any file is.
+fn untraced(directory: &OwnedFd, name: &[u8], how: OFlag) -> nix::Result<OwnedFd> {
+    let open = |more| {
+        nix::fcntl::openat(
+            directory,
+            name,
+            OFlag::O_RDONLY | OFlag::O_CLOEXEC | how | more,
+            Mode::empty(),
+        )
+    };
+    match open(OFlag::O_NOATIME) {
+        Err(Errno::EPERM) => open(OFlag::empty()),
+        opened => opened,
+    }
+}
+
 fn read_at(directory: &OwnedFd, name: &[u8]) -> io::Result<Vec<u8>> {
-    let mut opened = std::fs::File::from(nix::fcntl::openat(
+    let mut opened = std::fs::File::from(untraced(
         directory,
         name,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        Mode::empty(),
+        OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK,
     )?);
     let mut bytes = Vec::new();
     opened.read_to_end(&mut bytes)?;
@@ -702,12 +716,7 @@ fn staged_for(entry: &[u8], name: &[u8]) -> bool {
 /// what was written): only regular files, nothing else of that name. The
 /// directory is listed once. Whether it removed one.
 fn clear_staged(directory: &OwnedFd, names: &BTreeSet<Vec<u8>>) -> io::Result<bool> {
-    let listed = nix::fcntl::openat(
-        directory,
-        ".",
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )?;
+    let listed = untraced(directory, b".", OFlag::O_DIRECTORY)?;
     let mut entries = nix::dir::Dir::from_fd(listed)?;
     let staged: Vec<Vec<u8>> = entries
         .iter()
@@ -746,12 +755,7 @@ fn inits_alone(stat: &FileStat) -> bool {
 /// directory or the record itself is not init's alone: then it is begun
 /// again, for nobody else's record is read.
 fn read(directory: &OwnedFd, name: &[u8]) -> io::Result<Option<Vec<Wrote>>> {
-    let opened = match nix::fcntl::openat(
-        directory,
-        name,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    ) {
+    let opened = match untraced(directory, name, OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK) {
         Ok(opened) => opened,
         Err(Errno::ENOENT) => return Ok(None),
         Err(errno) => return Err(errno.into()),

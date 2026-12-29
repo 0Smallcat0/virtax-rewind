@@ -1,0 +1,12 @@
+NAME  MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS
+vda   253:0    0  10G  0 disk /
+vdb   253:16   0  10G  0 disk 
+pmem0 259:0    0  84M  0 disk /virtax
+/mnt/load
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/dev/vdb: 4855/655360 files (0.2% non-contiguous), 179755/2621440 blocks
+the file system is clean

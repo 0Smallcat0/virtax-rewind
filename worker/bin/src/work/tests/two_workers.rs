@@ -687,6 +687,7 @@ impl Side {
         // The program's own stop: its peers are served until it ends.
         let stop = bench_stop.child_token();
         let (peers, asked) = crate::peers::peers();
+        let asking = peers.asking();
         let proof = virtax_cluster::proof::NodeProof::new(Some(&common.node_key))
             .expect("a key a call can carry");
         // Its peers and its reach, as its program serves them: the worker a
@@ -708,6 +709,7 @@ impl Side {
                     sockets.clone(),
                     landing.clone(),
                     runs.clone(),
+                    asking,
                     proof.check(),
                 )),
             SocketAddr::new(IpAddr::V4(self.at), ports::WORKERS),

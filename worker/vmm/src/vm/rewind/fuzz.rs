@@ -604,7 +604,7 @@ impl Rig {
 
     /// Another machine from the point, let run with `input` placed.
     fn begin(&mut self, input: &[u8]) -> anyhow::Result<Started> {
-        let point = self.session.point.as_ref().context("no point")?;
+        let (point, _) = self.session.point.as_ref().context("no point")?;
         self.started += 1;
         let which = format!("s{}", self.started);
         let (own, memory) = (self.names.layer(&which)?, self.names.memory(&which)?);

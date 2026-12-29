@@ -352,6 +352,10 @@ pub fn told(told: &Told) -> crate::Told {
                         .collect(),
                 })
             }
+            Told::Rewound { volume, live } => crate::told::Told::Rewound(crate::TellRewound {
+                volume: volume.as_str().to_owned(),
+                live: live.as_str().to_owned(),
+            }),
             Told::Unwritten { volume, live, top } => {
                 crate::told::Told::Unwritten(crate::TellUnwritten {
                     volume: volume.as_str().to_owned(),
@@ -506,6 +510,11 @@ pub enum Order {
         live: LayerName,
         if_written: bool,
     },
+    /// Take the volume back to where its live layer `live` was begun.
+    Rewind {
+        volume: VolumeName,
+        live: LayerName,
+    },
     Save(MemoryLayerName),
     Bring(Vec<MemoryLayerName>),
     Keep {
@@ -588,6 +597,10 @@ pub fn order(ordered: crate::Ordered) -> Result<Order, Unreadable> {
             volume: volume_name(freeze.volume)?,
             live: layer_name(freeze.live)?,
             if_written: freeze.if_written,
+        }),
+        Some(crate::ordered::Order::Rewind(rewind)) => Ok(Order::Rewind {
+            volume: volume_name(rewind.volume)?,
+            live: layer_name(rewind.live)?,
         }),
         Some(crate::ordered::Order::Save(save)) => memory_layer_name(save.layer).map(Order::Save),
         Some(crate::ordered::Order::Bring(bring)) => bring
@@ -784,6 +797,36 @@ mod tests {
                 unwritten.top.as_str()
             ),
             ("v", "v-1", "v-0")
+        );
+    }
+
+    #[test]
+    fn a_rewind_and_its_answer_cross_the_wire_whole() {
+        let rewind = crate::Ordered {
+            order: Some(crate::ordered::Order::Rewind(crate::OrderRewind {
+                volume: String::from("v"),
+                live: String::from("v-2"),
+            })),
+            trace: None,
+        };
+        assert_eq!(
+            order(rewind),
+            Ok(Order::Rewind {
+                volume: VolumeName::from("v"),
+                live: LayerName::from("v-2"),
+            })
+        );
+        let crate::told::Told::Rewound(rewound) = told(&Told::Rewound {
+            volume: VolumeName::from("v"),
+            live: LayerName::from("v-2"),
+        })
+        .told
+        .expect("a tell") else {
+            panic!("told rewound");
+        };
+        assert_eq!(
+            (rewound.volume.as_str(), rewound.live.as_str()),
+            ("v", "v-2")
         );
     }
 

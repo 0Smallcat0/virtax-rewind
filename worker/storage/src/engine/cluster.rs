@@ -174,6 +174,11 @@ pub enum Told {
         live: LayerName,
         top: Option<LayerName>,
     },
+    /// The volume reads as it did when its live layer `live` was begun.
+    Rewound {
+        volume: VolumeName,
+        live: LayerName,
+    },
     /// Frozen disk layers whole in the pool that hold nothing: no extent at
     /// all, so that no read of a chain changes without them.
     Empty(Vec<LayerName>),

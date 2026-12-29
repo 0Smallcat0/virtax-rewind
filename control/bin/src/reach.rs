@@ -273,6 +273,39 @@ impl Api {
         Ok(relayed(told, machine))
     }
 
+    /// Has the worker `machine` runs on take it back to `point`, in place, and
+    /// answers once it runs on from there.
+    pub(crate) async fn rewound(
+        &self,
+        machine: &str,
+        point: &str,
+    ) -> Result<proto::RewindAnswer, Status> {
+        let state = self.state();
+        let placed = state
+            .table::<virtax_cluster::state::Machines>()
+            .get(&String::from(machine))
+            .ok_or_else(|| no_such_machine(machine))?;
+        if placed.phase() != Phase::Running || placed.on.is_none() {
+            return Err(Status::failed_precondition(
+                "the machine is not running: only a running machine is taken back to a point",
+            ));
+        }
+        let (mut reach, at) = self.worker_of(machine, placed.on.as_ref())?;
+        reach
+            .rewind(proto::RewindRequest {
+                machine: machine.to_owned(),
+                point: point.to_owned(),
+            })
+            .await
+            .map(tonic::Response::into_inner)
+            .map_err(|status| {
+                if lost(&status) {
+                    self.workers.forget(&at);
+                }
+                translated(status, machine)
+            })
+    }
+
     /// What `worker` says when asked whether it runs `machine`, from a view at
     /// or past `at`; with `keep`, a worker that cannot tell promises not to run
     /// it and says false.

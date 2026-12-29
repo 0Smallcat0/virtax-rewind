@@ -167,6 +167,10 @@ impl Vmm for ServicesVmm {
         }))
     }
 
+    async fn rewind(&self, _: Request<vmm::RewindRequest>) -> Result<Response<vmm::Busy>, Status> {
+        Err(Status::failed_precondition("no point was taken of it"))
+    }
+
     async fn save(&self, _: Request<vmm::SaveRequest>) -> Result<Response<vmm::Saved>, Status> {
         Ok(Response::new(vmm::Saved {
             bytes: vec![7, 7, 7],
