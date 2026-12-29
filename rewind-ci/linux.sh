@@ -100,7 +100,8 @@ if [[ "${CPUS:-1}" -gt 1 ]]; then
     exit "$survived"
 fi
 mutate no-release "$dir/kept.rs" '/back.dropped += memory.release(from, size.0/d' 20 0 'pages differ in round 1:'
-mutate no-copy "$dir/kept.rs" '/guest.write_slice(&page.point/d' 20 0 'pages differ in round'
+mutate no-copy "$dir/kept.rs" '/now.copy_from_slice(point);/d' 20 0 'pages differ in round'
+mutate no-count "$dir/kept.rs" 's/held == Some(self.pages.len() as u64)/held.is_some()/' 20 0 'pages differ in round'
 mutate no-devices "$dir/rewind.rs" '/root.rewind(&state.devices)?;/d' 20 0 'transport of .* in round'
 # The disk's threads are joined only after the memory went back.
 mutate late-join "$dir/rewind.rs" 's/^        self\.park_for_rewind()?;/        self.pause();/; s/^\( *times.pages = back.dropped.*\)$/\1 self.park_for_rewind()?;/' 0 40 'pages differ in round'
