@@ -477,6 +477,12 @@ impl Rig {
         }
     }
 
+    /// The next input meets the guest as it is at the point, with [`Way::Keep`]
+    /// too.
+    pub fn begin_again(&mut self) {
+        self.waits = false;
+    }
+
     /// Brings the guest back to the point without an input.
     fn restart(&mut self) -> anyhow::Result<(Duration, Times)> {
         let began = Instant::now();

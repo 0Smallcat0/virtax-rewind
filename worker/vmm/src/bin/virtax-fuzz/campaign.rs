@@ -379,6 +379,9 @@ impl Campaign {
             Way::Keep => {
                 let (ended, _) = self.rig.run(Way::Rewind, input)?;
                 self.rewinds += 1;
+                // It would go on with what this input left, not as it begins
+                // after a crash.
+                self.rig.begin_again();
                 matches!(ended, Ended::Crash(again) if self::place(&again) == place)
             }
         };
