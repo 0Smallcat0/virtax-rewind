@@ -1,4 +1,4 @@
-"""The tables of the README, out of the raw files of a run.
+"""The tables of FUZZER.md, out of the raw files of a run.
 
 table.py DIRECTORY reads campaign.csv and bugs.csv of every seed below it. The
 pages of a started machine are not counted, and a dash says so.
