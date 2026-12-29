@@ -7,8 +7,19 @@ set -euo pipefail
 from=$(realpath "$1")
 read -ra parts <<<"${PARTS:-virtax-vmm virtax-worker virtax-control virtax-ingress vx}"
 source rewind-ci/module.sh
-[ "$(cat "$from/kernel")" = "$(uname -r)" ] || { echo "the module was built for $(cat "$from/kernel"), and this host runs $(uname -r)"; exit 1; }
 (cd "$from" && sha256sum -c --quiet sums)
+ko="$from/virtax_host.ko"
+# Hosts of one image do not all run one kernel, and a module is of one kernel.
+if [ "$(cat "$from/kernel")" != "$(uname -r)" ]; then
+    echo "the module was built for $(cat "$from/kernel"), and this host runs $(uname -r): it is built again"
+    ko=$(
+        set -euo pipefail
+        exec 3>&1 >&2
+        source rewind-ci/tools.sh
+        cargo build --release --locked -p virtax-host-module --message-format=json-render-diagnostics >"$RUNNER_TEMP/module.json"
+        module <"$RUNNER_TEMP/module.json" >&3
+    )
+fi
 mapfile -t units < <(systemctl list-units --plain --no-legend --state=active 'virtax*' | awk '{print $1}')
 echo "units: ${units[*]}"
 sudo systemctl stop 'virtax*'
@@ -19,7 +30,7 @@ if pgrep -x virtax-vmm >/dev/null; then
     for _ in $(seq 100); do pgrep -x virtax-vmm >/dev/null || break; sleep 0.1; done
     ! pgrep -x virtax-vmm || { echo "the release's spare VMMs do not end"; exit 1; }
 fi
-load "$from/virtax_host.ko"
+load "$ko"
 for part in "${parts[@]}"; do
     at=$(command -v "$part" || echo "/usr/local/bin/$part")
     [ "$part" != vx ] || at="$HOME/.local/bin/vx"

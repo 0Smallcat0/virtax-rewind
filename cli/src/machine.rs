@@ -913,7 +913,18 @@ impl Rewind {
             self.point,
             went.held_still.as_secs_f64() * 1e3
         ));
-        placed_answer(cx, &went.machine, view)
+        let micros =
+            |span: std::time::Duration| u64::try_from(span.as_micros()).unwrap_or(u64::MAX);
+        cx.out.answer(
+            Json::from(serde_json::json!({
+                "machine": answer(&went.machine).value(),
+                "held_still_us": micros(went.held_still),
+                "disks_us": micros(went.disks),
+                "memory_us": micros(went.memory),
+            })),
+            view,
+        );
+        Ok(0)
     }
 }
 
