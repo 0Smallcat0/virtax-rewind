@@ -1,0 +1,75 @@
+│ Waiting for the disk dsk_84350276306d3d86f623…
+The disk dsk_84350276306d3d86f623 is ready.
+│ Waiting for the machine mch_0057f35ce05ea4c8e48a to be running…
+          ID: mch_0057f35ce05ea4c8e48a
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_84350276306d3d86f623
+              eth0  net  net_51eda834de5aee100d40  10.64.0.2  out: everything
+     Command: sleep 1000000
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+the disks are at rest: 2561 lines of hashes, df5b6b5bd6700224a873a460f1414c6f39bee5fe2ca0f9e7709fdb860dc3ca2b  -
+│ Waiting for the point pnt_c70af2eaeb0210893690…
+The point pnt_c70af2eaeb0210893690 is ready.
+the storage server is 7287, its pool on /dev/nvme0n1p1 259:1  
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 1: 5 reads and 5 writes under way, back after 3013 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 2: 10 reads and 4 writes under way, back after 2907 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 3: 17 reads and 6 writes under way, back after 1987 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 4: 13 reads and 5 writes under way, back after 3095 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 5: 10 reads and 4 writes under way, back after 2314 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 6: 15 reads and 4 writes under way, back after 2789 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 7: 21 reads and 6 writes under way, back after 1607 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 8: 12 reads and 4 writes under way, back after 1603 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 9: 11 reads and 4 writes under way, back after 2041 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=max riops=max wiops=max
+reads 10: 15 reads and 5 writes under way, back after 2597 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 1: 13 reads and 4 writes under way, back after 5616 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 2: 13 reads and 4 writes under way, back after 5306 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 3: 17 reads and 8 writes under way, back after 1784 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 4: 16 reads and 7 writes under way, back after 1924 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 5: 13 reads and 4 writes under way, back after 5499 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 6: 10 reads and 4 writes under way, back after 5288 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 7: 19 reads and 6 writes under way, back after 1918 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 8: 14 reads and 6 writes under way, back after 5325 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 9: 12 reads and 4 writes under way, back after 5206 ms, every block and the memory are the point's
+259:0 rbps=250000 wbps=250000 riops=max wiops=max
+slow 10: 6 reads and 4 writes under way, back after 5529 ms, every block and the memory are the point's
+grep: /home/runner/work/_temp/inflight: No such file or directory
+stopped 1: 16 reads and 4 writes under way, back after 1581 ms, every block and the memory are the point's
+stopped 2: 13 reads and 5 writes under way, back after 1626 ms, every block and the memory are the point's
+stopped 3: 18 reads and 4 writes under way, back after 1579 ms, every block and the memory are the point's
+stopped 4: 16 reads and 4 writes under way, back after 1571 ms, every block and the memory are the point's
+stopped 5: 18 reads and 5 writes under way, back after 1582 ms, every block and the memory are the point's
+stopped 6: 21 reads and 4 writes under way, back after 1562 ms, every block and the memory are the point's
+stopped 7: 20 reads and 4 writes under way, back after 1583 ms, every block and the memory are the point's
+stopped 8: 20 reads and 4 writes under way, back after 1578 ms, every block and the memory are the point's
+stopped 9: 17 reads and 4 writes under way, back after 1637 ms, every block and the memory are the point's
+stopped 10: 18 reads and 6 writes under way, back after 1621 ms, every block and the memory are the point's
+the VMM 7478 is this tree's
+the VMM 7489 is this tree's
+the VMM 7566 is this tree's
+PROVED machine-held
