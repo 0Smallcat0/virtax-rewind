@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use super::cluster::{
-    AnyLayer, Asking, LayerName, LiveLeft, LocalLayer, MemoryLayerName, PointId, PoolName, Segment,
-    Told, Use, VolumeName,
+    AnyLayer, Asking, LayerName, LiveLeft, LocalLayer, MemoryLayerName, PointId, PoolName, RewindTo,
+    Segment, Told, Use, VolumeName,
 };
 use super::disk::{Chain, Disk};
 use super::extents::{Below, ExtentMap};
