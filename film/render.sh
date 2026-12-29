@@ -16,8 +16,14 @@ for word in ${FILM:-}; do
     esac
 done
 export FILM_RUNS=$runs FILM_FROM=$PWD/film/from
-sudo apt-get update -q >/dev/null
-sudo apt-get install -y -q ffmpeg fonts-dejavu-core python3-pil python3-pyte >/dev/null
+# A mirror that says nothing any more once held a runner for 18 minutes.
+for try in 1 2 3 4; do
+    sudo dpkg --configure -a >/dev/null
+    sudo timeout -k 5 60 apt-get update -q -o Acquire::http::Timeout=10 >/dev/null &&
+        sudo timeout -k 5 100 apt-get install -y -q -o Acquire::http::Timeout=10 \
+            ffmpeg fonts-dejavu-core python3-pil python3-pyte >/dev/null && break
+    [ $try -lt 4 ]
+done
 # That branch's README and results, and beside them the runs only this one has.
 git fetch -q --depth 1 origin "$from"
 echo "README and results of $from, $(git rev-parse FETCH_HEAD)" | tee "$out/from.txt"
