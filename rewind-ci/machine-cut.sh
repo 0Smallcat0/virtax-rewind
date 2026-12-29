@@ -3,11 +3,13 @@
 # undone, the machine never runs with a memory that is not the memory of its
 # disks: it is ended and says why, it went back whole, or it never set out.
 #
-# First where it matters most, with the disks' step held open. The VMM has
-# answered that the machine can go back, and the answer to the first disk does
-# not come: because the storage server is stopped, or because each of its
-# writes takes 4 s to return, so that the first disk is back and nobody was
-# told. Then ROUNDS times at any moment.
+# First with a step held open. Each write of the storage server takes 4 s to
+# return: the VMM has answered that the machine can go back, the first disk is
+# back, and nobody was told. Whichever of the two is killed then, the machine is
+# ended. Or the storage server is stopped, before the VMM has had the end of its
+# queues: with the worker killed the VMM still gets its answer ready and the
+# machine is ended; with the storage server killed no disk was ordered back, and
+# the machine runs on as it was. Then ROUNDS times at any moment.
 set -euo pipefail
 source rewind-ci/vx.sh
 out="$RUNNER_TEMP/results"
@@ -104,7 +106,7 @@ for round in 1 2 3; do
         until_so 20 eval '! page >/dev/null' || fail "$what: the machine is not held still"
         sleep 2
         kill -0 "$asked" 2>/dev/null || { cat "$RUNNER_TEMP/said"; fail "$what: the rewind did not wait for the disk"; }
-        # Whoever asks from here on until it is ended must get no answer.
+        # A machine that is to be ended must give no answer from here on.
         (while :; do page || true; done) >"$RUNNER_TEMP/pages" &
         asks=$!
         sudo kill -KILL "$(pid_of "$victim")"
@@ -115,6 +117,14 @@ for round in 1 2 3; do
         settled "$what"
         kill "$asks"
         wait "$asks" 2>/dev/null || true
+        if [ "$how" = "storage stopped" ]; then
+            grep -q 'nothing of the machine went back' "$RUNNER_TEMP/said" || fail "$what: it does not say that nothing went back"
+            [ "$OUTCOME" = "after-$name" ] || fail "$what: it is not as it was: $OUTCOME"
+            ! grep -v "^after-$name\$" "$RUNNER_TEMP/pages" || fail "$what: it answered otherwise"
+            echo "$what: it runs on as it was"
+            runs_again "$what"
+            continue
+        fi
         [ ! -s "$RUNNER_TEMP/pages" ] || fail "$what: it ran on: $(sort "$RUNNER_TEMP/pages" | uniq -c | paste -sd ,)"
         [ "$OUTCOME" = ended ] || fail "$what: it ran on: $OUTCOME"
         ended_well "$what"

@@ -301,9 +301,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
     }
 
     /// Ends `id`, of which a part went back and a part did not, or may not
-    /// have: it never runs on so. Its disks stay as they are. Its vmm says why
-    /// it ended, and the machine does once it is stopped; a vmm that does not
-    /// end it now does not resume it, and is asked again at the next look.
+    /// have: it never runs on so. Each of its disks is at the point or as it
+    /// was, and the storage server may still be at it. Its vmm says why it
+    /// ended, and the machine does once it is stopped; a vmm that does not end
+    /// it now does not resume it, and is asked again at the next look.
     async fn ended_between(&mut self, id: &MachineId, why: String) -> NotBack {
         let why = format!(
             "going back to a point failed after a part of the machine had gone back or may have, so it was ended: {why}"
