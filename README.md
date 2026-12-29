@@ -4,7 +4,7 @@
 you captured of it. Its disks, memory and running programs are those of the point
 again. It is still the same machine, with the same id, address, public ports and
 VMM process. An open connection goes on if nothing was sent over it since the
-point.
+point; one that moved on is reset on both ends at once.
 
 ```console
 $ POINT=$(vx machine capture $M --name before --json | jq -r .id)
@@ -36,7 +36,8 @@ The machine has 512 MiB and answers with a small web server.
 - **A disk goes back by one record** in the log of the storage server, however
   much was written since. No layer is added and nothing is copied.
 - **The network device goes back too.** Frames that were waiting for the machine
-  are dropped.
+  are dropped, and TCP connections that moved on since the point are reset on
+  both ends within a second so callers reconnect at once.
 - **1,000 of 1,000 rewinds were right** with Postgres under load and callers
   outside sending and taking bytes ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945)).
 - **A fuzzer inside the VMM** takes its guest back the same way after every input.
@@ -56,7 +57,8 @@ the code.
 | [Host module](worker/kernel/zig/release.zig) | Giving back written pages goes from one written page to the next. It used to ask every page of the machine. |
 | VMM | v0.1.25 loads a point's state into a new machine. Here the VMM puts it [into the running one](worker/vmm/src/vm/rewind.rs), and first clears what came after the point in the memory, the processors and [each device](worker/vmm/src/vm/virtio), nets included. Pages the guest writes after every rewind [stay mapped](worker/vmm/src/vm/kept.rs) and get the point's bytes. |
 | [Storage server](worker/storage/src/engine/engine.rs) | Has a new record in the log of a layer. It hides everything the layer holds so far, so the whole disk is read from the layers under it again. |
-| [Worker](worker/bin/src/work/rewind.rs) | Keeps the order between the VMM and the storage server, and finishes a rewind that a program's end cut short. |
+| [Worker](worker/bin/src/work/rewind.rs) | Keeps the order between the VMM and the storage server, finishes a rewind that a program's end cut short, and snapshots per-tap TCP flow state to reset moved-on connections on resume. |
+| [Tap observer](worker/ebpf/src/tcp_rewind.rs) | Attached to a machine's tap once it has a kept point. Tracks TCP sequence numbers per flow so a rewind resets connections that moved on since the point without touching idle ones or loopback. |
 | [Control plane](control/api/proto/virtax/control/machine.proto) | Has a new call, `Rewind`, on the machine service. For a point the machine does not stand on, a [new change of the cluster](cluster/src/apply/go_to_point.rs) puts its record there, and the machine starts from it. |
 | [`vx`](cli/src/machine.rs) and the SDKs for [Rust](sdk/rust/src/machines.rs), [TypeScript](sdk/typescript/src/machine.ts) and [Python](sdk/python/src/virtax/_async/machine.py) | `vx machine rewind MACHINE POINT` and `machine.rewind(point)`. They say how long the machine was held still, and after a failure what the machine is left in. |
 | [Guest init](guest/init/src/told.rs) | After a rewind the worker tells it the machine's settings again. It writes them to the disk only if they differ, so the disk stays the point's. |
@@ -90,7 +92,7 @@ works with `vx` alone. It takes about 18 minutes, most of them the build.
 | Id, name, address, public ports, console, VMM process | The same ones. They are never let go. |
 | Disks, memory, running programs, devices | As at the point. |
 | Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. |
-| Open TCP connections | One that was idle since the point goes on. One used since then hangs until it times out, so the caller has to connect again. New ones work at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52582425425)). The proofs below test vsock and not TCP. |
+| Open TCP connections | One that was idle since the point goes on, and loopback connections inside the machine go on. One crossing the machine's edge that moved on since the point—whether the caller sends, waits on a blocked read, or opened it afterwards—is reset on both ends within a second, and listening sockets take new ones at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629204635)). |
 | Points | All of them stay. The machine can go to any point of its own that is kept, an earlier one and then a later one again, and to those of the other machines of its tree. |
 | Whatever cannot go back | Is refused with a sentence that says why, and the machine runs on. |
 
@@ -104,7 +106,7 @@ works with `vx` alone. It takes about 18 minutes, most of them the build.
    the whole disk is read from the point's layers again.
 4. The VMM puts the memory, devices, interrupt controllers, processors and clocks
    back.
-5. The machine runs on.
+5. Moved-on TCP connections are reset on both ends and the machine runs on.
 
 **No write from before the rewind can land after it.** In step 2 the storage server
 says that a queue has stopped only when it has answered every request it took from
@@ -144,7 +146,8 @@ others test the VMM or the module by itself.
 | An hour without a pause<br>`machine-soak` | A shop on Postgres at work goes to any of four points while a second machine is captured 270 times and a machine is started from each point. | [1,539 of 1,539](results/machine-soak-52590095376/machine-soak.log). The kernel's own memory grew [by 14 MB](REWIND.md#the-proofs-on-a-server), no faster than with the rewinds left out ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52590095376), EPYC 9V45) |
 | Slow storage<br>`machine-held` | The storage is slowed to 250 kB/s, its reads alone or its writes too, or it is stopped, with 11 to 29 reads and writes under way. The rewind waits until they are over, and none lands later. | 30 of 30 ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52617130890), EPYC 9V74) |
 | A program killed on the way<br>`machine-cut` | The worker or the storage server is killed during a rewind, 18 times at a chosen step and 40 times at any moment. The next one finishes the rewind, or the machine had never set out. | [No machine ended](results/machine-cut-52579716360/machine-cut.log), and none ran on with memory and disks that do not belong together ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52579716360), EPYC 9V74) |
-| Each step taken out<br>`machine-mutant` | The proofs above fail when a step of the rewind is missing. | [17 of 17](#what-happens-without-a-step) |
+| Open TCP connections<br>`machine-tcp` | Public port and private net between two machines, with a plain web server and Postgres: active senders, blocked readers, connections opened after the point, idle pools, loopback, 12-connection burst, same point twice, and jumps between two points. | **200 of 200** rewinds, [1,213 of 1,213 resets](results/machine-tcp-52629204635/machine-tcp.txt) in 15.9 ms median (68.4 p95, 82.6 worst), 0 lingering guest sockets, packet path 67.7 to 66.4 µs public and 63.4 to 62.6 µs private ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629204635), Xeon 6975P-C) |
+| Each step taken out<br>`machine-mutant` | The proofs above fail when a step of the rewind is missing. | [18 of 18](#what-happens-without-a-step) |
 | A Linux guest<br>`linux` | Every page, every saved field and every sector of the disk are compared 2,200 times. After each of 5,000 more only the guest's programs are checked: they have to go on within 100 ms. | [7,200 of 7,200](results/linux-52496533430/linux.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496533430), Xeon 8573C), and the same with [two](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496549697) and [four](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496555165) processors (Xeon 6975P-C) |
 | Open vsock connections<br>`linux` | A program on the host asks on over the same connection and gets the answer that follows from the point. | [Every round](results/linux-52496533430/vsock.csv), within 35 ms (the same run) |
 | Every saved field<br>`c` | A small guest is compared after each rewind. An interrupt that was pending at the point arrives once. | [10,000 of 10,000](results/c-52481668363/c.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481668363), EPYC 7763) |
@@ -174,6 +177,7 @@ runs the proof that should notice.
 | [the difference between a new hardware address and a lost net](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52616348579) | a machine made from a point is started again for its own, in another VMM process |
 | the point's disks in [a start from it](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611893699), or the look at [whose point it is](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611898905) and at [which disks](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611903647) | the machine is not at the point; a point of a machine it has nothing in common with is taken; the other disk is written over |
 | [the point in the log's checkpoints](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580599145) or [the cleaning of passed over layers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580605053) | the disks are not what they were; the room does not come back |
+| [the TCP reset of moved-on connections](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629208923) | a moved-on connection over the public port times out instead of resetting |
 
 ## The fuzzer
 
