@@ -68,10 +68,21 @@ iso9660)
     mkdir long
     for name in $(seq 100 120); do : >"long/a-name-that-does-not-fit-into-one-record-of-the-directory-$name"; done
     image long long -R
-    rm whole
-    xorriso -outdev stdio:whole -padding 0 -md5 off -joliet off -map tree / -set_filter_r --zisofs / -- 2>/dev/null
-    grep -q ZF whole
-    tail -c +32769 whole >"$samples/squeezed"
+    # Files that were deflated in blocks beforehand, as mkzftree does it.
+    mkdir squeezed
+    python3 - tree/blocks squeezed/blocks <<'PY'
+import struct, sys, zlib
+data, size = open(sys.argv[1], "rb").read(), 1 << 15
+blocks = [zlib.compress(data[at : at + size], 9) for at in range(0, len(data), size)]
+at = [16 + 4 * (len(blocks) + 1)]
+for block in blocks:
+    at.append(at[-1] + len(block))
+with open(sys.argv[2], "wb") as file:
+    file.write(bytes.fromhex("37e45396c9dbd607") + struct.pack("<IBBH", len(data), 4, 15, 0))
+    file.write(struct.pack(f"<{len(at)}I", *at) + b"".join(blocks))
+PY
+    image squeezed squeezed -R -z
+    grep -q ZF "$samples/squeezed"
     ;;
 erofs)
     image() {

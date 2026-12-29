@@ -178,6 +178,11 @@ struct Campaign {
     /// How far it was, once a second.
     progress: std::io::BufWriter<std::fs::File>,
     seconds: u64,
+    /// What every input so far did, in one number, and that number after every
+    /// thousandth: two campaigns of one seed that agree in it ran the same
+    /// inputs, and each had the same counters and the same end in both.
+    trail: u64,
+    trails: std::io::BufWriter<std::fs::File>,
     /// When it last said how far it is (`--say`).
     said: Duration,
     pages: u64,
@@ -229,6 +234,8 @@ pub fn main() -> anyhow::Result<()> {
     )?;
     let mut progress = std::fs::File::create(flags.out.join("progress.csv"))?;
     writeln!(progress, "seconds,executions,edges,corpus")?;
+    let mut trails = std::fs::File::create(flags.out.join("trail.csv"))?;
+    writeln!(trails, "executions,trail")?;
     let most = rig.most();
     let shape = match (flags.frames, flags.same_length) {
         (true, _) => Shape::Frames,
@@ -250,6 +257,8 @@ pub fn main() -> anyhow::Result<()> {
         first: None,
         progress: std::io::BufWriter::new(progress),
         seconds: 0,
+        trail: 0,
+        trails: std::io::BufWriter::new(trails),
         said: Duration::ZERO,
         pages: 0,
         copied: 0,
@@ -267,6 +276,7 @@ pub fn main() -> anyhow::Result<()> {
     }
     campaign.rows.flush()?;
     campaign.progress.flush()?;
+    campaign.trails.flush()?;
     campaign.rig.close()
 }
 
@@ -296,6 +306,7 @@ impl Campaign {
             let (ended, took) = self.rig.run(way, &input)?;
             self.executions += 1;
             self.count(&took, &ended)?;
+            self.follow(&ended)?;
             let seen = match ended {
                 Ended::Hang => &mut self.hung,
                 Ended::Done | Ended::Crash(_) => &mut self.seen,
@@ -323,6 +334,32 @@ impl Campaign {
             Way::Rewind | Way::Lazy | Way::Start => 0,
         };
         self.report(took, hidden, left)
+    }
+
+    fn follow(&mut self, ended: &Ended) -> anyhow::Result<()> {
+        let end = match ended {
+            Ended::Done => 0,
+            Ended::Hang => 1,
+            Ended::Crash(crash) => crash.rip,
+        };
+        // How far an input got that did not come to its end is the clock's doing.
+        let counters = match ended {
+            Ended::Hang => &[],
+            Ended::Done | Ended::Crash(_) => self.rig.coverage(),
+        };
+        let mix = |trail: u64, word: u64| {
+            (trail.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        };
+        self.trail = mix(self.trail, end);
+        for word in counters.chunks(8) {
+            let mut bytes = [0; 8];
+            bytes[..word.len()].copy_from_slice(word);
+            self.trail = mix(self.trail, u64::from_le_bytes(bytes));
+        }
+        if self.executions.is_multiple_of(1_000) {
+            writeln!(self.trails, "{},{:016x}", self.executions, self.trail)?;
+        }
+        Ok(())
     }
 
     fn crashed(&mut self, way: Way, crash: Crash, input: &[u8]) -> anyhow::Result<()> {

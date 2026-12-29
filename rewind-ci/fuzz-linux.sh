@@ -29,7 +29,14 @@ linux="$build/linux"
 mkdir -p "$linux"/{release,current}
 fetch() { curl -fsSL --retry 5 -o "$1" "$2"; }
 fetch "$linux/release.tar.xz" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$release.tar.xz" &
-fetch "$linux/current.tar.gz" "https://codeload.github.com/torvalds/linux/tar.gz/$current"
+# GitHub gives out no archive when too many ask.
+curl -fsSL --retry 2 -o "$linux/current.tar.gz" "https://codeload.github.com/torvalds/linux/tar.gz/$current" || {
+    git init -q "$linux/source"
+    git -C "$linux/source" fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git "$current" ||
+        git -C "$linux/source" fetch -q --depth 1 https://github.com/torvalds/linux.git "$current"
+    git -C "$linux/source" archive --format=tar.gz --prefix=linux/ -o "$linux/current.tar.gz" FETCH_HEAD
+    rm -rf "$linux/source"
+}
 wait $!
 echo "$checksum  $linux/release.tar.xz" | sha256sum -c -
 tar -xJf "$linux/release.tar.xz" -C "$linux/release" --strip-components=1 &

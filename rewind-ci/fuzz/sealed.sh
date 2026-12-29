@@ -57,4 +57,5 @@ campaign() {
     }' "$private/$name.log" >"$out/$name.csv"
     cat "$out/$name.csv"
     cp "$private/$name/progress.csv" "$out/progress-$name.csv"
+    cp "$private/$name/trail.csv" "$out/trail-$name.csv"
 }
