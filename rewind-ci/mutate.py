@@ -11,8 +11,8 @@ VMM = "worker/vmm/src/vm/rewind.rs"
 MUTATIONS = {
     "disk": (
         "worker/storage/src/engine/engine.rs",
-        "        if layer.written() || below != Below::Next {\n",
-        "        if false && (layer.written() || below != Below::Next) {\n",
+        "        if layer.written() || below != Below::Next || !aside.is_empty() {\n",
+        "        if false && (layer.written() || below != Below::Next || !aside.is_empty()) {\n",
         "machine-rewind",
         "FAILED: the disks are not the point's",
     ),
@@ -94,7 +94,7 @@ MUTATIONS = {
         "            .and_then(|disk| volume(state, &disk.disk))\n        else {\n",
         "            .and_then(|_| volume(state, &block.disk))\n        else {\n",
         "machine-tree",
-        "FAILED: the first machine: (no rewind to b1|the machine is not at b1|the disks are not those of b1)",
+        "FAILED: stopped and started: (no rewind to b1|the machine is not at b1|the disks are not those of b1)",
     ),
     "tree-kin": (
         "cluster/src/apply/go_to_point.rs",
@@ -116,6 +116,34 @@ MUTATIONS = {
         "Disks::ServedOnTheWay) && !self.unjoined && !self.stale,\n",
         "machine-rewind",
         "FAILED: made from a point: another VMM process runs",
+    ),
+    "across-memory": (
+        "worker/vmm/src/vm/rewind/other.rs",
+        "        let pieces = pieces(guest, &self.runs)?;\n",
+        "        let pieces = pieces(guest, &[])?;\n",
+        "machine-tree",
+        "FAILED: the first machine: (the machine does not answer|the machine is not at b1)",
+    ),
+    "across-disks": (
+        "worker/storage/src/engine/engine.rs",
+        "            let back = [aside.as_slice(), back.as_slice()].concat();\n",
+        "            let back = [&[], back.as_slice()].concat();\n",
+        "machine-tree",
+        "FAILED: the first machine: (the machine does not answer|the machine is not at b1|the disks are not those of b1)",
+    ),
+    "leak-page": (
+        "worker/kernel/zig/back.zig",
+        "            if (page) |taken| kernel.page.put(taken);\n",
+        "            if (page) |taken| _ = taken;\n",
+        "suite",
+        "pages are kept: [0-9]+ bytes",
+    ),
+    "leak-heap": (
+        "worker/kernel/zig/back.zig",
+        "        return if (look) 0 else goBack(mapped, name, changed);\n",
+        "        if (!look) _ = kernel.heap.words(1);\n        return if (look) 0 else goBack(mapped, name, changed);\n",
+        "suite",
+        "small pieces are kept: [0-9]+ bytes",
     ),
     "checkpoint": (
         "worker/storage/src/engine/layer.rs",

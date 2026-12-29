@@ -262,3 +262,66 @@ fn layers_merged_over_a_point_are_gone_back_past_and_one_merged_itself_is_refuse
     forgotten(&control, [&over, &under]);
     forgotten(&control, frozen.iter().rev());
 }
+
+/// Bytes the host has in use that belong to no program and to no file, and
+/// those of them its allocator of small pieces cannot give back.
+fn in_the_kernel() -> (i64, i64) {
+    let told = std::fs::read_to_string("/proc/meminfo").unwrap();
+    let of = |name: &str| {
+        let line = told.lines().find(|line| line.starts_with(name)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse::<i64>().unwrap() * 1024
+    };
+    let known = ["MemFree:", "Buffers:", "Cached:", "AnonPages:", "SReclaimable:"];
+    let others = of("MemTotal:") - known.map(of).iter().sum::<i64>();
+    (others, of("SUnreclaim:"))
+}
+
+/// A million times back, between two points: pages are laid, laid over and
+/// given back each time. A page kept by every hundredth, or eight bytes by
+/// each, would be seen.
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn a_million_times_back_keep_no_memory_of_the_host() {
+    const TIMES: u64 = 1_000_000;
+    const PAGES_MOST: i64 = 40 << 20;
+    const PIECES_MOST: i64 = 6 << 20;
+    let run = std::process::id();
+    let control = crate::common::open().unwrap();
+    let (region, mapping) = mapped(&control, 64, &[], &format!("back-million-{run}"));
+    mapping.write(5, 1);
+    let region = freeze(&control, &region);
+    let first = frozen_layer(&region);
+    mapping.write(5, 2);
+    mapping.write(6, 2);
+    let region = freeze(&control, &region);
+    let second = frozen_layer(&region);
+    let went = |times: u64| {
+        for _ in 0..times / 4 {
+            for (to, changed) in [(&first, 3), (&first, 2), (&second, 2), (&second, 0)] {
+                if changed == 3 {
+                    mapping.write(5, 3);
+                    mapping.write(20, 3);
+                }
+                assert_eq!(mapping.memory.back(to).unwrap(), Ok(changed));
+            }
+        }
+    };
+    went(TIMES / 50);
+    let before = in_the_kernel();
+    for part in 1..=20 {
+        went(TIMES / 20);
+        let now = in_the_kernel();
+        let more = (now.0 - before.0, now.1 - before.1);
+        println!(
+            "virtax-try: {} times back: {} KiB more in the kernel, {} KiB of it in small pieces",
+            part * TIMES / 20,
+            more.0 / 1024,
+            more.1 / 1024
+        );
+        assert!(more.0 < PAGES_MOST, "pages are kept: {} bytes", more.0);
+        assert!(more.1 < PIECES_MOST, "small pieces are kept: {} bytes", more.1);
+    }
+    assert_eq!(mapping.page(5)[100], 2);
+    removed(&control, vec![(region, mapping)]);
+    forgotten(&control, [&second, &first]);
+}

@@ -1,7 +1,9 @@
 #!/bin/bash
 # The module's own suite on the module of v0.1.25 and on this tree's, one after
 # the other on one runner. What counts is a test that fails here and
-# passes there. FILTER runs a part of it, ROUNDS times.
+# passes there, and any test of back.rs: v0.1.25 has nothing to go back with, so
+# all of them fail there. FILTER runs a part of it, ROUNDS times. With MUTANT a
+# step of mutate.py is taken out of this tree's module, and a test must say so.
 set -euo pipefail
 out="$RUNNER_TEMP/results"
 since=$(date '+%Y-%m-%d %H:%M:%S')
@@ -15,6 +17,10 @@ build() {
 cp rewind-ci/release-v0.1.25.zig "$source"
 build upstream
 git restore -- "$source"
+if [[ -n "${MUTANT:-}" ]]; then
+    python3 rewind-ci/mutate.py "$MUTANT"
+    words=$(python3 rewind-ci/mutate.py --words "$MUTANT")
+fi
 build tree
 ! cmp -s "$RUNNER_TEMP/upstream.ko" "$RUNNER_TEMP/tree.ko"
 suite=$(jq -ser '[.[] | select(.target.name == "memory" and .executable != null) | .executable] | last' "$RUNNER_TEMP/build.json")
@@ -33,9 +39,21 @@ for round in $(seq "${ROUNDS:-1}"); do
         sed -n '/^failures:$/,$p' "$log" | grep -E '^    [a-z_]+::' | sort -u >"$out/failed-$which-$round.txt" || true
     done
 done
+if [[ -n "${MUTANT:-}" ]]; then
+    if ! said=$(grep -hE -m 1 "$words" "$out"/suite-tree-*.log); then
+        echo "the suite does not notice that $MUTANT is taken out"
+        exit 1
+    fi
+    echo "without the step $MUTANT, the suite says: $said"
+    echo PROVED "mutant $MUTANT"
+    exit
+fi
 cat "$out"/failed-upstream-*.txt | sort -u >"$out/failed-upstream.txt"
 cat "$out"/failed-tree-*.txt | sort -u >"$out/failed-tree.txt"
 echo "only on this tree:"
-comm -13 "$out/failed-upstream.txt" "$out/failed-tree.txt" | tee "$out/only-tree.txt"
+{
+    comm -13 "$out/failed-upstream.txt" "$out/failed-tree.txt"
+    grep '^    back::' "$out/failed-tree.txt" || true
+} | sort -u | tee "$out/only-tree.txt"
 sudo journalctl -k --since "$since" --no-pager | grep -iE 'bug:|warn|oops|bad page|call trace|lockdep' | tee "$out/kernel.log" || true
 test ! -s "$out/only-tree.txt" -a ! -s "$out/kernel.log"
