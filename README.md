@@ -223,8 +223,8 @@ and changes the network of its runner, so use a disposable one. The fuzzer is
 `fuzz`, and its command is in [FUZZER.md](FUZZER.md#run-it).
 
 For a server of your own, take a disposable x86-64 one with Ubuntu 26.04, KVM,
-`sudo` without a password, `jq` and a signed-in `gh`. `RUN` is the number of your
-fork's `machine-demo` run, which keeps its programs for seven days.
+50 GB of free disk, `sudo` without a password, `jq` and a signed-in `gh`. `RUN` is
+the number of your fork's `machine-demo` run. Its programs are kept for seven days.
 
 ```sh
 git clone https://github.com/YOU/virtax-rewind && cd virtax-rewind

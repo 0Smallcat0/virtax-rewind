@@ -39,7 +39,9 @@ and are no news.
 | The whole run | 16.0 (14.2 to 21.3) |
 | The whole run without the hangs | 16.3 (14.5 to 21.5) |
 
-Each seed's ratio is counted from the `executions` and `seconds` in its `campaign.csv`, and the median is taken of the five.
+Each seed's ratio is counted from the `executions` and `seconds` in its
+`campaign.csv`, in the second row less `hangs` and `hung_seconds`. The median is
+taken of the five ratios.
 
 | One input of the middle seed, µs | Rewind in place | A machine started |
 | --- | ---: | ---: |
