@@ -770,8 +770,16 @@ impl Service for Api {
                 Err(status) => return Err(status),
             }
         }
-        let went = self.started_at(&request.machine, &request.point, elsewhere);
-        let held_still = went.await?;
+        // On its own, so that a caller who goes away does not leave the machine
+        // stopped halfway.
+        let (api, machine, point) = (
+            self.clone(),
+            request.machine.clone(),
+            request.point.clone(),
+        );
+        let went =
+            tokio::spawn(async move { api.started_at(&machine, &point, elsewhere).await }).await;
+        let held_still = went.map_err(|error| Status::internal(error.to_string()))??;
         Ok(crate::answered::answer(Rewound {
             machine: Some(self.machine(&request.machine)?),
             held_still_us: u64::try_from(held_still.as_micros()).unwrap_or(u64::MAX),

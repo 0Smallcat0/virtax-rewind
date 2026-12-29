@@ -79,12 +79,13 @@ fn stopped(state: &mut State, id: &str, disk: &str) {
     });
 }
 
-/// The point `id` that `of` took with two processors, over its own disk.
+/// The point `id` that `of` took with two processors, over its own disk: that
+/// of m1 is d1.
 fn point(state: &mut State, id: &str, of: &str, own: &str) {
     let Ok(_) = state.put::<Points>(model::Point {
         id: String::from(id),
         of: String::from(of),
-        shape: Some(shape("whatever", 2)),
+        shape: Some(shape(&of.replace('m', "d"), 2)),
         disks: vec![model::PointDisk {
             name: String::from(BOOT_BLOCK),
             disk: String::from(own),
@@ -238,6 +239,97 @@ fn a_point_of_a_machine_that_has_nothing_in_common_is_refused() {
     point(&mut state, "p2", "m2", "p2-d");
     let refusal = refused(&mut state, "m1", "p2", &[("d1", "l9")]);
     assert!(refusal.reason.contains("nothing in common"), "{refusal:?}");
+}
+
+/// Gives `shape` a second disk, `disk`, under the name data.
+fn with_data(shape: &mut Option<model::Shape>, disk: &str) {
+    let block = model::BlockDevice {
+        name: String::from("data"),
+        disk: String::from(disk),
+        mount_at: None,
+    };
+    let shape = shape.as_mut().unwrap();
+    shape.devices.truncate(1);
+    shape.devices.push(model::Device {
+        kind: Some(model::device::Kind::Block(block)),
+    });
+}
+
+#[test]
+fn a_disk_put_in_the_place_of_the_point_s_is_not_written_over() {
+    let mut state = tree(crate::rules::FOURTEENTH);
+    disk(&mut state, "e1", GIB, &["e", "e1"], "e1-l");
+    disk(&mut state, "p1-e", GIB, &["e", "e1"], "p1-e-l");
+    disk(&mut state, "other", GIB, &["o"], "other-l");
+    disk(&mut state, "e2", GIB, &["e", "e1"], "e2-l");
+    state.update::<Points, _>(&String::from("p1"), |point| {
+        with_data(&mut point.shape, "e1");
+        point.disks.push(model::PointDisk {
+            name: String::from("data"),
+            disk: String::from("p1-e"),
+            ..Default::default()
+        });
+    });
+    let has = |state: &mut State, machine: &str, disk: &str| {
+        change_machine(state, machine, |machine| with_data(&mut machine.shape, disk)).unwrap();
+    };
+    // Its own point: the disk it has there now was never part of it.
+    has(&mut state, "m1", "other");
+    let lives = [("d1", "l8"), ("other", "l9")];
+    let refusal = refused(&mut state, "m1", "p1", &lives);
+    assert!(refusal.reason.contains("its disk data, other, is another"));
+    assert_eq!(go_to_point_refused(&state, "m1", "p1"), Some(refusal));
+    has(&mut state, "m1", "e1");
+    assert_eq!(go_to_point_refused(&state, "m1", "p1"), None);
+    // A point of the machine it came from: each disk has to come from it.
+    has(&mut state, "m2", "other");
+    let lives = [("d2", "l8"), ("other", "l9")];
+    let refusal = refused(&mut state, "m2", "p1", &lives);
+    assert!(refusal.reason.contains("its disk data, other, is another"));
+    has(&mut state, "m2", "e2");
+    went(go(&mut state, "m2", "p1", &[("d2", "l8"), ("e2", "l9")]));
+    assert_eq!(chain(&state, "e2"), layers(&["e", "e1"], "l9"));
+}
+
+/// w1 has `total` bytes of memory, and uses `used` of them.
+fn room(state: &mut State, total: u64, used: u64) {
+    state.update::<Members, _>(&String::from("w1"), |member| {
+        member.memory_total = Some(total);
+        member.memory_in_use = Some(used);
+    });
+}
+
+#[test]
+fn no_room_is_told_before_the_machine_is_stopped_and_waited_for_after() {
+    let mut state = tree(crate::rules::FOURTEENTH);
+    let runs = |machine: &mut proto::Placed| {
+        machine.set_phase(Phase::Running);
+        machine.set_wanted(Phase::Running);
+        machine.on = Some(String::from("w1"));
+    };
+    change_machine(&mut state, "m1", runs).unwrap();
+    room(&mut state, 2 * GIB, 2 * GIB);
+    assert_eq!(
+        go_to_point_refused(&state, "m1", "p1"),
+        None,
+        "the room it has itself is free once it is stopped"
+    );
+    room(&mut state, GIB / 2, 0);
+    let refusal = go_to_point_refused(&state, "m1", "p1").expect("no worker has room");
+    assert_eq!(refusal.detail_type, "virtax.machine.NoRoom");
+
+    // Stopped, and its worker has not said yet that it uses less.
+    let mut state = tree(crate::rules::FOURTEENTH);
+    room(&mut state, 2 * GIB, 2 * GIB);
+    went(go(&mut state, "m1", "p1", &[("d1", "l9")]));
+    let machine = machine_at(&state, "m1").unwrap();
+    assert_eq!((machine.on.as_deref(), machine.wanted()), (None, Phase::Running));
+    assert!(machine.waiting.is_some(), "{machine:?}");
+    room(&mut state, 2 * GIB, 0);
+    settle_unplaced(&mut state);
+    let machine = machine_at(&state, "m1").unwrap();
+    assert_eq!(machine.on.as_deref(), Some("w1"));
+    assert_eq!(machine.from.as_deref(), Some("p1"), "it starts from the point");
 }
 
 #[test]

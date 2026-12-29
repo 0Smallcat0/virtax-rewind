@@ -20,7 +20,7 @@ use super::{
     machine_at, model, place, placed, point_in_doubt, point_of, pool, proto, settled,
     start_secrets_refused, volume, wanted, written_by_a_worker, wrong_phase,
 };
-use crate::state::{Images, Volumes};
+use crate::state::{Images, Members, Volumes};
 use model::Phase;
 
 /// The machine is as it was: `why` it is not put at the point.
@@ -51,14 +51,66 @@ fn own_frozen<'a>(state: &'a State, disk: &str) -> impl Iterator<Item = &'a str>
 
 /// Why the machine `machine` cannot be put at `point`, whatever it does now:
 /// none when it can be, once it is stopped and its disks are let go. Control
-/// asks it before it stops the machine, and the change asks it again.
+/// asks it before it stops the machine, and the change asks it again, the room
+/// aside: a stopped machine waits for that, so only before is it refused.
 ///
-/// The point is one of the machine's own, or one of a machine of the same
-/// tree: one that came from a point this one came from too, or from one of its
-/// own, which the disks of both tell, as they stand on a layer in common that
-/// no image has.
+/// The point is one of the machine's own, with the disks the machine still
+/// has, or one of a machine of the same tree: one that came from a point this
+/// one came from too, or from one of its own, which the disks of both tell, as
+/// each stands on a layer in common with the other's that no image has.
 pub fn go_to_point_refused(state: &State, machine: &str, point: &str) -> Option<Refusal> {
-    checked(state, machine, point).err()
+    checked(state, machine, point)
+        .and_then(|()| room_there(state, machine, point))
+        .err()
+}
+
+/// The shape `machine` has once it is at `point`, its own devices and the
+/// point's size, and what a worker needs for it.
+fn needs_there(
+    state: &State,
+    machine: &proto::Placed,
+    point: &model::Point,
+) -> (model::Shape, place::Need) {
+    let mut shape = machine.shape.clone().unwrap_or_default();
+    let then = point.shape.clone().unwrap_or_default();
+    (shape.cpus, shape.memory, shape.most) = (then.cpus, then.memory, then.most);
+    let as_it_will_be = proto::Placed {
+        shape: Some(shape.clone()),
+        ..machine.clone()
+    };
+    let need = place::Need {
+        under: place::Under::Point(point.id.clone()),
+        ..place::Need::of_machine(state, &as_it_will_be)
+    };
+    (shape, need)
+}
+
+/// Refuses a machine no worker has room for at the point, with the room it has
+/// itself now counted as free.
+fn room_there(state: &State, id: &str, at: &str) -> Result<(), Refusal> {
+    let machine = machine_at(state, id)?;
+    let point = point_of(state, at)?;
+    let (_, need) = needs_there(state, machine, point);
+    let disks = disks_of(machine);
+    let mut without = state.clone();
+    if let Some(on) = &machine.on
+        && matches!(machine.phase(), Phase::Running | Phase::Paused)
+    {
+        let own = machine.shape.as_ref().map_or(0, |shape| shape.memory);
+        without.update::<Members, _>(on, |member| {
+            member.memory_in_use = member.memory_in_use.map(|used| used.saturating_sub(own));
+        });
+    }
+    change_machine(&mut without, id, |machine| {
+        machine.set_phase(Phase::Stopped);
+        machine.set_wanted(Phase::Stopped);
+        machine.on = None;
+    })?;
+    let from = place::MadeFrom {
+        point: Some(at),
+        disks: &disks,
+    };
+    place::on(&without, "", &need, None, from).map(|_| ())
 }
 
 /// Whether the machine `machine` is stopped and no worker has a disk of it any
@@ -115,7 +167,11 @@ fn checked(state: &State, id: &str, at: &str) -> Result<(), Refusal> {
     let theirs: HashMap<&str, &str> = (point.disks.iter())
         .map(|disk| (disk.name.as_str(), disk.disk.as_str()))
         .collect();
-    let mut akin = point.of == id;
+    // What the disks hold now is let go, so each has to be the one the point
+    // was taken of, or to come from the same one: another disk under the same
+    // name is not the point's to write over.
+    let own_point = point.of == id;
+    let (mut akin, mut strange) = (own_point, None);
     for block in blocks(machine.shape.as_ref()) {
         let known = theirs
             .get(block.name.as_str())
@@ -126,15 +182,28 @@ fn checked(state: &State, id: &str, at: &str) -> Result<(), Refusal> {
             }
             .into());
         };
-        if !akin {
+        let same = if own_point {
+            blocks(point.shape.as_ref())
+                .any(|then| then.name == block.name && then.disk == block.disk)
+        } else {
             let here: HashSet<&str> = own_frozen(state, &block.disk).collect();
-            akin = own_frozen(state, disk).any(|layer| here.contains(layer));
+            own_frozen(state, disk).any(|layer| here.contains(layer))
+        };
+        match same {
+            true => akin = true,
+            false => strange = Some(block),
         }
     }
     if !akin {
         return Err(not(format!(
             "the point {at} is of the machine {}, which has nothing in common with {id}: make a machine from it instead",
             point.of
+        )));
+    }
+    if let Some(block) = strange {
+        return Err(not(format!(
+            "its disk {}, {}, is another one than the point {at} was taken with",
+            block.name, block.disk
         )));
     }
     Ok(())
@@ -185,19 +254,11 @@ pub(super) fn go_to_point(state: &mut State, change: proto::GoToPoint) -> Applie
         chain.push(chain_layer(&live, Is::Live));
         becoming.push((block.disk.clone(), then.size, chain));
     }
-    let mut shape = machine.shape.clone().unwrap_or_default();
-    let then = point.shape.clone().unwrap_or_default();
-    (shape.cpus, shape.memory, shape.most) = (then.cpus, then.memory, then.most);
-    let as_it_will_be = proto::Placed {
-        shape: Some(shape.clone()),
-        ..machine.clone()
-    };
-    let disks = disks_of(machine);
-    let need = place::Need {
-        under: place::Under::Point(point.id.clone()),
-        ..place::Need::of_machine(state, &as_it_will_be)
-    };
-    let placing = place::to_start(state, "", &need, &disks, Some(&point.id))?;
+    let (shape, need) = needs_there(state, machine, &point);
+    // It was stopped for this: with no room now, as a worker says only now and
+    // then how much it has, it waits for some like any machine that is to run.
+    let placing = place::to_start(state, "", &need, &disks_of(machine), Some(&point.id))
+        .unwrap_or_else(|refusal| place::Placing::Waits(refusal.reason));
 
     // Nothing is refused from here on.
     for (disk, size, chain) in becoming {

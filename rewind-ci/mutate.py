@@ -98,10 +98,17 @@ MUTATIONS = {
     ),
     "tree-kin": (
         "cluster/src/apply/go_to_point.rs",
-        "    let mut akin = point.of == id;\n",
-        "    let mut akin = point.of == id || !point.of.is_empty();\n",
+        "            own_frozen(state, disk).any(|layer| here.contains(layer))\n",
+        "            own_frozen(state, disk).any(|layer| !layer.is_empty() || here.contains(layer))\n",
         "machine-tree",
         "FAILED: it was not refused",
+    ),
+    "tree-other": (
+        "cluster/src/apply/go_to_point.rs",
+        "then.name == block.name && then.disk == block.disk)\n",
+        "then.name == block.name)\n",
+        "machine-tree",
+        "FAILED: the other disk was written over",
     ),
     "checkpoint": (
         "worker/storage/src/engine/layer.rs",

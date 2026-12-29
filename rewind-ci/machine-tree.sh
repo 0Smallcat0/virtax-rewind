@@ -120,6 +120,12 @@ go() {
     [ -n "${ROUND:-}" ] || echo "$3: at $1 after $ms ms, started: $started; every block, the memory, the programs, the id, the address and the port"
 }
 
+# A machine is started from a point it does not stand on once the cluster has
+# the rules for it: these programs are put in the place of the release's, and
+# the cluster raises its rules when all of them have said so.
+rules() { [ "$(vx cluster version --json | jq -r .rules)" -ge 14 ]; }
+until_so 120 rules || { vx cluster version; fail "the cluster's rules are not raised"; }
+
 made first
 A=$M
 taken a1 1
@@ -193,6 +199,29 @@ echo "$SAYS"
 grep -q 'nothing in common' <<<"$SAYS" || fail "refused in other words"
 is_at kept "after the refusal"
 [ "$(pgrep -x virtax-vmm | sort -n)" = "$VMMS" ] || fail "a refusal changed a VMM process"
+
+echo "== another disk in the place of the point's is not written over"
+OWN=$(said | jq -r '[.. | objects | select(.name? == "data") | .disk // empty][0]')
+[ -n "$OWN" ] || fail "which disk is data"
+OTHER=$(vx disk create 512M --name another --json | id)
+vx disk wait "$OTHER" >/dev/null
+second() { [ "$(inside "cat /sys/block/${D##*/}/size 2>/dev/null || echo none")" = "$1" ]; }
+swapped() {
+    vx machine unplug "$M" data >/dev/null
+    until_so 60 second none || fail "the disk does not go"
+    vx machine plug "$M" block data "$1" >/dev/null
+    until_so 60 second 1048576 || fail "the disk does not come"
+}
+swapped "$OTHER"
+work other-disk
+WAS=$(inside "dd if=$D bs=1M iflag=direct 2>/dev/null | sha256sum")
+if SAYS=$(vx machine rewind "$M" "${POINT[a1]}" 2>&1); then fail "the other disk was written over: $SAYS"; fi
+echo "$SAYS"
+grep -q 'is another one than the point' <<<"$SAYS" || fail "refused in other words"
+[ "$(inside "dd if=$D bs=1M iflag=direct 2>/dev/null | sha256sum")" = "$WAS" ] || fail "the other disk is not what it was"
+swapped "$OWN"
+SAID[$M]=$(said)
+go a1 any "with its own disk again"
 
 echo "== $rounds times any point, for any of the two"
 all=(a1 a2 a3 a4 b1 b2)

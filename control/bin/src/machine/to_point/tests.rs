@@ -4,7 +4,7 @@ use virtax_cluster::state::{Machines, Points, State};
 use virtax_machine::proto::not_rewound::Left;
 use virtax_machine::proto::{NotRewound, Phase, Point, Shape};
 
-use super::{may_go_in_place, not_now, not_there, started};
+use super::{Before, Rest, may_go_in_place, not_now, not_there, rested, started};
 
 fn shape(cpus: u32) -> Option<Shape> {
     Some(Shape {
@@ -108,6 +108,26 @@ fn a_start_from_the_point_is_over_once_the_machine_runs_or_rests() {
 }
 
 #[test]
+fn the_wait_for_the_disks_ends_when_another_caller_starts_the_machine() {
+    let mut state = State::default();
+    assert_eq!(rested(&state, "m1"), Some(Rest::Removed));
+    let mut with = |phase: Phase, wanted: Phase| {
+        let Ok(_) = state.put::<Machines>(Placed {
+            phase: phase.into(),
+            wanted: wanted.into(),
+            ..runs()
+        });
+        rested(&state, "m1")
+    };
+    assert_eq!(with(Phase::Running, Phase::Stopped), None);
+    assert_eq!(with(Phase::Stopped, Phase::Stopped), Some(Rest::Rests));
+    assert_eq!(
+        with(Phase::Stopped, Phase::Running),
+        Some(Rest::ToldOtherwise)
+    );
+}
+
+#[test]
 fn a_change_that_did_not_go_through_says_what_is_left_of_the_machine() {
     let refused = crate::failure::failure(
         Code::NotFound,
@@ -116,13 +136,14 @@ fn a_change_that_did_not_go_through_says_what_is_left_of_the_machine() {
         &NotRewound::default(),
     );
     let unknown = crate::failure::outcome_unknown("cut off");
-    for (status, stopped, left) in [
-        (&refused, false, Left::Untouched),
-        (&refused, true, Left::Ended),
-        (&unknown, false, Left::Unknown),
-        (&unknown, true, Left::Unknown),
+    for (status, before, left) in [
+        (&refused, Before::Asked, Left::Untouched),
+        (&refused, Before::Stopped, Left::Ended),
+        (&refused, Before::ToldOtherwise, Left::Unknown),
+        (&unknown, Before::Asked, Left::Unknown),
+        (&unknown, Before::Stopped, Left::Unknown),
     ] {
-        let said = not_there("m1", "p1", status, stopped);
+        let said = not_there("m1", "p1", status, before);
         assert_eq!(said.code(), Code::FailedPrecondition);
         let detail: NotRewound =
             virtax_program::failure_detail(&said, "virtax.machine.NotRewound").unwrap();

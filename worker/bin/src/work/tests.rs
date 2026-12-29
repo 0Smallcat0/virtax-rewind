@@ -1820,7 +1820,8 @@ impl Vmm for FakeVmm {
         }))
     }
 
-    /// Refuses to check for a machine whose name says "no-check", and fails
+    /// Refuses to check for a machine whose name says "no-check", as one that
+    /// may pass when it says "no-check-now", and fails
     /// to go back for one whose name says "no-memory".
     async fn rewind(
         &self,
@@ -1854,9 +1855,11 @@ impl Vmm for FakeVmm {
                 return Err(Status::failed_precondition("no such point was taken of it"));
             }
             if only_check && machine.id.contains("no-check") {
-                return Err(Status::failed_precondition(
-                    "a device of it does not go back",
-                ));
+                let why = "a device of it does not go back";
+                return Err(match machine.id.contains("no-check-now") {
+                    true => Status::failed_precondition(why),
+                    false => Status::out_of_range(why),
+                });
             }
             if !only_check && machine.id.contains("no-memory") {
                 return Err(Status::data_loss("its memory did not go back"));

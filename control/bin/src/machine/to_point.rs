@@ -71,6 +71,49 @@ fn started(state: &State, machine: &str) -> Option<Result<(), String>> {
     }
 }
 
+/// The disks of `machine`, each with a new live layer.
+fn new_lives(state: &State, machine: &String) -> Result<Vec<NewLive>, Status> {
+    (state.table::<Machines>().get(machine).into_iter())
+        .flat_map(|found| found.shape.iter())
+        .flat_map(|shape| &shape.devices)
+        .filter_map(|device| match &device.kind {
+            Some(device::Kind::Block(block)) => Some(block.disk.clone()),
+            _ => None,
+        })
+        .map(|disk| {
+            Ok(NewLive {
+                disk,
+                live: new_id(Kind::Layer)?,
+            })
+        })
+        .collect()
+}
+
+/// What the wait for the machine to rest came to: none while it is on its way.
+fn rested(state: &State, machine: &str) -> Option<Rest> {
+    let Some(found) = state.table::<Machines>().get(&String::from(machine)) else {
+        return Some(Rest::Removed);
+    };
+    match found.wanted() {
+        Phase::Stopped => rests(state, machine).then_some(Rest::Rests),
+        _ => Some(Rest::ToldOtherwise),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Rest {
+    Rests,
+    Removed,
+    /// Another caller started it meanwhile.
+    ToldOtherwise,
+}
+
+/// Whether the machine is stopped and is to stay so, as far as is agreed.
+fn is_stopped(state: &State, machine: &str) -> bool {
+    (state.table::<Machines>().get(&String::from(machine)))
+        .is_some_and(|found| (found.phase(), found.wanted()) == (Phase::Stopped, Phase::Stopped))
+}
+
 impl Api {
     /// Stops `machine`, puts it at `point` and starts it there; answers how
     /// long it did not run, once it does. `elsewhere` is why its worker could
@@ -93,10 +136,11 @@ impl Api {
         };
         let state = self.state();
         if !virtax_cluster::rules::fourteenth(&state) {
-            return Err(untouched(
-                self.rules_not_agreed(&state, virtax_cluster::rules::FOURTEENTH)
-                    .message(),
-            ));
+            let needs = virtax_cluster::rules::FOURTEENTH;
+            return Err(untouched(&format!(
+                "{}: it takes rules {needs}, and vx cluster version says when the cluster has them",
+                self.rules_not_agreed(&state, needs).message()
+            )));
         }
         let id = String::from(machine);
         let found = (state.table::<Machines>().get(&id)).ok_or_else(|| no_such_machine(machine))?;
@@ -116,47 +160,55 @@ impl Api {
                 grace: 0,
             }))
             .await
-            .map_err(|refused| not_there(machine, point, &refused, false))?;
+            .map_err(|refused| not_there(machine, point, &refused, Before::Asked))?;
         }
         let repository = self.cluster.repository();
-        let gone = |state: &State| {
-            let there = state.table::<Machines>().get(&id).is_some();
-            (!there || rests(state, machine)).then_some(there)
-        };
-        match tokio::time::timeout(LET_GO, repository.until(gone)).await {
-            Ok(Some(true)) => {}
-            Ok(Some(false)) => return Err(no_such_machine(machine)),
-            Ok(None) | Err(_) => {
-                let left = if ran { Left::Ended } else { Left::Untouched };
+        let rest = repository.until(|state| rested(state, machine));
+        match tokio::time::timeout(LET_GO, rest).await {
+            Ok(Some(Rest::Rests)) => {}
+            Ok(Some(Rest::Removed)) => return Err(no_such_machine(machine)),
+            Ok(Some(Rest::ToldOtherwise)) => {
                 return Err(not_rewound(
                     machine,
                     point,
-                    left,
-                    "the machine is stopped, with its disks as they were, and its worker has not let them go yet: it can be sent to the point again",
+                    if ran { Left::Unknown } else { Left::Untouched },
+                    "the machine was told to run meanwhile, by another caller, with its disks as they were",
                 ));
             }
+            Ok(None) | Err(_) => {
+                let (left, why) = match (ran, is_stopped(&self.state(), machine)) {
+                    (false, _) => (
+                        Left::Untouched,
+                        "its worker has not let its disks go yet",
+                    ),
+                    (true, true) => (
+                        Left::Ended,
+                        "the machine is stopped, with its disks as they were, and its worker has not let them go yet: it can be sent to the point again",
+                    ),
+                    (true, false) => (
+                        Left::Unknown,
+                        "the machine was told to stop, and its worker has not said that it did: it can be sent to the point again",
+                    ),
+                };
+                return Err(not_rewound(machine, point, left, why));
+            }
         }
-        let disks = (state.table::<Machines>().get(&id).into_iter())
-            .flat_map(|found| found.shape.iter())
-            .flat_map(|shape| &shape.devices)
-            .filter_map(|device| match &device.kind {
-                Some(device::Kind::Block(block)) => Some(block.disk.clone()),
-                _ => None,
-            })
-            .map(|disk| {
-                Ok(NewLive {
-                    disk,
-                    live: new_id(Kind::Layer)?,
-                })
-            })
-            .collect::<Result<Vec<_>, Status>>()?;
+        // Its disks as they are now: one may have come or gone meanwhile.
+        let disks = new_lives(&self.state(), &id)?;
         self.propose::<Wanted>(Change::GoToPoint(GoToPoint {
             machine: id.clone(),
             point: String::from(point),
             disks,
         }))
         .await
-        .map_err(|refused| not_there(machine, point, &refused, ran))?;
+        .map_err(|refused| {
+            let before = match (ran, is_stopped(&self.state(), machine)) {
+                (false, _) => Before::Asked,
+                (true, true) => Before::Stopped,
+                (true, false) => Before::ToldOtherwise,
+            };
+            not_there(machine, point, &refused, before)
+        })?;
         let runs = repository.until(|state| started(state, machine));
         match tokio::time::timeout(STARTED, runs).await {
             Ok(Some(Ok(()))) => Ok(began.elapsed()),
@@ -166,29 +218,50 @@ impl Api {
                 Left::Ended,
                 &format!("the machine is stopped, and its disks are at the point: {why}"),
             )),
-            Ok(None) | Err(_) => Err(not_rewound(
-                machine,
-                point,
-                Left::Unknown,
-                "the machine is on its way to the point, and does not run yet: it goes on by itself",
-            )),
+            Ok(None) | Err(_) => {
+                let waits = (self.state().table::<Machines>().get(&id))
+                    .and_then(|found| found.waiting.clone())
+                    .map_or_else(String::new, |why| format!(" ({why})"));
+                Err(not_rewound(
+                    machine,
+                    point,
+                    Left::Unknown,
+                    &format!(
+                        "the machine is on its way to the point, and does not run yet{waits}: it goes on by itself"
+                    ),
+                ))
+            }
         }
     }
+}
 
+/// How far a rewind had come with the machine before a change it asked for was
+/// refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// It had done nothing to it.
+    Asked,
+    /// It had stopped it, and it is stopped still.
+    Stopped,
+    /// It had stopped it, and another caller told it something else since.
+    ToldOtherwise,
 }
 
 /// What a change of a rewind that did not go through leaves of the machine:
-/// nothing changed, unless it is not known whether the cluster agreed;
-/// `stopped` says whether the machine was stopped before.
-fn not_there(machine: &str, point: &str, refused: &Status, stopped: bool) -> Status {
+/// nothing changed, unless it is not known whether the cluster agreed.
+fn not_there(machine: &str, point: &str, refused: &Status, before: Before) -> Status {
     let why = refused.message();
     let known = failure::detail_name(refused)
         .is_some_and(|name| name != "virtax.cluster.OutcomeUnknown");
-    let (left, why) = match (known, stopped) {
-        (true, false) => (Left::Untouched, String::from(why)),
-        (true, true) => (
+    let (left, why) = match (known, before) {
+        (true, Before::Asked) => (Left::Untouched, String::from(why)),
+        (true, Before::Stopped) => (
             Left::Ended,
             format!("the machine is stopped, with its disks as they were: {why}"),
+        ),
+        (true, Before::ToldOtherwise) => (
+            Left::Unknown,
+            format!("the machine was stopped for it and told something else meanwhile: {why}"),
         ),
         (false, _) => (
             Left::Unknown,

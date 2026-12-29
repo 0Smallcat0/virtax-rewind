@@ -368,17 +368,23 @@ async fn a_machine_started_again_since_the_point_is_refused() {
 }
 
 /// The vmm holds a device that does not go back: no disk is touched and the
-/// machine runs on.
+/// machine runs on. Only one that never does is worth a start from the point:
+/// what may pass is no reason to stop the machine.
 #[tokio::test]
 async fn a_vmm_that_cannot_is_asked_first_and_the_machine_runs_on() {
     let bench = bench().await;
-    runs(&bench, "m-no-check").await;
-    captured(&bench, "m-no-check", "p").await;
-    let words = why(rewound(&bench, "m-no-check", "p").await);
-    assert_eq!(words, "a device of it does not go back");
-    assert_eq!(disks_back(&bench), vec![]);
-    assert_eq!(bench.phase("m-no-check"), Phase::Running);
-    captured(&bench, "m-no-check", "p-later").await;
+    for (machine, never) in [("m-no-check", true), ("m-no-check-now", false)] {
+        runs(&bench, machine).await;
+        let point = format!("p-of-{machine}");
+        captured(&bench, machine, &point).await;
+        let answer = rewound(&bench, machine, &point).await;
+        let elsewhere = matches!(answer, Err(NotBack::Elsewhere(_)));
+        assert_eq!(elsewhere, never, "{machine}: {answer:?}");
+        assert_eq!(why(answer), "a device of it does not go back");
+        assert_eq!(disks_back(&bench), vec![]);
+        assert_eq!(bench.phase(machine), Phase::Running);
+        captured(&bench, machine, &format!("later-{machine}")).await;
+    }
     bench.end().await;
 }
 

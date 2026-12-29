@@ -18,6 +18,9 @@ ssh,addr,card,pool=sys.argv[1:]
 t=open('cluster.toml').read()
 t,n=re.subn(r'(?m)^version = .*','version = "0.1.25"',t)
 assert n == 1, "expected one release version in cluster.toml"
+# The cluster takes up what these programs know beside the release as soon as they run, not after an hour.
+t,n=re.subn(r'(?m)^\[cluster\]$','[cluster]\nraise_after = 0',t)
+assert n == 1, "expected one [cluster] in cluster.toml"
 t=re.sub(r'(?m)^ssh = .*',f'ssh = "{ssh}"',t); t=re.sub(r'(?m)^at = .*',f'at = "{addr}"',t)
 t=re.sub(r'(?m)^blocks = .*',f'blocks = ["{addr}/32"]',t); t=re.sub(r'(?m)^addresses = .*',f'addresses = ["{addr}"]',t)
 t=re.sub(r'(?m)^outside = .*',f'outside = "{card}"',t); t=re.sub(r'(?m)^size = .*',f'size = "{pool}"',t)
