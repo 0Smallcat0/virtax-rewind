@@ -101,7 +101,9 @@ jobs:
           persist-credentials: false
       - name: Take one step out
         if: inputs.proof == 'machine-mutant' || (inputs.proof == 'machine-three' && inputs.mutant == 'three-disk')
-        run: python3 rewind-ci/mutate.py "$MUTANT"
+        run: |
+          python3 rewind-ci/mutate.py "$MUTANT"
+          if [ "$MUTANT" = three-disk ]; then sha256sum worker/bin/src/work/rewind.rs; fi
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         id: programs
         with:

@@ -15,6 +15,7 @@ source rewind-ci/vx.sh
 export VIRTAX_API=192.0.2.1
 VIRTAX_API_KEY=$(sudo cat /var/tmp/three/key)
 vx node list --json >"$out/nodes.json"
+jq -e '.leader=="ctl-0" and ([.members[] | select(.health=="alive" and .membership=="serving") | .name] | sort)==["ingress-0","worker-a","worker-b"]' "$out/nodes.json"
 rounds=${ROUNDS:-1}
 [ "$rounds" -gt 1 ] || rounds=20
 fail() { echo "FAILED: $*"; exit 1; }
