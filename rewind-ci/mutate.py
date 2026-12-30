@@ -166,6 +166,38 @@ MUTATIONS = {
         "machine-tcp",
         "FAILED: round 1 .* (did not reset|took .* ms)",
     ),
+    # The VMM reads no order larger than 4 MiB: the resets of a busy machine.
+    "tcp-limit": (
+        "worker/vmm/src/main.rs",
+        ".max_decoding_message_size(LARGEST_ORDER)",
+        "",
+        "machine-tcp-cases",
+        "FAILED: cases: .*busy",
+    ),
+    # The machine is not asked for the numbers of its own ends.
+    "tcp-inside": (
+        "worker/network/src/tcp.rs",
+        "        if there {\n",
+        "        if there && false {\n",
+        "machine-tcp-cases",
+        "FAILED: cases: .*between",
+    ),
+    # A keepalive counts as use of a connection from before the first point.
+    "tcp-probes": (
+        "worker/ebpf/src/tcp_rewind.rs",
+        "    if p.is_rst || !p.advances {\n",
+        "    if p.is_rst {\n",
+        "machine-tcp-cases",
+        "FAILED: cases: .*keepalives",
+    ),
+    # The programs stay on the device of a machine without a point.
+    "tcp-watch": (
+        "worker/bin/src/work/rewind/tcp.rs",
+        "                    None => network.unwatch_tcp(tap),\n",
+        "                    None => Ok(()),\n",
+        "machine-tcp-cases",
+        "FAILED: cases: .*forgotten",
+    ),
 }
 
 
