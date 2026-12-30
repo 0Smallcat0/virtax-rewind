@@ -273,8 +273,8 @@ def found():
                           f"{fix}, \u201c{pair['rewind']['subject']}\u201d."],
             [lead + real / first, f"The other way goes on, at {fast} times the speed; its clock is the real one."],
             [there, f"The same input, the same crash: after {slow} against {quick}."
-                    + (f" The bug is {KNOWN_AS[fix]}." if fix in KNOWN_AS else "")
-                    + (f"\nOver {seeds} seeds, the median: {times} times the inputs a second.")],
+                    + (f"\nThe bug is {KNOWN_AS[fix]}." if fix in KNOWN_AS else "")
+                    + f"\nOver {seeds} seeds, the median: {times} times the inputs a second."],
         ],
     }
 
