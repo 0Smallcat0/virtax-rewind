@@ -93,10 +93,19 @@ worker_is_back() {
 }
 
 keepalives() {
-    point keepalives || return
-    sleep 6
-    back "$POINT" && lives probed keepalives && is_new keepalives || return
-    echo "keepalives: the connection lives on after 6 s of probes"
+    local n points=()
+    for n in 1 2 3; do
+        point "keepalives-$n" || return
+        points+=("$POINT")
+        sleep 4
+    done
+    for n in 3 1 2; do
+        back "${points[n - 1]}" || return
+        sleep 4
+    done
+    lives probed keepalives-2 && is_new keepalives-2 || return
+    echo "keepalives: the connection lives on after three points, three rewinds and 24 s of probes"
+    POINT=${points[1]}
     marks
     back "$POINT" && is_reset probed
 }
