@@ -1,0 +1,21 @@
+path, kind, count, median_ms, p95_ms, worst_ms
+loopback, loopback, 21, 0.0, 0.0, 0.0
+private, blocked_read, 200, 17.8, 22.6, 54.9
+private, idle_pg, 1, 0.0, 0.0, 0.0
+private, idle_tcp, 2, 0.0, 0.0, 0.0
+private, pg_sender, 1, 25.2, 25.2, 25.2
+private, sender, 200, 88.1, 96.2, 164.2
+public, blocked_read, 206, 20.8, 25.8, 57.8
+public, http_sender, 199, 23.8, 28.4, 61.1
+public, idle_http, 1, 0.0, 0.0, 0.0
+public, idle_pg, 2, 0.0, 0.0, 0.0
+public, idle_tcp, 2, 0.0, 0.0, 0.0
+public, new_conn, 200, 0.0, 0.0, 0.0
+public, opened_after_blocked, 1, 24.2, 24.2, 24.2
+public, pg_blocked_read, 200, 20.7, 25.6, 57.9
+public, sender, 206, 23.8, 28.4, 61.1
+ALL, reset_total, 1213, 22.6, 90.5, 164.2
+packet_path_before_pub: {"ok": true, "rtt_median_us": 106.3, "rtt_p95_us": 148.2}
+packet_path_after_pub: {"ok": true, "rtt_median_us": 142.5, "rtt_p95_us": 195.6}
+packet_path_before_priv: {"ok": true, "rtt_median_us": 133.3, "rtt_p95_us": 175.7}
+packet_path_after_priv: {"ok": true, "rtt_median_us": 145.3, "rtt_p95_us": 209.3}

@@ -1,0 +1,83 @@
+│ Waiting for the disk dsk_a32fd20c80069a65f30e…
+The disk dsk_a32fd20c80069a65f30e is ready.
+│ Waiting for the machine mch_8d278df7d483937011b8 to be running…
+Wrote 965.9 KiB to /tcp-server.
+M=mch_8d278df7d483937011b8 at 198.51.100.1:30515
+== keepalives
+│ Waiting for the point pnt_f4b4f1384e301a5de96b…
+│ Waiting for the point pnt_0b2815ebde263ef7d24a…
+│ Waiting for the point pnt_7697470e97e4f729b46c…
+FAILED: keepalives: {"op":"use","name":"owed","msg":"PING\n"} -> {"ok": false, "error": "ConnectionResetError: [Errno 104] Connection reset by peer"}
+== between
+│ Waiting for the point pnt_b05d7a08b854a582fe6e…
+│ Waiting for the point pnt_3fedc2527b5cf6107927…
+between: held: reset after 14.54 ms
+between: holds
+== outward
+│ Waiting for the point pnt_9e105a7b9581f63add9d…
+outward: used: reset after 14.05 ms
+outward: holds
+== restarted
+│ Waiting for the point pnt_86967a2b54caef4d695b…
+restarted: used: reset after 13.84 ms
+restarted: waits: reset after 11.44 ms
+restarted: holds
+== interrupted
+│ Waiting for the point pnt_f9c2cb8dedf3ad8c431d…
+interrupted: used: reset after 3.06 ms
+interrupted: round 1, killed after 0.033 s: the machine is interrupted
+interrupted: used: reset after 3.19 ms
+interrupted: round 2, killed after 0.077 s: the machine is interrupted
+interrupted: round 3, killed after 0.014 s: the machine is after-3
+interrupted: round 4, killed after 0.004 s: the machine is after-4
+interrupted: round 5, killed after 0.070 s: the machine is after-5
+interrupted: round 6, killed after 0.004 s: the machine is after-6
+interrupted: round 7, killed after 0.003 s: the machine is after-7
+interrupted: round 8, killed after 0.034 s: the machine is after-8
+interrupted: round 9, killed after 0.085 s: the machine is after-9
+interrupted: round 10, killed after 0.009 s: the machine is after-10
+interrupted: round 11, killed after 0.080 s: the machine is after-11
+interrupted: round 12, killed after 0.000 s: the machine is after-12
+interrupted: round 13, killed after 0.074 s: the machine is after-13
+interrupted: used: reset after 3.17 ms
+interrupted: round 14, killed after 0.039 s: the machine is interrupted
+interrupted: used: reset after 2.96 ms
+interrupted: round 15, killed after 0.022 s: the machine is interrupted
+interrupted: used: reset after 3.02 ms
+interrupted: round 16, killed after 0.065 s: the machine is interrupted
+interrupted: used: reset after 2.98 ms
+interrupted: round 17, killed after 0.017 s: the machine is interrupted
+interrupted: used: reset after 3.05 ms
+interrupted: round 18, killed after 0.053 s: the machine is interrupted
+interrupted: used: reset after 3.1 ms
+interrupted: round 19, killed after 0.023 s: the machine is interrupted
+interrupted: used: reset after 3.07 ms
+interrupted: round 20, killed after 0.075 s: the machine is interrupted
+interrupted: 9 went back and had reset their callers, 11 never set out and had not
+interrupted: holds
+== forgotten
+forgotten: watched by 2 programs with points, by none without
+forgotten: holds
+== busy
+│ Waiting for the point pnt_4db09a90d085a15e1740…
+│ Waiting for the point pnt_224f8f79d8401e9a1c13…
+│ Waiting for the point pnt_e6b056b02320427cb506…
+│ Waiting for the point pnt_aeec58addf65344deda5…
+│ Waiting for the point pnt_0c6b4e0683ec0e54f015…
+│ Waiting for the point pnt_cf9526e4bc99e8b5b91e…
+busy: the longest wait over a capture, with few connections: 19.62 21.17 20.21 13.93 12.99 ms, median 19.62
+busy: 120000 connections sent since the point
+│ Waiting for the point pnt_057a0c7988a6d44e41d2…
+│ Waiting for the point pnt_70339074a1c8bf452cb8…
+│ Waiting for the point pnt_18abdd131010c513507a…
+│ Waiting for the point pnt_e277da1776500528231d…
+│ Waiting for the point pnt_1888ea22b0a5c19c56c1…
+busy: the longest wait over a capture, with that many: 11.58 26.72 19.55 16.82 13.51 ms, median 16.82
+busy: waits: reset after 399.5 ms
+busy: used: reset after 709.05 ms
+busy: 65218 connections were ended by that rewind
+busy: holds
+the VMM 9195 is this tree's
+the VMM 9205 is this tree's
+the VMM 9282 is this tree's
+FAILED: cases: keepalives
