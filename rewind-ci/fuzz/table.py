@@ -72,8 +72,10 @@ for what, key in [
     line(what, [spread(counted[way]) if any(counted[way]) or key != "pages" else "–" for way in ways])
 if ways == ["rewind", "start"]:
     print("\n| Rewinding against starting, each seed on its own runner | Times as many inputs a second |\n| --- | ---: |")
-    for what, key in [("The whole run", "per_second"), ("The whole run without the hangs", "ended_per_second")]:
-        factors = [float(row[key]) / float(runs["start"][seed][key]) for seed, row in runs["rewind"].items()]
+    # From the inputs and seconds themselves: the rates in the file are rounded.
+    ended = lambda row: (float(row["executions"]) - float(row["hangs"])) / (float(row["seconds"]) - float(row["hung_seconds"]))
+    for what, rate in [("The whole run", lambda row: float(row["executions"]) / float(row["seconds"])), ("The whole run without the hangs", ended)]:
+        factors = [rate(row) / rate(runs["start"][seed]) for seed, row in runs["rewind"].items()]
         line(what, [spread(factors, "{:.1f}".format)])
 
 # The parts of one input are of one seed's run, for medians of many do not add
