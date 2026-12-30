@@ -294,20 +294,38 @@ These proofs use this tree's programs and `vx` on a hosted runner. The logs
 and raw files are beside each run. All but one use a cluster of one.
 
 **[Three servers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52767949771).**
-One runs control and ingress. The [two workers](rewind-ci/three-servers.sh)
-have separate networks, stores and copies of the host module, with one NVMe/TCP
-pool. In [20 rounds](results/machine-three-52767949771/three.csv) the wrecked shop
-went back to morning and forward to noon on A, moved live to B and went back
-to morning there. Each time we checked the disk file, RAM, processes, rows,
-id, address and public port. With both processors held and a disk write delayed,
-killing the other worker let the rewind finish. Killing the worker of a paused
-machine after control agreed to stop it let the same command start it from the
-point. Killing the worker of a running machine lost the VMM. On [cold boot](results/machine-three-52767949771/cold.csv)
-the file and Postgres agreed on noon before the write and morning after it,
-ten times each. [Asking again](control/bin/src/machine/to_point.rs) brought back
-morning's memory and processes too. With `-f mutant=three-disk` B skips the disk
-rewind. The [first move exposes it](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52767989919)
-even though the shop answers rightly ([the two hashes](results/machine-three-mutant-52767989919)).
+A shop on Postgres moves live from worker A to worker B. There it goes back in
+place to a point taken on A, and gives the right answer after 148.5 ms.
+
+The [cluster](rewind-ci/three-servers.sh) is on one hosted runner (EPYC 9V74). One
+server runs the control plane and ingress, the other two are the workers. Each
+worker has its own network namespace, host module and local store. They share one
+storage pool over NVMe/TCP and the runner's Linux kernel.
+
+The shop has 1,000 orders at point 1 and 1,234 at point 2. After every rewind
+[the proof](rewind-ci/machine-three.sh) compares with the point: a 4 MiB file read
+directly from the disk, a file in RAM, the boot id, process ids and start times,
+the number and sum of orders, the machine and disk ids, the address and the public port.
+
+Each case ran [20 times](results/machine-three-52767949771/three.csv), with the same
+outcome every time. Times are [medians](results/machine-three-52767949771/three.txt),
+and answers are read at the public port.
+
+| Case | Outcome, 20 of 20 |
+| --- | --- |
+| On A, the database is destroyed, then back to point 1 | Held still for 34.1 ms, right answer after 110.2 ms |
+| On A, forward to point 2 | Held still for 20.2 ms, right answer after 187.5 ms |
+| Moved live from A to B, then back on B to point 1, taken on A | Held still for 32.1 ms, right answer after 148.5 ms, 234.5 ms at most |
+| Worker B is killed while the machine on A goes back. A disk write is slowed so that the kill lands in the middle | The same command finishes. Held still for 310.9 ms, right answer after 379.4 ms |
+| The machine is paused. Its worker A is killed after the control plane has agreed to stop the machine | The [same command](control/bin/src/machine/to_point.rs) starts it from point 1 once A is back. Held still for 3.9 s, right answer after 4.1 s |
+| Worker A is killed while its running machine goes back from point 2 to point 1 | The memory is lost, and the command ends with an error that says the state is unknown. The machine [boots by itself from its disk](results/machine-three-52767949771/cold.csv). The file and Postgres are both at point 2 if the kill came before the rewind's record on the disk (10 of 10), both at point 1 if it came after (10 of 10). Asking again brings back the memory and programs of point 1 too |
+
+[A second full run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52769261610)
+on a Xeon 6975P-C passed too. With the disk step left out on B (`-f mutant=three-disk`),
+the proof [catches the first rewind after the move](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52767989919)
+([files](results/machine-three-mutant-52767989919)).
+
+**One server.**
 
 | Proof | Result |
 | --- | --- |
