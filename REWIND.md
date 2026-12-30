@@ -174,7 +174,7 @@ In place a machine cannot go to a point
 
 - of another machine, when there is more than that to copy;
 - from before it was last stopped and started again by itself: it began with
-  empty memory. No proof here has a machine that moved to another worker;
+  empty memory. A [live move](#the-proofs-on-a-server) keeps the memory;
 - whose memory was merged with that of later ones, so that the two share no
   layer any more. Merging begins once a machine's memory has 32 layers, and the
   newest 16 points can always be reached in place. v0.1.25 merges those too;
@@ -290,8 +290,24 @@ The disk takes 1, 8, 29 and 30.
 
 ### The proofs on a server
 
-Each builds every program of this tree on a hosted runner, installs a cluster
-of one with them and uses `vx`. The logs and raw files are beside each run.
+These proofs use this tree's programs and `vx` on a hosted runner. The logs
+and raw files are beside each run. All but one use a cluster of one.
+
+**[Three servers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52767949771).**
+One runs control and ingress. The [two workers](rewind-ci/three-servers.sh)
+have separate networks, stores and copies of the host module, with one NVMe/TCP
+pool. In [20 rounds](results/machine-three-52767949771/three.csv) the wrecked shop
+went back to morning and forward to noon on A, moved live to B and went back
+to morning there. Each time we checked the disk file, RAM, processes, rows,
+id, address and public port. With both processors held and a disk write delayed,
+killing the other worker let the rewind finish. Killing the worker of a paused
+machine after control agreed to stop it let the same command start it from the
+point. Killing the worker of a running machine lost the VMM. On [cold boot](results/machine-three-52767949771/cold.csv)
+the file and Postgres agreed on noon before the write and morning after it,
+ten times each. [Asking again](control/bin/src/machine/to_point.rs) brought back
+morning's memory and processes too. With `-f mutant=three-disk` B skips the disk
+rewind. The [first move exposes it](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52767989919)
+even though the shop answers rightly ([the two hashes](results/machine-three-mutant-52767989919)).
 
 | Proof | Result |
 | --- | --- |

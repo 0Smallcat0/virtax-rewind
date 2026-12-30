@@ -1,0 +1,7 @@
+step,rounds,started,median_held_ms,median_answer_ms,max_answer_ms
+morning,20,0,34.1,110.2,270.3
+noon,20,0,20.2,187.5,298.6
+moved,20,0,32.1,148.5,234.5
+peer,20,0,310.9,379.4,403.0
+paused,20,20,3924.9,4141.2,4512.0
+retry,20,20,692.3,6524.5,6897.7

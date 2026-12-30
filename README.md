@@ -130,7 +130,9 @@ time after the command is the web server's.
 
 Each row is a run on a hosted GitHub runner, and its raw files are in
 [results](results). Those named `machine-` work on an installed server through `vx`. The
-others test the VMM or the module by itself.
+others test the VMM or the module by itself. The additional three-server run
+used [the same Virtax code](https://github.com/0Smallcat0/virtax-rewind/compare/9c4812d3b...d1a033896)
+with a new proof on `d1a033896`.
 
 | Proof | What it shows | Result |
 | --- | --- | --- |
@@ -143,6 +145,7 @@ others test the VMM or the module by itself.
 | Right after a large one<br>`machine-again` | A machine writes 400 MiB, goes back, and at once goes back again. | Held still for 97.6 ms, then for [5.1 in the median, 7.9 at the 95th percentile, 8.5 at most](results/machine-again-52687816562/machine-again.txt) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52687816562), EPYC 7763) |
 | Slow storage<br>`machine-held` | The storage is slowed to 250 kB/s, its reads alone or its writes too, or it is stopped, with 16 to 29 reads and writes under way. The rewind waits until they are over, and none lands later. | 30 of 30 ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52699827698), EPYC 9V45) |
 | A program killed on the way<br>`machine-cut` | The worker or the storage server is killed during a rewind, 18 times at a chosen step and 40 times at any moment. The next one finishes the rewind, or the machine had never set out. | [No machine ended](results/machine-cut-52699509129/machine-cut.log), and none ran on with memory and disks that do not belong together ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52699509129), EPYC 7763) |
+| Three servers<br>[`machine-three`](rewind-ci/machine-three.sh) | Move the running shop from A to B and rewind on B to a point taken on A. Then kill [either worker during a rewind](REWIND.md#the-proofs-on-a-server). | [20 of 20](results/machine-three-52767949771/three.txt) in place after the move, the right answer after 148.5 ms in the median. If the worker running the shop dies, restoring memory takes a second command ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52767949771), EPYC 9V74) |
 | Open TCP connections<br>`machine-tcp`, `machine-tcp-cases` | A web server and Postgres, behind public ports and on the private net: callers that send, wait, came after the point or are idle. Then keepalives, jumps between points, connections the machine opened itself, a worker started again or killed on the way, and 120,000 connections begun since the point. | 200 of 200 rewinds, [1,213 of 1,213 resets](results/machine-tcp-52703709692/machine-tcp.txt), 21 ms in the median and 191 at most ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52703709692), Xeon 8573C). [All seven cases](results/machine-tcp-cases-52704760306/machine-tcp-cases.log) hold ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52704760306), EPYC 9V74) |
 | Each step taken out<br>`machine-mutant` | The proofs above fail when a step of the rewind is missing. | [26 of 26](#what-happens-without-a-step) |
 | A Linux guest<br>`linux` | Every page, every saved field and every sector of the disk are compared 2,200 times. After each of 5,000 more only the guest's programs are checked: they have to go on within 100 ms. A program on the host asks on over the same vsock connection. | [7,200 of 7,200](results/linux-52706046547/linux.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52706046547), Xeon 8573C), and the same with [two](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52706215931) and [four](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52706851312) processors (Xeon 6975P-C). vsock: [every round](results/linux-52706046547/vsock.csv), within 35 ms |
@@ -207,8 +210,9 @@ inputs found five bugs that can be reached from the network, four with no public
   before the rewind. [REWIND.md](REWIND.md#a-machine-on-a-server) says until when.
   The storage server's own tests of a power cut fail now and then, on v0.1.25 as
   on this tree: [23 and 19 times in 1,600](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52635653944) (`6937bb72c`).
-- **All numbers are from hosted runners**, which are virtual machines themselves,
-  with a cluster of one.
+- **All numbers are from hosted runners**, which are virtual machines themselves.
+  Only `machine-three` uses several servers. Its workers have separate host
+  modules and network namespaces on one runner. They share a Linux kernel.
 
 ## Run it
 
