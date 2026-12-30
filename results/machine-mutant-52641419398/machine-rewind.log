@@ -1,0 +1,86 @@
+│ Waiting for the disk dsk_c79b6c699c98513073da…
+The disk dsk_c79b6c699c98513073da is ready.
+│ Waiting for the machine mch_867ab08d0b62442ee32c to be running…
+          ID: mch_867ab08d0b62442ee32c
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_c79b6c699c98513073da
+              eth0  net  net_62231e76f329d7b62616  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+6: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc mq qlen 1000
+    link/ether 02:00:0a:40:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.64.0.2/32 scope global eth0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::aff:fe40:2/64 scope link 
+       valid_lft forever preferred_lft forever
+01ee2b69-b0a5-4512-b5a2-199281dac8dd
+1
+the disks are at rest: 2561 lines of hashes, b412095391fa2d33b0b4ea2a3c44fb4e44bd889491b97b901855cda02f93ff95  -
+│ Waiting for the point pnt_4097de3d978c8669318e…
+The point pnt_4097de3d978c8669318e is ready.
+7409 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+7496 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5df182ba4489e.sock --storage /run/virtax/storage/blocks.sock
+7506 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5df182d1c7af1.sock --storage /run/virtax/storage/blocks.sock
+7583 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5df190a91c02a.sock --storage /run/virtax/storage/blocks.sock
+== wrecked, then taken back
+The machine mch_867ab08d0b62442ee32c is back at the point pnt_4097de3d978c8669318e. It was held still for 44.9 ms.
+timed_ms rewind 55
+the counter: 557 to 573 at the point, 699 before the rewind, 558 after it
+disks, memory, programs, id, address, port and VMM process are the point's
+== again and again
+round_ms 1 63
+round_ms 2 58
+round_ms 3 61
+round_ms 4 57
+round_ms 5 58
+round_ms 6 58
+round_ms 7 69
+round_ms 8 58
+round_ms 9 60
+round_ms 10 57
+round_ms 11 66
+round_ms 12 60
+round_ms 13 61
+round_ms 14 55
+round_ms 15 55
+round_ms 16 57
+round_ms 17 65
+round_ms 18 59
+round_ms 19 54
+round_ms 20 69
+== the clock, and what a new start would have
+the guest's clock is 0 s behind
+new random numbers: 0 times at the point, 1 times after the last rewind to it
+== refused, and nothing changed
+│ Waiting for the disk dsk_5d4e12d1e7b1232a8211…
+The disk dsk_5d4e12d1e7b1232a8211 is ready.
+│ Waiting for the machine mch_79acaed645455d00fb00 to be running…
+          ID: mch_79acaed645455d00fb00
+        Name: web-2
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_5d4e12d1e7b1232a8211
+              eth0  net  net_62231e76f329d7b62616  10.64.0.3  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+== a machine made from a point goes back to its own
+the disks are at rest: 2561 lines of hashes, de55c54461af059a674bb0cadacbca92d2586512944179e0e3151705fcd309d0  -
+│ Waiting for the point pnt_ddf237bfac88b943e1db…
+The point pnt_ddf237bfac88b943e1db is ready.
+error: the machine cannot be held as it is now: the device eth0 is without its host side
+  left: untouched
+  machine: mch_79acaed645455d00fb00
+  point: pnt_ddf237bfac88b943e1db
+FAILED: the machine made from a point does not go back to its own
