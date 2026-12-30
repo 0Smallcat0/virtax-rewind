@@ -32,12 +32,12 @@ async fn a_machine_runs_on_with_its_callers_told() {
     let directory = tempfile::tempdir().unwrap();
     let (_worker, processes, socket) = served(directory.path(), "busy").await;
     held_still(&processes);
-    let mut untold = untold(60_000);
+    let mut untold = untold(1_000);
     let busy = run_on(&mut crate::vmm::orders(&socket), &mut untold)
         .await
         .expect("it runs on");
     assert_eq!(busy.phase, machine::Phase::Running as i32);
-    assert_eq!(*processes.starts.told.lock().unwrap(), [60_000]);
+    assert_eq!(*processes.starts.told.lock().unwrap(), [1_000]);
     assert!(untold.callers.is_empty(), "nobody is told twice");
 }
 
