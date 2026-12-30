@@ -27,16 +27,35 @@ pub struct Times {
     pub pages: u64,
 }
 
+pub struct Other {
+    pub state: saved::State,
+    pub memory: virtax_host_module::MemoryName,
+    pub runs: Vec<(u64, u64)>,
+}
+
 impl Vm {
     pub fn keep_point(&self, _: &str, _: &saved::State, _: &Machine) {}
 
     pub fn keep_points(&self, _: &[String]) {}
 
-    pub fn check_rewind(&self, _: &str, _: &[String], _: &Machine, _: bool) -> anyhow::Result<()> {
+    pub fn check_rewind(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<&Other>,
+        _: &Machine,
+        _: bool,
+    ) -> anyhow::Result<()> {
         anyhow::bail!("a machine goes back to a point on x86-64 hosts only")
     }
 
-    pub fn go_back(&self, _: &str, _: &[String], _: &Boot) -> anyhow::Result<Times> {
+    pub fn go_back(
+        &self,
+        _: &str,
+        _: &[String],
+        _: Option<&Other>,
+        _: &Boot,
+    ) -> anyhow::Result<Times> {
         anyhow::bail!("a machine goes back to a point on x86-64 hosts only")
     }
 }

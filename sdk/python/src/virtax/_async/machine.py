@@ -725,7 +725,7 @@ class AsyncMachines:
         addresses and ports. What was written since is gone; the points of it stay whole.
 
         A running machine goes there in place. One that does not run, or can no longer go there in place, is started
-        from the point, and so is one sent to a point of another machine of its tree.
+        from the point. A point of another machine of its tree will do too.
 
         A failure is NotRewound, and its `left` says what the machine is now."""
         request = machine_pb2.RewindRequest(machine=ref(machine, "machine"), point=ref(point, "point"))

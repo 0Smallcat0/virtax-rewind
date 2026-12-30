@@ -1,3 +1,4 @@
+mod across;
 mod cluster;
 mod copies;
 mod disk;
@@ -26,6 +27,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use across::ACROSS_MOST;
 pub use cluster::{
     AnyLayer, Asking, Chain, Cluster, DiskUsage, LayerName, LiveLeft, LocalLayer, MemoryLayerName,
     NoSuchDiskLayer, NoSuchLayer, NoSuchPoint, NoSuchVolume, NodeName, PassedOver, PointId,

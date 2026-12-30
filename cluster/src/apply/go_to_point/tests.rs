@@ -1,7 +1,7 @@
 #![allow(deprecated, reason = "tests build agreed states whole")]
 
 use super::super::*;
-use super::{go_to_point_refused, rests};
+use super::{go_to_point_refused, may_be_put_at, rests};
 use crate::state::Images;
 
 const GIB: u64 = 1 << 30;
@@ -197,6 +197,7 @@ fn a_stopped_machine_becomes_what_it_was_at_its_point_and_starts_from_there() {
 fn a_machine_goes_to_a_point_of_another_machine_of_its_tree_and_back() {
     let mut state = tree(crate::rules::FOURTEENTH);
     assert_eq!(go_to_point_refused(&state, "m1", "p2"), None);
+    assert!(may_be_put_at(&state, "m1", "p2"));
     went(go(&mut state, "m1", "p2", &[("d1", "l9")]));
     assert_eq!(chain(&state, "d1"), layers(&["base", "f1", "g2"], "l9"));
     assert_eq!(
@@ -225,6 +226,7 @@ fn a_point_of_a_machine_that_has_nothing_in_common_is_refused() {
     assert!(refusal.reason.contains("nothing in common"), "{refusal:?}");
     assert_eq!(refusal.detail_type, "virtax.machine.NotRewound");
     assert_eq!(go_to_point_refused(&state, "m1", "p3"), Some(refusal));
+    assert!(!may_be_put_at(&state, "m1", "p3"));
 
     // The layer an image has is under every machine of that image.
     let mut state = at(crate::rules::FOURTEENTH);

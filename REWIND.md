@@ -17,9 +17,11 @@ point of another machine of its tree: one that began from a point of this one,
 or from one this one came from. Every other point stays as it is.
 
 As long as the memory it runs on lies over that of the point, the machine goes
-back in place, and most of this chapter is about that. To any other point it is
-[started from there](#a-point-the-machine-does-not-stand-on), and it is still
-the same machine.
+back in place, and most of this chapter is about that. It goes in place to
+[a point of another machine](#a-point-of-another-machine) too, once what the
+two do not share is ready to be copied. To any other point it is
+[started from there](#a-point-it-cannot-go-to-in-place), and it is still the
+same machine.
 
 In place, four programs have a part in it, and
 [the worker](worker/bin/src/work/rewind.rs) keeps their order:
@@ -86,16 +88,48 @@ A rewind that fails says what the machine is left in. `vx` has it as `left` with
 | A TCP connection | The machine has its end as it was at the point. One idle since the point goes on, and loopback connections inside the machine go on. Once a machine takes a kept point, per-tap eBPF classifiers track TCP sequence numbers per flow and the worker snapshots them at each point. On rewind, every connection crossing the machine's edge that moved on since that point (sent, waited on a read, or opened afterwards) receives sequence-accurate RSTs on both sides, and if the same point is rewound to again, flows already reset stay dead in the guest. If the worker restarted since the point and no longer holds its per-point snapshot, it falls back to resetting every flow that advanced on the tap. Listening sockets stay and accept new connections at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629204635)). |
 | `vx machine exec` in progress | Ends: its connection over vsock is reset. |
 
-### A point the machine does not stand on
+### A point of another machine
+
+Two machines of one tree share layers, of the memory and of each disk, up to
+where they parted. [The worker](worker/bin/src/work/rewind/across.rs) finds the
+last layer both have. The machine goes back to that one as it goes to a point of
+its own, and what the other had written from there to its point is copied over
+it. So the VMM process stays, and so do the machine's own layers, the ids of its
+disks and the way to each of its own points.
+
+What that needs is got ready while the machine still runs. The worker makes a
+second memory out of the point's layers, which nothing runs on, and the storage
+server reads what each disk lacks. Then the steps are those above, with this
+added:
+
+- In step 2 the VMM holds the state the point was saved with against the machine
+  it runs: the same devices, processors, memory and features of the processors.
+- In step 3 the blocks copied go into the log in one append with the record that
+  takes the disk back, and [they count only with it](worker/storage/src/engine/across.rs).
+  A disk is as it was, or at the point, and never between.
+- In step 4 the pages are [copied over the memory](worker/vmm/src/vm/rewind/other.rs)
+  once that is back at the shared layer, by up to four threads. Processors and
+  devices are set from the saved state.
+
+If a program dies on the way, the next worker makes all of it ready again and
+finishes it. The point has to be kept until then.
+
+At most 512 MiB of memory and 64 MiB of each disk are copied. With more between
+the two, the machine is started from the point, which copies nothing. A machine
+that was started from another point goes to its own from before that the same
+way. So does one that was hibernated and woken: its VMM is a new one, which is
+given the state of the point, and nothing has to be copied.
+
+### A point it cannot go to in place
 
 In place a machine cannot go to a point
 
-- of another machine of its tree;
-- from before it last moved, hibernated or started again: the memory it runs on
-  no longer lies over the point's;
-- whose memory was merged with that of later ones. That begins once a machine's
-  memory has 32 layers, and the newest 16 points can always be reached in place.
-  v0.1.25 merges those too;
+- of another machine, when there is more than that to copy;
+- from before it was last stopped and started again by itself: it began with
+  empty memory. No proof here has a machine that moved to another worker;
+- whose memory was merged with that of later ones, so that the two share no
+  layer any more. Merging begins once a machine's memory has 32 layers, and the
+  newest 16 points can always be reached in place. v0.1.25 merges those too;
 - while it is paused, hibernated or stopped;
 - when it boots from firmware, has room for memory or processors to be plugged
   in, or is set up to run virtual machines of its own (VMX is on, or on an AMD
@@ -176,6 +210,24 @@ came up 16 times. After 0, 1, 16 or 64 MiB written it was 129, 130, 131 and 131.
 The disk took 0.4 ms each time. How long the machine is held still goes by the
 memory given back, 54 ms here in the median.
 
+To a point of another machine it depends on how much lies between the two. From
+the command until the public port gives the right answer, 30 times each, median
+and 95th percentile in ms
+([machine-across](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52633985972),
+EPYC 9V74, [raw times](results/machine-across-52633985972/machine-across.csv)):
+
+| MiB of memory and of disk | To the other's point, in place | To its own, in place | A new machine from the point, its disk copied before |
+| --- | ---: | ---: | ---: |
+| 1 and 1 | 52.8 / 61.3 | 47.6 / 66.9 | 194.3 / 480.2 |
+| 16 and 16 | 93.2 / 155.0 | 52.4 / 66.2 | 195.7 / 258.1 |
+| 64 and 64 | 226.1 / 354.4 | 63.3 / 106.1 | 203.0 / 324.7 |
+| 256 and 64 | 610.7 / 672.0 | 81.3 / 94.8 | 218.8 / 309.0 |
+
+So from about 64 MiB on a new machine is as fast or faster. What going there in
+place still gives is the same VMM process. Most of the time is the memory, which
+is copied while the machine is held still: 17, 46, 131 and 501 ms in the median.
+The disk takes 1, 7, 25 and 25.
+
 ### The proofs on a server
 
 Each builds every program of this tree on a hosted runner, installs a cluster
@@ -193,7 +245,7 @@ of one with them and uses `vx`. The logs and raw files are beside each run.
 | [machine-held · writes held back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52617130890) | The disk of the storage server is slowed to 250 kB/s, for reads alone or for writes too, or the storage server stopped, while [11 to 29 reads and writes](results/machine-held-52617130890/machine-held.log) of the machine are under way. The rewind waits for them, 30 of 30 times, and both then and a second later every block of the disk and the 200 MiB of memory the reads could land in are the point's. |
 | [machine-cut · a program dies on the way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52579716360) | The worker's program or the storage server is killed while a rewind is under way. [18 times](results/machine-cut-52579716360/machine-cut.log) with a step held open: in 15 of them a disk had been told to go back, and the next worker or storage server finished the same rewind, 3 to 5 seconds after the kill and in the same VMM process; in 3 none had, and the machine ran on as it was. Then 40 times at any moment: 20 machines were at the point with all they have, 20 had never set out, none was ended. |
 | [machine-tcp · open TCP connections](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629204635) | A web server and Postgres behind public ports and a second machine on the private net, over [200 rewinds](results/machine-tcp-52629204635/machine-tcp.csv) across two points (including going back to the first point twice and jumping between both). [1,213 of 1,213](results/machine-tcp-52629204635/machine-tcp.txt) moved-on connections reset (median 15.9 ms, 95th 68.4 ms, worst 82.6 ms): public blocked reads 13.8 ms median (20.2 worst, 206), public Postgres blocked reads 13.8 ms (20.4 worst, 200), public TCP and HTTP senders 26.0 and 26.2 ms (35.7 worst, 405), private blocked reads 11.4 ms (17.8 worst, 200), private senders 65.9 ms (82.6 worst, 200). 0 of 12 moved-on burst sockets lingered in `/proc/net/tcp` on the first or second rewind to the same point; 8 of 8 idle connections, 21 of 21 loopback checks, and 200 of 200 new HTTP connections worked. Packet-path RTT before vs after attaching tracking: 67.7 to 66.4 µs public (98.4 to 93.1 p95) and 63.4 to 62.6 µs private (91.2 to 80.4 p95). |
-| machine-mutant · each step taken out | With [the steps](rewind-ci/mutate.py) for [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580543655), [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580548402), [the devices](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580563421), [the processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580569247) and [the new random numbers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580575122) taken out one by one, machine-rewind fails each time: the disks are not the point's, the machine does not answer (three times), no new random numbers are given. It also fails when [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580553300) or [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580558559) goes to the last point where an earlier one was asked for, and when [the freeze agreed on for a copy](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52597172537) is not done before the rewind, or a machine made from a point, [taken for one that has lost its net](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52616348579), is started again for its own. Without [the wait for what is under way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52585523387), machine-held fails in its first round: a read that came late lies in the machine's memory. The storage server and the VMM each wait by themselves, so that one takes the wait out of both. Without [the mark on a machine half gone back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580585910), or with [an order whose end is not known taken for one that did nothing](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580592664), machine-cut fails: the machine runs on. machine-tree fails when [the disks stay as they are](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611893699), when [a point of any machine](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611898905) is taken, and when [another disk with the same name](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611903647) is written over. With [a checkpoint that leaves out where the disk went back to](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580599145), or [the layers passed over never taken out](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580605053), machine-kept fails: the disks are not what they were, the room does not come back. Without [the TCP reset of moved-on connections](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629208923), machine-tcp fails in its first round: a moved-on connection over the public port times out. |
+| machine-mutant · each step taken out | With [the steps](rewind-ci/mutate.py) for [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580543655), [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580548402), [the devices](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580563421), [the processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580569247) and [the new random numbers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580575122) taken out one by one, machine-rewind fails each time: the disks are not the point's, the machine does not answer (three times), no new random numbers are given. It also fails when [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580553300) or [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580558559) goes to the last point where an earlier one was asked for, and when [the freeze agreed on for a copy](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52597172537) is not done before the rewind, or a machine made from a point, [taken for one that has lost its net](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52616348579), is refused the way to its own. Without [the wait for what is under way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52585523387), machine-held fails in its first round: a read that came late lies in the machine's memory. The storage server and the VMM each wait by themselves, so that one takes the wait out of both. Without [the mark on a machine half gone back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580585910), or with [an order whose end is not known taken for one that did nothing](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580592664), machine-cut fails: the machine runs on. machine-tree fails when [the disks stay as they are](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611893699), when [a point of any machine](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611898905) is taken, and when [another disk with the same name](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52611903647) is written over. With [a checkpoint that leaves out where the disk went back to](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580599145), or [the layers passed over never taken out](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580605053), machine-kept fails: the disks are not what they were, the room does not come back. Without [the TCP reset of moved-on connections](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629208923), machine-tcp fails in its first round: a moved-on connection over the public port times out. |
 | [machine-demo · the shop](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52497234371) | [The recording](results/machine-demo-52497234371/demo-1.cast) of [the demo](rewind-ci/demo.sh), a shop on Postgres that loses its database: 23 ms for the command, 161 ms from the command to the shop's right answer; in [two](results/machine-demo-52497234371/demo-2.txt) [more takes](results/machine-demo-52497234371/demo-3.txt) 24 and 164, 25 and 197. |
 
 That all of the memory and every saved field of the processors and devices are

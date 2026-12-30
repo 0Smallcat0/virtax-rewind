@@ -1,0 +1,45 @@
+way, MiB of memory, MiB of disk, times, median ms, 95th percentile ms, longest ms
+across 1 1 30 52.8 61.3 63.0
+  its command_ms median 40.6
+  its held_still_us median 21195.0
+  its disks_us median 1317.5
+  its memory_us median 16976.5
+own 1 1 30 47.6 66.9 70.2
+  its command_ms median 20.5
+  its held_still_us median 8780.0
+  its disks_us median 830.5
+  its memory_us median 5219.0
+new 1 1 30 194.3 480.2 613.0
+across 16 16 30 93.2 155.0 158.1
+  its command_ms median 139.3
+  its held_still_us median 56178.5
+  its disks_us median 6923.0
+  its memory_us median 46475.5
+own 16 16 30 52.4 66.2 70.1
+  its command_ms median 24.3
+  its held_still_us median 12827.5
+  its disks_us median 866.0
+  its memory_us median 9139.5
+new 16 16 30 195.7 258.1 410.3
+across 64 64 30 226.1 354.4 371.3
+  its command_ms median 295.8
+  its held_still_us median 160192.0
+  its disks_us median 25193.5
+  its memory_us median 131157.0
+own 64 64 30 63.3 106.1 117.1
+  its command_ms median 31.1
+  its held_still_us median 19595.0
+  its disks_us median 856.5
+  its memory_us median 15925.0
+new 64 64 30 203.0 324.7 453.8
+across 256 64 30 610.7 672.0 734.5
+  its command_ms median 622.6
+  its held_still_us median 527671.5
+  its disks_us median 24540.5
+  its memory_us median 500739.5
+own 256 64 30 81.3 94.8 94.9
+  its command_ms median 54.5
+  its held_still_us median 43060.5
+  its disks_us median 857.5
+  its memory_us median 39758.0
+new 256 64 30 218.8 309.0 490.5

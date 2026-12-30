@@ -11,8 +11,8 @@ VMM = "worker/vmm/src/vm/rewind.rs"
 MUTATIONS = {
     "disk": (
         "worker/storage/src/engine/engine.rs",
-        "        if layer.written() || below != Below::Next {\n",
-        "        if false && (layer.written() || below != Below::Next) {\n",
+        "        if layer.written() || below != Below::Next || !aside.is_empty() {\n",
+        "        if false && (layer.written() || below != Below::Next || !aside.is_empty()) {\n",
         "machine-rewind",
         "FAILED: the disks are not the point's",
     ),
@@ -77,8 +77,8 @@ MUTATIONS = {
     ),
     "unknown": (
         "worker/bin/src/work/rewind.rs",
-        "                (error, at == 0 && refused)\n",
-        "                let _ = refused;\n                (error, at == 0)\n",
+        "map_err(|(error, untouched)| (error, at == 0 && untouched))?;\n",
+        "map_err(|(error, _)| (error, at == 0))?;\n",
         "machine-cut",
         "FAILED: the storage server .*, the storage killed, .*: it ran on",
     ),
@@ -94,7 +94,7 @@ MUTATIONS = {
         "            .and_then(|disk| volume(state, &disk.disk))\n        else {\n",
         "            .and_then(|_| volume(state, &block.disk))\n        else {\n",
         "machine-tree",
-        "FAILED: the first machine: (no rewind to b1|the machine is not at b1|the disks are not those of b1)",
+        "FAILED: hibernated: (no rewind to a1|the machine is not at a1|the disks are not those of a1)",
     ),
     "tree-kin": (
         "cluster/src/apply/go_to_point.rs",
@@ -115,7 +115,35 @@ MUTATIONS = {
         "Disks::ServedOnTheWay) && !self.unjoined,\n",
         "Disks::ServedOnTheWay) && !self.unjoined && !self.stale,\n",
         "machine-rewind",
-        "FAILED: made from a point: another VMM process runs",
+        "FAILED: the machine made from a point does not go back to its own",
+    ),
+    "across-memory": (
+        "worker/vmm/src/vm/rewind/other.rs",
+        "        let pieces = pieces(guest, &self.runs)?;\n",
+        "        let pieces = pieces(guest, &[])?;\n",
+        "machine-tree",
+        "FAILED: the first machine: (the machine does not answer|the machine is not at b1)",
+    ),
+    "across-disks": (
+        "worker/storage/src/engine/engine.rs",
+        "            let back = [aside.as_slice(), back.as_slice()].concat();\n",
+        "            let back = [&aside[..0], back.as_slice()].concat();\n",
+        "machine-tree",
+        "FAILED: the first machine: (the machine does not answer|the machine is not at b1|the disks are not those of b1)",
+    ),
+    "leak-page": (
+        "worker/kernel/zig/back.zig",
+        "            if (page) |taken| kernel.page.put(taken);\n",
+        "            if (page) |taken| _ = taken;\n",
+        "suite",
+        "pages are kept: [0-9]+ bytes",
+    ),
+    "leak-heap": (
+        "worker/kernel/zig/back.zig",
+        "        return if (look) 0 else goBack(mapped, name, changed);\n",
+        "        if (!look) _ = kernel.heap.words(1);\n        return if (look) 0 else goBack(mapped, name, changed);\n",
+        "suite",
+        "small pieces are kept: [0-9]+ bytes",
     ),
     "checkpoint": (
         "worker/storage/src/engine/layer.rs",

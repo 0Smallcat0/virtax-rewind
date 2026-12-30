@@ -253,6 +253,26 @@ message RewindRequest {
   // The memory layer each region of the machine's memory had last at the
   // point, whose bytes and those under it are the point's.
   repeated string layers = 3;
+  // The point is not one of this machine but of another, begun from the same
+  // one as this: `layers` are then the last the two have in common.
+  Across across = 4;
+}
+
+message Across {
+  // The other machine's state at the point, as Save answers it.
+  bytes state = 1;
+  // A memory of the host module that reads as the other machine's did then,
+  // which nothing runs on.
+  string memory = 2;
+  // Where the two memories may differ once this one is back at `layers`: whole
+  // pages, copied from the other.
+  repeated Run runs = 3;
+}
+
+// Bytes of a memory.
+message Run {
+  uint64 start = 1;
+  uint64 size = 2;
 }
 
 message Saved {

@@ -169,6 +169,9 @@ pub enum RewindTo {
     Layer(LayerName),
     /// Before its first layer.
     Nothing,
+    /// Where another volume was, whose layers these were then, the first one
+    /// first.
+    Like(Vec<LayerName>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

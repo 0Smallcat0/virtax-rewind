@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{Cluster, Processes, Shared, Worker, fresh, lock};
 use crate::link::{Order, PassedLayers};

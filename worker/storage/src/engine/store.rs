@@ -67,6 +67,10 @@ pub enum StoreError {
     Pool(#[from] PoolFailure),
     #[error("no segment holds the layer's bytes at {0}")]
     NoSegment(u64),
+    #[error(
+        "the rewind recorded at {at} lays {says} parts set aside before it, and the log has {has}"
+    )]
+    AsideShort { at: u64, says: u32, has: usize },
     #[error("the store of fetched chunks has stopped")]
     Stopped,
 }

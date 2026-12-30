@@ -60,11 +60,15 @@ pub enum Order {
     },
     /// Take the volume to what it held as its frozen layer `to` was frozen, or
     /// to nothing: only while none of its queues runs. It writes to `live`, as
-    /// before. The answer names `asked`.
+    /// before. The answer names `asked`. With `like`, the layers another
+    /// volume had: to what that one held then, and `to` says nothing; with
+    /// `ahead`, only what that takes is read, and nothing changes.
     Rewind {
         volume: VolumeName,
         live: LayerName,
         to: Option<LayerName>,
+        like: Vec<LayerName>,
+        ahead: bool,
         asked: String,
     },
     Save(MemoryLayerName),
@@ -207,12 +211,16 @@ fn ordered_wire(order: Order, trace: Option<virtax_program::TraceContext>) -> wi
                 volume,
                 live,
                 to,
+                like,
+                ahead,
                 asked,
             } => O::Rewind(wire::OrderRewind {
                 volume: volume.0,
                 live: live.0,
-                to_nothing: to.is_none(),
+                to_nothing: to.is_none() && like.is_empty(),
                 to: to.map(|to| to.0).unwrap_or_default(),
+                like: like.into_iter().map(|layer| layer.0).collect(),
+                ahead,
                 asked,
             }),
             Order::Save(layer) => O::Save(wire::OrderSave { layer: layer.0 }),
@@ -351,7 +359,9 @@ impl TryFrom<wire::Ordered> for Order {
             O::Rewind(rewind) => Order::Rewind {
                 volume: rewind.volume.into(),
                 live: rewind.live.into(),
-                to: (!rewind.to_nothing).then(|| rewind.to.into()),
+                to: (!rewind.to_nothing && rewind.like.is_empty()).then(|| rewind.to.into()),
+                like: rewind.like.into_iter().map(Into::into).collect(),
+                ahead: rewind.ahead,
                 asked: rewind.asked,
             },
             O::Save(save) => Order::Save(save.layer.into()),
@@ -509,6 +519,9 @@ pub struct Heard {
     /// the live one: one of a build before would take none, or go to the last
     /// whatever the order names.
     pub rewinds: bool,
+    /// Whether the storage server said it takes a Rewind to what another
+    /// volume held: one of a build before would go elsewhere.
+    pub rewinds_like: bool,
     /// The asking each volume was last told rewound for, since it was last
     /// ordered.
     pub rewound: BTreeMap<VolumeName, String>,
@@ -662,6 +675,7 @@ impl Heard {
         self.keeps_pins = false;
         self.lets_go = false;
         self.rewinds = false;
+        self.rewinds_like = false;
         self.passed.clear();
         self.pinned.clear();
         self.deletes_given_back.clear();
@@ -2102,6 +2116,7 @@ async fn hear<C: Cluster>(
                         heard.keeps_pins = sizes.keeps_pins;
                         heard.lets_go = sizes.lets_go;
                         heard.rewinds = sizes.rewinds_to_any;
+                        heard.rewinds_like = sizes.rewinds_like;
                         heard.deletes_given_back = sizes
                             .pools
                             .iter()
@@ -2268,7 +2283,17 @@ async fn hear<C: Cluster>(
                         VolumeName::from(rewound.volume),
                         LayerName::from(rewound.live),
                     );
-                    tracing::info!(%volume, %live, to = rewound.to, "told rewound: the disk is what it was at the point");
+                    let ahead = |order: &Order| {
+                        matches!(order, Order::Rewind { ahead: true, asked, .. } if *asked == rewound.asked)
+                    };
+                    match heard.unanswered(&ahead).is_empty() {
+                        true => {
+                            tracing::info!(%volume, %live, to = rewound.to, "told rewound: the disk is what it was at the point");
+                        }
+                        false => {
+                            tracing::info!(%volume, %live, "told that what the disk takes from another is read");
+                        }
+                    }
                     heard.answered(|order| {
                         matches!(order, Order::Rewind { volume: ordered, asked, .. } if *ordered == volume && *asked == rewound.asked)
                     });

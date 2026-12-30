@@ -6382,7 +6382,7 @@ pub mod fabric;
 pub mod architecture;
 mod go_to_point;
 pub mod pin;
-pub use go_to_point::{go_to_point_refused, rests};
+pub use go_to_point::{go_to_point_refused, may_be_put_at, rests};
 
 #[cfg(test)]
 mod fabric_tests;

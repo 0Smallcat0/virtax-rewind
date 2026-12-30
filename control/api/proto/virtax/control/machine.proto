@@ -19,19 +19,19 @@ service Machine {
   rpc Hibernate(HibernateRequest) returns (virtax.cluster.Wanted);
   rpc Wake(WakeRequest) returns (virtax.cluster.Wanted);
   rpc Capture(CaptureRequest) returns (virtax.machine.Point);
-  // Takes a machine to any point of it that is still kept, and answers once it
-  // runs on from there: its memory and its disks are what they were at the
-  // point, and it stays the same machine, with its id, addresses and ports.
-  // What was written since is gone; the points taken of it, later ones too,
-  // stay whole, and it can go to each of them.
+  // Takes a machine to any point of its tree that is still kept: one of its
+  // own, or of a machine that came from a point this one has in its past too.
+  // Answers once it runs on from there: its memory and its disks are what they
+  // were at the point, and it stays the same machine, with its id, addresses
+  // and ports. What was written since is gone; the points taken of it, later
+  // ones too, stay whole, and it can go to each of them.
   //
   // A running machine goes there in place, on its worker, in the vmm it has.
   // One that does not run is started from the point, and so is one that can no
-  // longer go there in place: to a point from before it last moved, woke or
-  // started, to one whose layers were merged with later ones, and to a point
-  // of another machine of the same tree, that is, one that came from a point
-  // this one has in its past too. It is stopped first, and what is connected
-  // to it is cut off, as by a stop and a start.
+  // longer go there in place: its memory has nothing left in common with the
+  // point's, as after a start from an image or once the layers of both were
+  // merged, or there is too much between the two to copy. It is stopped first,
+  // and what is connected to it is cut off, as by a stop and a start.
   //
   // Refused for a point of a machine that has nothing in common with it. Every
   // failure says in virtax.machine.NotRewound what the machine is now.
