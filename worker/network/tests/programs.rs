@@ -4474,6 +4474,7 @@ impl Watched {
 }
 
 #[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
 fn a_connection_moves_with_what_is_new_and_not_with_its_keepalives() {
     let mut tap = Watched::new();
     tap.opens();
@@ -4499,6 +4500,7 @@ fn a_connection_moves_with_what_is_new_and_not_with_its_keepalives() {
 }
 
 #[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
 fn a_connection_older_than_the_watch_is_noted_when_something_new_passes() {
     let mut tap = Watched::new();
     tap.caller(ACK, 1000, 5001, b"");
@@ -4512,6 +4514,7 @@ fn a_connection_older_than_the_watch_is_noted_when_something_new_passes() {
 }
 
 #[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
 fn what_the_machine_takes_late_counts_from_when_it_takes_it() {
     let mut tap = Watched::new();
     tap.opens();
@@ -4522,6 +4525,7 @@ fn what_the_machine_takes_late_counts_from_when_it_takes_it() {
 }
 
 #[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
 fn a_connection_that_ends_is_kept_only_while_a_point_may_have_it() {
     let mut tap = Watched::new();
     tap.opens();
@@ -4548,6 +4552,7 @@ fn a_connection_that_ends_is_kept_only_while_a_point_may_have_it() {
 }
 
 #[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
 fn a_reset_ends_a_connection_only_with_the_number_its_receiver_waits_for() {
     let mut tap = Watched::new();
     tap.last_point(u64::MAX);
@@ -4561,6 +4566,7 @@ fn a_reset_ends_a_connection_only_with_the_number_its_receiver_waits_for() {
 }
 
 #[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
 fn what_a_machine_sends_on_an_ended_connection_comes_back_as_its_reset() {
     let mut tap = Watched::new();
     tap.opens();
