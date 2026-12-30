@@ -1,8 +1,14 @@
+//! What passes on the TCP connections of a machine that can go back to a point
+//! of it, so that a rewind tells apart those it may keep from those it has to
+//! end: see `worker/network/src/tcp.rs`, which reads it.
+
 use aya_ebpf::bindings::TC_ACT_SHOT;
 use aya_ebpf::bindings::tcx_action_base::TCX_NEXT;
 use aya_ebpf::helpers::{bpf_ktime_get_ns, bpf_redirect};
 use aya_ebpf::programs::TcContext;
-use virtax_network_maps::{Address, Hardware, TcpFlow, TcpFlowKey, protocol, tcp_flow};
+use virtax_network_maps::{
+    Address, Hardware, TcpEnd, TcpFlow, TcpFlowKey, protocol, tcp_end, tcp_flow,
+};
 
 use crate::maps;
 use crate::packet::{self, ETHERNET, IPV4, tcp};
@@ -48,9 +54,12 @@ struct Parsed {
     seq: u32,
     ack: u32,
     seq_end: u32,
+    /// Whether it carries anything that has a number: data, a SYN or a FIN. A
+    /// keepalive probe or a plain acknowledgement does not.
     advances: bool,
     is_syn_only: bool,
     is_rst: bool,
+    is_fin: bool,
     has_ack: bool,
 }
 
@@ -102,9 +111,10 @@ fn parse(ctx: &TcContext) -> Option<Parsed> {
         seq,
         ack,
         seq_end: seq.wrapping_add(seg_len),
-        advances: seg_len > 0 || is_rst,
+        advances: seg_len > 0,
         is_syn_only,
         is_rst,
+        is_fin: fin != 0,
         has_ack,
     })
 }
@@ -120,10 +130,18 @@ fn now() -> u64 {
     unsafe { bpf_ktime_get_ns() }
 }
 
-/// Runs at TC ingress (Order::First) of a tracked tap: observes TCP segments
-/// leaving the machine, and on flows marked RESETTING reflects a valid RST
-/// straight back to the machine so stale data never leaks and lingering guest
-/// sockets close immediately.
+/// Which end a packet is from.
+#[derive(Clone, Copy)]
+enum Sender {
+    Machine,
+    Caller,
+}
+
+/// Runs at TC ingress (Order::First) of a watched tap, on what leaves the
+/// machine. What it sends on a connection a rewind ended is answered with a
+/// reset, whose number is the one the machine itself waits for, and goes no
+/// further: nothing it said before the rewind is taken up again, and its half
+/// is closed at once.
 pub fn from_machine(ctx: TcContext) -> i32 {
     let Some(p) = parse(&ctx) else {
         return TCX_NEXT;
@@ -136,182 +154,200 @@ pub fn from_machine(ctx: TcContext) -> i32 {
         caller_port: p.tcp.destination,
         tap: ifindex,
     };
-    if let Some(ptr) = maps::tcp_flow_mut(&key) {
-        // SAFETY: ptr points to the map value for this key, valid for the program's run.
-        let mut st = unsafe { *ptr };
-        if st.flags & tcp_flow::RESETTING != 0 {
-            if p.is_rst {
-                return TCX_NEXT;
-            }
-            if !p.is_syn_only {
-                return if p.has_ack {
-                    reflect_rst(&ctx, ifindex, &p)
-                } else {
-                    TC_ACT_SHOT
-                };
-            }
-        }
-        if p.is_syn_only {
-            let fresh = TcpFlow {
-                moved_ns: now(),
-                m_seq: p.seq_end,
-                c_ack: 0,
-                c_seq: 0,
-                m_ack: 0,
-                first_c_seq: 0,
-                flags: tcp_flow::SAW_SYN | tcp_flow::HAS_M,
-            };
-            // SAFETY: as above.
-            unsafe { *ptr = fresh };
-            return TCX_NEXT;
-        }
-        let mut advanced = p.is_rst;
-        if st.flags & tcp_flow::HAS_M == 0 {
-            st.m_seq = p.seq_end;
-            st.flags |= tcp_flow::HAS_M;
-            if p.advances {
-                advanced = true;
-            }
-        } else if seq_gt(p.seq_end, st.m_seq) {
-            st.m_seq = p.seq_end;
-            advanced = true;
-        }
-        if p.has_ack {
-            if st.flags & tcp_flow::HAS_M_ACK == 0 || seq_gt(p.ack, st.m_ack) {
-                st.m_ack = p.ack;
-            }
-            st.flags |= tcp_flow::HAS_M_ACK;
-            if st.flags & tcp_flow::HAS_C == 0 {
-                st.c_seq = p.ack;
-            }
-        }
-        if p.is_rst {
-            st.flags |= tcp_flow::SAW_RST;
-        }
-        if advanced {
-            st.moved_ns = now();
-        }
-        // SAFETY: as above.
-        unsafe { *ptr = st };
+    let Some(flow) = maps::tcp_flow(&key) else {
+        opened(&key, &p, Sender::Machine);
         return TCX_NEXT;
-    }
-    if p.is_rst {
-        return TCX_NEXT;
-    }
-    let mut flags = tcp_flow::HAS_M;
-    if p.is_syn_only {
-        flags |= tcp_flow::SAW_SYN;
-    }
-    let (m_ack, c_seq, first_c_seq) = if p.has_ack && !p.is_syn_only {
-        flags |= tcp_flow::HAS_M_ACK;
-        (p.ack, p.ack, p.ack)
-    } else {
-        (0, 0, 0)
     };
-    let entry = TcpFlow {
-        moved_ns: if p.advances { now() } else { 0 },
-        m_seq: p.seq_end,
-        c_ack: 0,
-        c_seq,
-        m_ack,
-        first_c_seq,
-        flags,
-    };
-    maps::tcp_flow_insert(&key, &entry);
+    // SAFETY: flow is the map's value for this key, valid for the program's run.
+    let flags = unsafe { (*flow).flags };
+    if flags & tcp_flow::RESETTING != 0 && !p.is_syn_only && !p.is_rst {
+        return if p.has_ack {
+            reflect_rst(&ctx, ifindex, &p)
+        } else {
+            TC_ACT_SHOT
+        };
+    }
+    seen(&key, flow, &p, Sender::Machine);
     TCX_NEXT
 }
 
-/// Runs at TC egress (Order::Last) of a tracked tap: observes TCP segments
-/// entering the machine from callers (public port, private net, or host).
+/// Runs at TC egress (Order::Last) of a watched tap, on what enters the
+/// machine, whoever sent it.
 pub fn to_machine(ctx: TcContext) -> i32 {
     let Some(p) = parse(&ctx) else {
         return TCX_NEXT;
     };
-    let ifindex = packet::fields(&ctx).ifindex;
     let key = TcpFlowKey {
         machine: p.ip.destination,
         caller: p.ip.source,
         machine_port: p.tcp.destination,
         caller_port: p.tcp.source,
-        tap: ifindex,
+        tap: packet::fields(&ctx).ifindex,
     };
-    if let Some(ptr) = maps::tcp_flow_mut(&key) {
-        // SAFETY: ptr points to the map value for this key, valid for the program's run.
-        let mut st = unsafe { *ptr };
-        if st.flags & tcp_flow::RESETTING != 0 && !p.is_syn_only {
-            return TCX_NEXT;
+    match maps::tcp_flow(&key) {
+        Some(flow) => seen(&key, flow, &p, Sender::Caller),
+        None => opened(&key, &p, Sender::Caller),
+    }
+    TCX_NEXT
+}
+
+/// The first packet seen of a connection. One opened before the tap was
+/// watched is noted once something new is sent on it: until then every point
+/// has it as it is, however often its ends probe each other.
+#[inline(always)]
+fn opened(key: &TcpFlowKey, p: &Parsed, from: Sender) {
+    if p.is_rst || !p.advances {
+        return;
+    }
+    let at = now();
+    let mut end = TcpEnd {
+        seq: p.seq_end,
+        ack: 0,
+        flags: tcp_end::SENT,
+    };
+    if p.has_ack {
+        end.ack = p.ack;
+        end.flags |= tcp_end::ACKED;
+    }
+    if p.is_fin {
+        end.flags |= tcp_end::FIN;
+    }
+    let none = TcpEnd {
+        seq: 0,
+        ack: 0,
+        flags: 0,
+    };
+    let (machine, caller) = match from {
+        Sender::Machine => (end, none),
+        Sender::Caller => (none, end),
+    };
+    let flow = TcpFlow {
+        began_ns: if p.is_syn_only { at } else { 0 },
+        moved_ns: at,
+        machine,
+        caller,
+        flags: if p.is_syn_only { tcp_flow::SAW_SYN } else { 0 },
+        _pad: 0,
+    };
+    maps::tcp_flow_insert(key, &flow);
+}
+
+/// A later packet of a connection.
+#[inline(always)]
+fn seen(key: &TcpFlowKey, flow: *mut TcpFlow, p: &Parsed, from: Sender) {
+    // SAFETY: flow is the map's value for this key, valid for the program's run; each end is written by one direction.
+    let (flags, began, machine, caller) =
+        unsafe { ((*flow).flags, (*flow).began_ns, (*flow).machine, (*flow).caller) };
+    let (mine, theirs) = match from {
+        Sender::Machine => (machine, caller),
+        Sender::Caller => (caller, machine),
+    };
+    let over = flags & (tcp_flow::RESETTING | tcp_flow::ENDED) != 0;
+    if p.is_syn_only {
+        if !over
+            && flags & tcp_flow::SAW_SYN != 0
+            && mine.flags == tcp_end::SENT
+            && mine.seq == p.seq_end
+        {
+            // The same SYN once more.
+            return;
         }
-        if p.is_syn_only {
-            let fresh = TcpFlow {
-                moved_ns: now(),
-                m_seq: 0,
-                c_ack: 0,
-                c_seq: p.seq_end,
-                m_ack: 0,
-                first_c_seq: 0,
-                flags: tcp_flow::SAW_SYN | tcp_flow::HAS_C,
-            };
-            // SAFETY: as above.
-            unsafe { *ptr = fresh };
-            return TCX_NEXT;
-        }
-        let mut advanced = p.is_rst;
-        if st.flags & tcp_flow::HAS_C == 0 {
-            st.c_seq = p.seq_end;
-            if st.flags & (tcp_flow::SAW_SYN | tcp_flow::HAS_M_ACK) == 0 {
-                st.first_c_seq = p.seq;
-            }
-            st.flags |= tcp_flow::HAS_C;
-            if p.advances {
-                advanced = true;
-            }
-        } else if seq_gt(p.seq_end, st.c_seq) {
-            st.c_seq = p.seq_end;
-            advanced = true;
-        }
-        if p.has_ack {
-            if st.flags & tcp_flow::HAS_C_ACK == 0 || seq_gt(p.ack, st.c_ack) {
-                st.c_ack = p.ack;
-            }
-            st.flags |= tcp_flow::HAS_C_ACK;
-            if st.flags & tcp_flow::HAS_M == 0 {
-                st.m_seq = p.ack;
-            }
-        }
-        if p.is_rst {
-            st.flags |= tcp_flow::SAW_RST;
-        }
-        if advanced {
-            st.moved_ns = now();
-        }
+        let older = flags & tcp_flow::OLDER != 0 || began <= maps::tcp_last_point(key.tap);
+        let at = now();
+        let end = TcpEnd {
+            seq: p.seq_end,
+            ack: 0,
+            flags: tcp_end::SENT,
+        };
+        let none = TcpEnd {
+            seq: 0,
+            ack: 0,
+            flags: 0,
+        };
+        let (machine, caller) = match from {
+            Sender::Machine => (end, none),
+            Sender::Caller => (none, end),
+        };
+        let fresh = TcpFlow {
+            began_ns: at,
+            moved_ns: at,
+            machine,
+            caller,
+            flags: match older {
+                true => tcp_flow::SAW_SYN | tcp_flow::OLDER,
+                false => tcp_flow::SAW_SYN,
+            },
+            _pad: 0,
+        };
         // SAFETY: as above.
-        unsafe { *ptr = st };
-        return TCX_NEXT;
+        unsafe { *flow = fresh };
+        return;
+    }
+    if over {
+        return;
     }
     if p.is_rst {
-        return TCX_NEXT;
+        // Its receiver takes a reset with the number it waits for, and no other.
+        let sent = mine.flags & tcp_end::SENT != 0;
+        let acked = theirs.flags & tcp_end::ACKED != 0;
+        if (sent && p.seq == mine.seq) || (acked && p.seq == theirs.ack) || (!sent && !acked) {
+            ended(key, flow, flags, began);
+        }
+        return;
     }
-    let mut flags = tcp_flow::HAS_C;
-    if p.is_syn_only {
-        flags |= tcp_flow::SAW_SYN;
+    let mut end = mine;
+    let mut moved = false;
+    if p.advances && (mine.flags & tcp_end::SENT == 0 || seq_gt(p.seq_end, mine.seq)) {
+        end.seq = p.seq_end;
+        end.flags |= tcp_end::SENT;
+        moved = true;
     }
-    let (c_ack, m_seq) = if p.has_ack && !p.is_syn_only {
-        flags |= tcp_flow::HAS_C_ACK;
-        (p.ack, p.ack)
-    } else {
-        (0, 0)
-    };
-    let entry = TcpFlow {
-        moved_ns: if p.advances { now() } else { 0 },
-        m_seq,
-        c_ack,
-        c_seq: p.seq_end,
-        m_ack: 0,
-        first_c_seq: if p.is_syn_only { 0 } else { p.seq },
-        flags,
-    };
-    maps::tcp_flow_insert(&key, &entry);
-    TCX_NEXT
+    if p.has_ack && (mine.flags & tcp_end::ACKED == 0 || seq_gt(p.ack, mine.ack)) {
+        end.ack = p.ack;
+        end.flags |= tcp_end::ACKED;
+        // What the machine takes only now, a point taken before does not have,
+        // though it was sent before.
+        moved |= matches!(from, Sender::Machine);
+    }
+    if p.is_fin {
+        end.flags |= tcp_end::FIN;
+    }
+    if end != mine {
+        // SAFETY: as above.
+        unsafe {
+            match from {
+                Sender::Machine => (*flow).machine = end,
+                Sender::Caller => (*flow).caller = end,
+            }
+        }
+    }
+    if end.flags & theirs.flags & tcp_end::FIN != 0
+        && end.ack == theirs.seq
+        && theirs.ack == end.seq
+    {
+        ended(key, flow, flags, began);
+    } else if moved {
+        // SAFETY: as above.
+        unsafe { (*flow).moved_ns = now() };
+    }
+}
+
+/// The connection is over. No kept point has it when it was opened after the
+/// last of them: it is forgotten then, and is kept for a rewind otherwise.
+#[inline(always)]
+fn ended(key: &TcpFlowKey, flow: *mut TcpFlow, flags: u32, began: u64) {
+    if flags & tcp_flow::SAW_SYN != 0
+        && flags & tcp_flow::OLDER == 0
+        && began > maps::tcp_last_point(key.tap)
+    {
+        maps::tcp_flow_forget(key);
+        return;
+    }
+    // SAFETY: flow is the map's value for this key, valid for the program's run.
+    unsafe {
+        (*flow).moved_ns = now();
+        (*flow).flags = flags | tcp_flow::ENDED;
+    }
 }
 
 /// Rewrites the guest's outgoing packet into a 54-byte TCP RST directed back

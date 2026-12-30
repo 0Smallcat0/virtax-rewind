@@ -114,6 +114,25 @@ async fn answers_orders_by_what_it_holds_and_stops() {
         vmm.resume(ResumeRequest::default()).await,
         Code::FailedPrecondition,
     );
+    let send = vec![
+        TapFrame {
+            tap: "virtax-tap0".into(),
+            frame: vec![0; 54],
+        };
+        65_536
+    ];
+    let to_many = failed(
+        vmm.resume(ResumeRequest {
+            call_off: false,
+            send,
+        })
+        .await,
+        Code::FailedPrecondition,
+    );
+    assert!(
+        failure_detail::<Unoccupied>(&to_many, "virtax.vmm.Unoccupied").is_some(),
+        "an order to run on with a frame for every connection there can be is read: {to_many:?}"
+    );
     failed(
         vmm.save(SaveRequest::default()).await,
         Code::FailedPrecondition,

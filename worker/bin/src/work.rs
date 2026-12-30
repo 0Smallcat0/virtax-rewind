@@ -715,8 +715,7 @@ struct Running {
     /// The point the machine is held still on its way back to, its disks
     /// there or maybe there and its memory not.
     halfway: Option<rewind::Halfway>,
-    /// Per-point TCP flow snapshots used to reset moved-on connections on rewind.
-    tcp_points: BTreeMap<PointId, rewind::TcpPoint>,
+    tcp: rewind::tcp::Tcp,
     /// It went, in place, to a point of another machine: it is told what it
     /// is as one started from such a point is.
     of_another: bool,
@@ -2490,7 +2489,7 @@ fn found_running(
         told_begin: Arc::default(),
         replaced: Arc::default(),
         halfway: None,
-        tcp_points: BTreeMap::new(),
+        tcp: rewind::tcp::Tcp::default(),
         of_another: false,
     }
 }
@@ -9036,7 +9035,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 going_back,
             )) if held == *id => {
                 crate::vmm::answered_look(&running.socket);
-                let halfway = (running.halfway.as_ref()).is_some_and(rewind::Halfway::goes);
+                let went = (running.halfway.as_ref())
+                    .filter(|halfway| halfway.goes())
+                    .map(|halfway| halfway.point.clone());
                 left = going_back.filter(|_| phase == Phase::Paused);
                 if left.as_ref().is_some_and(|point| point.0.is_empty()) {
                     left = None;
@@ -9073,11 +9074,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 }
                 if left.is_none() {
                     running.halfway = None;
-                    if halfway && phase == Phase::Paused {
+                    if let Some(point) = went.filter(|_| phase == Phase::Paused) {
                         // It got there after this worker stopped waiting.
                         let state = self.parts.cluster.state();
                         if let Some(found) = state.machines.get(id) {
                             self.told_anew(id, found, boots);
+                            self.end_connections(id, found, &point).await;
                         }
                     }
                 }
@@ -9989,6 +9991,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 res?;
             }
             (Some(phase @ (Phase::Running | Phase::Paused)), _) => {
+                self.watch_connections(state, id, wanted).await;
                 if phase == Phase::Running {
                     self.alter(state, id, wanted).await;
                     self.tell(id, wanted);
@@ -10415,12 +10418,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 .orders
                 .pause(vmm::PauseRequest {})
                 .await
-                .map_err(refused("pause"))?,
-            Steer::Resume => running
-                .orders
-                .resume(vmm::ResumeRequest::default())
-                .await
-                .map_err(refused("resume"))?,
+                .map_err(refused("pause"))?
+                .into_inner(),
+            Steer::Resume => {
+                let resumed = rewind::tcp::run_on(&mut running.orders, &mut running.tcp.untold);
+                resumed.await.map_err(refused("resume"))?
+            }
             Steer::Stop { power_button } => running
                 .orders
                 .stop(vmm::StopRequest {
@@ -10428,9 +10431,10 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     why: None,
                 })
                 .await
-                .map_err(refused("stop"))?,
+                .map_err(refused("stop"))?
+                .into_inner(),
         };
-        running.phase = phase(busy.into_inner().phase)?;
+        running.phase = phase(busy.phase)?;
         Ok(())
     }
 
@@ -11494,7 +11498,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             told_begin: Arc::default(),
             replaced: Arc::default(),
             halfway: None,
-            tcp_points: BTreeMap::new(),
+            tcp: rewind::tcp::Tcp::default(),
             of_another: false,
         })
     }
@@ -11632,7 +11636,7 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 told_begin: Arc::default(),
                 replaced: Arc::default(),
                 halfway: None,
-                tcp_points: BTreeMap::new(),
+                tcp: rewind::tcp::Tcp::default(),
                 of_another: false,
             }),
             Err(error) => {
@@ -11874,8 +11878,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let memory = self.shared.parts.memory.clone();
         let points = rewind::can_still_go_to(&state, id, &held.regions);
         let kept_for_callers = held_for == HeldFor::Point && *kept == Kept::ForCallers;
-        let kept_points = kept_for_callers.then(|| points.clone());
-        let tcp_at = kept_for_callers.then(|| rewind::begin_tcp_point(&self.shared, id, &found));
+        if kept_for_callers {
+            rewind::tcp::point_taken(&self.shared, id, &found, point).await;
+        }
         let still = async {
             let saved = running
                 .orders
@@ -11928,9 +11933,6 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 return Err(error);
             }
         };
-        if let (Some(at), Some(kept_points)) = (tcp_at, kept_points) {
-            self.finish_tcp_point(id, point, &found, &kept_points, at);
-        }
         // What the worker holds is known whole once the memory is frozen: a
         // point's synced keep of it is begun now, beside the disks' freezes,
         // ahead of the syncs the storage server makes once they are frozen,

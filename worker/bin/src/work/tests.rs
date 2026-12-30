@@ -447,6 +447,7 @@ mod bounded;
 mod brought;
 mod calledoff;
 mod coming;
+mod connections;
 mod disks;
 mod environment_gone;
 mod fetched;
@@ -1273,6 +1274,11 @@ struct StartsOf {
     refusing_resume: std::sync::atomic::AtomicBool,
     /// The vmms do not take the word that a way back is called off.
     refusing_call_off: std::sync::atomic::AtomicBool,
+    /// The vmms do not resume their machine with callers to tell: the order is
+    /// larger than they read.
+    refusing_told: std::sync::atomic::AtomicBool,
+    /// How many callers each order to resume had to tell.
+    told: Mutex<Vec<usize>>,
     /// The vmms' machines end as they start, before they run, with this
     /// reason, none as a vmm of an older build gives.
     ending: Mutex<Option<Option<String>>>,
@@ -1727,9 +1733,16 @@ impl Vmm for FakeVmm {
         &self,
         request: Request<vmm::ResumeRequest>,
     ) -> Result<Response<vmm::Busy>, Status> {
+        let request = request.into_inner();
+        self.6.told.lock().unwrap().push(request.send.len());
+        if !request.send.is_empty()
+            && (self.6.refusing_told).load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(Status::out_of_range("decoded message length too large"));
+        }
         {
             let mut held = self.0.lock().unwrap();
-            if request.into_inner().call_off {
+            if request.call_off {
                 if (self.6.refusing_call_off).load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(Status::unavailable("the vmm does not answer now"));
                 }

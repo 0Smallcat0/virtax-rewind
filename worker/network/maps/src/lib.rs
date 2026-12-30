@@ -275,6 +275,7 @@ impl FlowKey {
     }
 }
 
+/// A TCP connection of a machine whose points are kept, by the tap it crosses.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TcpFlowKey {
@@ -285,26 +286,100 @@ pub struct TcpFlowKey {
     pub tap: u32,
 }
 
+/// What one end of a connection has said. Only the packets of that end write
+/// it, so that the two directions, seen on two processors, never undo each
+/// other's.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TcpFlow {
-    pub moved_ns: u64,
-    pub m_seq: u32,
-    pub c_ack: u32,
-    pub c_seq: u32,
-    pub m_ack: u32,
-    pub first_c_seq: u32,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcpEnd {
+    /// The number after the last byte it sent; none without [`tcp_end::SENT`].
+    pub seq: u32,
+    /// The last byte of the other end's it acknowledged, plus one; none
+    /// without [`tcp_end::ACKED`].
+    pub ack: u32,
     pub flags: u32,
 }
 
+/// Two times, of the kernel's monotonic clock, tell what a rewind does with a
+/// connection: whether the point has it, and whether it was used since.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TcpFlow {
+    /// When it was opened; 0 for one opened before its tap was watched.
+    pub began_ns: u64,
+    /// When an end last sent something new, or the machine took something new;
+    /// of one that is over, when that was.
+    pub moved_ns: u64,
+    pub machine: TcpEnd,
+    pub caller: TcpEnd,
+    pub flags: u32,
+    pub _pad: u32,
+}
+
+pub mod tcp_end {
+    pub const SENT: u32 = 1 << 0;
+    pub const ACKED: u32 = 1 << 1;
+    pub const FIN: u32 = 1 << 2;
+}
+
 pub mod tcp_flow {
+    /// It was seen being opened.
     pub const SAW_SYN: u32 = 1 << 0;
+    /// A rewind ended it: what the machine still sends on it is answered with
+    /// a reset.
     pub const RESETTING: u32 = 1 << 1;
-    pub const HAS_M: u32 = 1 << 2;
-    pub const HAS_C: u32 = 1 << 3;
-    pub const HAS_M_ACK: u32 = 1 << 4;
-    pub const HAS_C_ACK: u32 = 1 << 5;
-    pub const SAW_RST: u32 = 1 << 6;
+    /// Its two ends closed it, or one reset it.
+    pub const ENDED: u32 = 1 << 2;
+    /// A kept point may have an earlier connection between the same ports.
+    pub const OLDER: u32 = 1 << 3;
+}
+
+/// A point of the machine behind a tap; [`TcpPointKey::LATEST`] stands for the
+/// last of them that is kept.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TcpPointKey {
+    pub point: u64,
+    pub tap: u32,
+    pub _pad: u32,
+}
+
+impl TcpPointKey {
+    const LATEST: u64 = 0;
+
+    /// The entry of the point named `point`.
+    #[must_use]
+    pub const fn of(tap: u32, point: &str) -> Self {
+        // FNV-1a: the same in every build, as the map outlives the worker.
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let (bytes, mut at) = (point.as_bytes(), 0);
+        while at < bytes.len() {
+            hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0100_0000_01b3);
+            at += 1;
+        }
+        if hash == Self::LATEST {
+            hash = 1;
+        }
+        Self {
+            point: hash,
+            tap,
+            _pad: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn latest(tap: u32) -> Self {
+        Self {
+            point: Self::LATEST,
+            tap,
+            _pad: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_latest(&self) -> bool {
+        self.point == Self::LATEST
+    }
 }
 
 #[repr(C)]
@@ -488,9 +563,11 @@ pub mod names {
     /// On a worker: the blocks of the ranges of its own configuration whose
     /// answers leave from the workers; no answer leaves under another.
     pub const ANSWERED_FROM: &str = "VIRTAX_ANSWERED_FROM";
-    /// On a worker: TCP flows crossing taps of machines with kept points,
-    /// used to reset moved-on connections on rewind.
+    /// On a worker: the TCP connections across the taps of machines that can
+    /// go back to a point.
     pub const TCP_FLOWS: &str = "VIRTAX_TCP_FLOWS";
+    /// On a worker: when each point those machines can go back to was taken.
+    pub const TCP_POINTS: &str = "VIRTAX_TCP_POINTS";
 }
 
 /// What an address of [`names::NODES`] is, one bit each: the map says both
@@ -520,6 +597,7 @@ pub mod most {
     /// Every port of both protocols a single node's address may give out.
     pub const SINGLE_NODE_PORTS: u32 = 131_072;
     pub const TCP_FLOWS: u32 = 65_536;
+    pub const TCP_POINTS: u32 = 65_536;
 }
 
 pub mod reason {
@@ -658,7 +736,7 @@ pub struct Trace {
 mod user {
     use super::{
         Back, Blocks, Config, Egress, Fabric, FlowKey, Host, Left, Net, Pointed, PortKey, Public,
-        Range, Scoped, SingleNodeConfig, Tap, TcpFlow, TcpFlowKey, Through, Trace,
+        Range, Scoped, SingleNodeConfig, Tap, TcpFlow, TcpFlowKey, TcpPointKey, Through, Trace,
     };
 
     macro_rules! pod {
@@ -688,6 +766,7 @@ mod user {
         Range,
         SingleNodeConfig,
         TcpFlowKey,
-        TcpFlow
+        TcpFlow,
+        TcpPointKey
     );
 }

@@ -1863,17 +1863,6 @@ impl Vm {
     /// Lets a paused machine's processors run again, once each block whose
     /// link went down meanwhile is joined again; the names of those that
     /// cannot be had back, and the machine stays paused.
-    /// Injects raw Ethernet frames onto the host's side of the matching taps
-    /// while the machine is paused (vhost-net detached).
-    pub fn send_on_taps(&self, frames: &[crate::proto::TapFrame]) {
-        let root = lock(&self.root);
-        for frame in frames {
-            if let Err(error) = root.send_on_tap(&frame.tap, &frame.frame) {
-                tracing::warn!(tap = %frame.tap, %error, "cannot inject a frame on the tap");
-            }
-        }
-    }
-
     pub fn resume(&self) -> Result<(), Vec<String>> {
         self.maker.joins.let_go();
         let lost = {
@@ -1902,6 +1891,24 @@ impl Vm {
         self.processors.resume();
         self.running.set(true);
         Ok(())
+    }
+
+    /// Sends each of `frames` as from the machine, on its tap. One that cannot
+    /// be sent is left out: what it says, its receiver learns as it next asks.
+    pub fn send_on_taps(&self, frames: &[crate::proto::TapFrame]) {
+        let mut unsent = 0;
+        let mut last = None;
+        for frame in frames {
+            // The machine runs, and reaches its devices between two of them.
+            let sent = lock(&self.root).send_on_tap(&frame.tap, &frame.frame);
+            if let Err(error) = sent {
+                unsent += 1;
+                last = Some(error);
+            }
+        }
+        if let Some(error) = last {
+            tracing::warn!(unsent, of = frames.len(), %error, "frames are not sent for the machine");
+        }
     }
 
     /// Runs `with` on the machine and each of its processors, held: only

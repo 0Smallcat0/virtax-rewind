@@ -1555,13 +1555,11 @@ impl vmm_server::Vmm for Orders {
             let (Phase::Paused, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
             };
-            if !send.is_empty() {
-                vm.send_on_taps(&send);
-            }
             if let Err(lost) = vm.resume() {
                 shared.publish(&holding);
                 return Err(blocks_lost(&lost));
             }
+            vm.send_on_taps(&send);
             held.phase = Phase::Running;
             let reply = busy(held);
             shared.publish(&holding);

@@ -11,6 +11,11 @@ use virtax_vmm::storage::Storage;
 use virtax_vmm::vmm_server::VmmServer;
 use virtax_vmm::{CLOSING, ENDING, SHUTTING};
 
+/// The largest message with an order. A machine that goes back to a point ends every connection used since, and the
+/// frames that tell its callers come with the order to run on: one of some 80 bytes for each of up to 65,536
+/// connections (`TCP_FLOWS` in `worker/network/maps`), which is more than a call between nodes may carry.
+const LARGEST_ORDER: usize = 16 << 20;
+
 #[derive(Parser)]
 struct Flags {
     #[arg(long)]
@@ -106,7 +111,7 @@ async fn run(
     };
     let served = virtax_program::serve_unix(
         Server::builder().add_service(layer.layer(virtax_program::passed::CutIsFailure(
-            VmmServer::new(orders.clone()),
+            VmmServer::new(orders.clone()).max_decoding_message_size(LARGEST_ORDER),
         ))),
         &flags.orders,
         stop.clone(),
