@@ -205,7 +205,7 @@ others. `e98415014aca` is
 | Never going back | 5 of 5 | 0.1 to 4.7 s, among 4,659 to 9,264 false crashes in 10 s |
 | Rewind when needed, without looking at the edges | 0 of 5 | 10 s each |
 
-## Mainline, and what was not found
+## Known bugs it did not find
 
 The lists of fixes to look for were made by hand from the public history of
 [squashfs](rewind-ci/fuzz/linux/fixes.txt) and of
@@ -232,11 +232,31 @@ lwIP they are
 [`56b29f8bcfae`](https://github.com/lwip-tcpip/lwip/commit/56b29f8bcfae),
 [`8e92e1185f71`](https://github.com/lwip-tcpip/lwip/commit/8e92e1185f71).
 
-The same fuzzer went on to
-[mainline of Linux](https://github.com/torvalds/linux/commit/ec4bfec84a86). Each
-row is campaigns that ended without a crash or a hang, one processor each and
-always rewinding. They ran on earlier commits: `4c322aca5`, `921dcac89` and
-`a3094f297`.
+## New bugs
+
+**A new bug in erofs, on [mainline Linux](https://github.com/torvalds/linux/commit/ec4bfec84a86).**
+[Seed 54](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52440544536) met it at input 1,788,515, after 3.7 hours: the kernel
+reads past the end of a metadata page. The input ended the same way in a machine
+started for it. [The folder of the find](results/fuzz-erofs-52440544536) has the
+kernel's report, what the input changes and this replay. In
+[a second run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52485982652), one of nine seeds with 3.5 hours each
+[met it again](results/fuzz-erofs-52485982652/seed-102/found.txt) after 1.1 hours.
+The [patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)
+was sent on 30 December 2026 and is not reviewed yet. With it the kernel mounts
+and reads that image 1,500 times without a report. Without it the report comes in
+one of the first three times.
+
+**Five bugs in current lwIP.** [One run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52389663011) on commit
+[`af676ca4fc19`](https://github.com/lwip-tcpip/lwip/commit/af676ca4fc19) had three
+seeds of 4 hours each and 60,362,752 inputs. It kept 22 crashes at 8 places in the
+code, and they come from five bugs. The maintainers got the cause and a patch for
+each on 30 December 2026. The details are held back here because the bugs are not
+mended yet.
+
+**Where nothing was found.** On the same Linux, each row is campaigns that ended
+without a crash or a hang, one processor each and always rewinding. All the runs
+on current code were made on earlier commits of this repository, which their pages
+name.
 
 | What reads the disk | Seeds | Inputs | Hours | Edges reached, of all | Run |
 | --- | ---: | ---: | ---: | ---: | --- |

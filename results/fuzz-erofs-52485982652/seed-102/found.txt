@@ -1,0 +1,26 @@
+run https://github.com/0Smallcat0/virtax-rewind/actions/runs/52485982652
+seed 102
+input 342,442
+after 3,953.1 s
+the kernel said: KASAN: use-after-free in z_erofs_map_blocks_iter
+where:
+  ffffffff81840fd9 z_erofs_map_blocks_iter+0x1049
+  ffffffff81846bcf z_erofs_pcluster_readmore+0x46f
+  ffffffff81845bf6 z_erofs_readahead+0x136
+  ffffffff81232553 read_pages+0xe3
+  ffffffff812323d5 page_cache_ra_unbounded+0x395
+  ffffffff8123380b page_cache_sync_ra+0x5db
+  ffffffff8121ccd8 filemap_get_pages+0x2e8
+  ffffffff8121c2f5 filemap_read+0x2b5
+  ffffffff81835f38 erofs_file_read_iter+0x1e8
+  ffffffff812fa11b __kernel_read+0x32b
+  ffffffff812fa347 kernel_read+0x77
+  ffffffff81e4c3de fuzz_visit+0x1de
+  ffffffff81e4c4b6 fuzz_visit+0x2b6
+  ffffffff81e4c4b6 fuzz_visit+0x2b6
+  ffffffff81e4c4b6 fuzz_visit+0x2b6
+  ffffffff81e4c1ef fuzz_input+0x4f
+
+the same input in a machine started for it: crash
+the kernel said: KASAN: use-after-free in z_erofs_map_blocks_iter
+where: the same 16 addresses

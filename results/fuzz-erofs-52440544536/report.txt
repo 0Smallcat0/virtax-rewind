@@ -1,0 +1,25 @@
+BUG: KASAN: use-after-free in z_erofs_map_blocks_iter (fs/erofs/zmap.c:553 fs/erofs/zmap.c:780)
+Read of size 4 at addr ffff888003f98000 by task dd/67
+CPU: 0 UID: 0 PID: 67 Comm: dd Not tainted 7.4.0 #1 PREEMPTLAZY
+Call Trace:
+  <TASK>
+  dump_stack_lvl (lib/dump_stack.c:94 lib/dump_stack.c:120)
+  print_report (mm/kasan/report.c:378 mm/kasan/report.c:482)
+  kasan_report (mm/kasan/report.c:595)
+  __asan_report_load4_noabort (mm/kasan/report_generic.c:380 (discriminator 1))
+  z_erofs_map_blocks_iter (fs/erofs/zmap.c:553 fs/erofs/zmap.c:780)
+  z_erofs_pcluster_readmore (fs/erofs/zdata.c:1822)
+  z_erofs_readahead (fs/erofs/zdata.c:1902)
+  read_pages (mm/readahead.c:174)
+  page_cache_ra_unbounded (mm/readahead.c:315)
+  do_page_cache_ra (mm/readahead.c:348)
+  page_cache_sync_ra (mm/readahead.c:638)
+  filemap_get_pages (mm/filemap.c:2764)
+  filemap_read (mm/filemap.c:2874)
+  erofs_file_read_iter (fs/erofs/data.c:469)
+  vfs_read (fs/read_write.c:478 fs/read_write.c:559)
+  ksys_read (fs/read_write.c:701)
+  __x64_sys_read (fs/read_write.c:710 fs/read_write.c:708 fs/read_write.c:708)
+  x64_sys_call (./arch/x86/include/generated/asm/syscalls_64.h:1)
+  do_syscall_64 (arch/x86/entry/syscall_64.c:61 arch/x86/entry/syscall_64.c:89)
+  entry_SYSCALL_64_after_hwframe (arch/x86/entry/entry_64.S:121)

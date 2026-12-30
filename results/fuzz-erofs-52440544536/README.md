@@ -1,0 +1,24 @@
+# A read past a page in erofs, on mainline Linux
+
+[seed-54](seed-54/found.txt) found it at input 1,788,515, after 3.7 hours. In
+[another run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52485982652)
+[seed 102](../fuzz-erofs-52485982652/seed-102/found.txt) met it again at input
+342,442, after 1.1 hours. Both times the same input ended the same way in a
+machine started for it. The kernel is
+[`ec4bfec84a86`](https://github.com/torvalds/linux/commit/ec4bfec84a86) with KASAN.
+
+What the input changes: a compressed file whose list of extents has 4-byte
+records. In front of such a list stands the disk address where the data
+starts. The input makes that address all ones. The kernel takes this value to
+mean 8-byte records, so it reads four bytes more than each record has. For the last
+record of a metadata page these four bytes lie in the next page.
+
+[report.txt](report.txt) is the kernel's full report for the input of seed 54, mounted
+and read by hand in a guest without the fuzzer. Lines the kernel marks as
+uncertain are left out.
+
+The [patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)
+goes by the size of the records. It was sent on 30 December 2026 and is not
+reviewed yet. The disk image went to the maintainers alone, as the
+[kernel's rules](https://docs.kernel.org/process/security-bugs.html) ask for a
+reproducer.
