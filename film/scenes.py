@@ -285,8 +285,8 @@ def new():
         "seconds": 5.5,
         "middle": True,
         "card": [
-            (54, "text", "The fuzzer found one new bug in mainline Linux, four in lwIP."),
-            (54, "text", "All reported, with patches."),
+            (54, "text", "The fuzzer found unfixed bugs in mainline Linux and lwIP."),
+            (54, "text", "All reported. Of two fixes for Linux, its maintainer preferred ours."),
         ],
     }
 
