@@ -14,7 +14,9 @@ $ vx machine rewind $M $POINT
 The machine mch_1dff87875f8652d6d3f1 is back at the point pnt_eb2b488493f26ce015f8. It was held still for 12.1 ms.
 ```
 
-`capture` returns before the point is taken, so wait for the point before you go on.
+`$M` is the id of a running machine, made as in Virtax's
+[quickstart](https://docs.virtax.dev/quickstart.md). `capture` returns before the
+point is taken, so wait for the point before you go on.
 [Watch it, or run it in a fork with one command](#see-it).
 
 [Virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25) goes back to a
@@ -86,7 +88,7 @@ works with `vx` alone. It takes about 18 minutes, most of them the build.
 | --- | --- |
 | Id, name, address, public ports, console, VMM process | The same ones. They are never let go. |
 | Disks, memory, running programs, devices | As at the point. |
-| Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. |
+| Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. Timers go on from where they were at the point. |
 | Open TCP connections | One that was idle since the point goes on, and so do those inside the machine. One used or opened since is [reset on both ends](REWIND.md#tcp-connections), whether its caller sends or waits. Listening sockets take new ones at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52669147840)). |
 | Points | All of them stay. The machine can go to any point of its own that is kept, an earlier one and then a later one again, and to those of the other machines of its tree. |
 | Whatever cannot go back | Is refused with a sentence that says why, and the machine runs on. |
@@ -154,7 +156,8 @@ describe each in full, with [what went wrong on the way](SESSION.md#what-went-wr
 ### What happens without a step
 
 Each of 26 runs builds Virtax with [one step taken out](rewind-ci/mutate.py), and
-the proof that should notice fails. Without [the record on the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580543655)
+the proof that should notice fails. Such a run is green when the proof failed as it
+should, and its log ends in `PROVED mutant` with the name of the step. Without [the record on the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580543655)
 the disks are not the point's. Without [the wait for reads and writes under way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52585523387)
 an old read lands in the memory in the first round. Without
 [the VMM's note that a rewind has begun](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52580585910)
@@ -180,7 +183,8 @@ the median of five seeds, each on a runner of its own.
 | Run | [run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52477205809), [raw files](results/fuzz-linux-52477205809) | [run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52477200748), [raw files](results/fuzz-lwip-52477200748) |
 
 One of the Linux bugs is [CVE-2024-26982](https://nvd.nist.gov/vuln/detail/CVE-2024-26982).
-[FUZZER.md](FUZZER.md) has every bug with its fix, where the time goes, and
+In a fork, `gh workflow run rewind.yml -R YOU/virtax-rewind -f proof=fuzz -f host=ubuntu-26.04 -f filter="linux seed=2 seconds=300"`
+runs one seed of it in about 16 minutes. [FUZZER.md](FUZZER.md) has every bug with its fix, where the time goes, and
 [how much to believe](FUZZER.md#how-much-to-believe).
 
 ## What it does not do
@@ -189,9 +193,9 @@ One of the Linux bugs is [CVE-2024-26982](https://nvd.nist.gov/vuln/detail/CVE-2
   stopped and started, and to another machine's with over 512 MiB of memory or
   64 MiB of a disk between them, the machine
   [is started](REWIND.md#a-point-it-cannot-go-to-in-place). It keeps its id,
-  address and ports, but the VMM process is new and open connections are cut. So
-  it is past 32 layers of memory for all but the newest 16 points, and for
-  machines with firmware or with room for more memory or processors.
+  address and ports, but the VMM process is new and open connections are cut. The
+  same holds for machines with firmware or with room for more memory or processors.
+  Once a machine's memory has 32 layers, it holds for all but its newest 16 points.
 - **Only on x86-64, and only with the disks and nets of the point.** On another
   architecture, or with another disk plugged in, a rewind is refused.
 - **Every server of the cluster has to run this build.** v0.1.25 does not know
@@ -213,22 +217,32 @@ are kept as an artifact. The [workflow](.github/workflows/rewind.yml) clears dis
 and changes the network of its runner, so use a disposable one.
 
 For a server of your own, take a disposable x86-64 one with Ubuntu 26.04, KVM,
-50 GB of free disk, `sudo` without a password, `jq` and a signed-in `gh`. `RUN` is
-the number of your fork's `machine-demo` run. Its programs are kept for seven days.
+50 GB of free disk and `sudo` without a password. Install the tools and sign in to
+GitHub first:
 
 ```sh
-git clone https://github.com/YOU/virtax-rewind && cd virtax-rewind
+sudo apt-get update && sudo apt-get install -y jq unzip zstd gcc rustup gh && gh auth login
+```
+
+Then set `YOU` to your GitHub name and `RUN` to the number of your fork's
+`machine-demo` run, and paste the rest. That run's programs are kept for seven days.
+
+```sh
+YOU=... RUN=...
+git clone https://github.com/$YOU/virtax-rewind && cd virtax-rewind
 source rewind-ci/caller.sh        # a caller outside the server, in a network namespace
 bash rewind-ci/one-server.sh      # installs Virtax 0.1.25 as a cluster of one
 curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
-gh run download RUN -R YOU/virtax-rewind -n programs -D programs
+gh run download $RUN -R $YOU/virtax-rewind -n programs -D programs
 bash rewind-ci/ours.sh programs   # puts this tree's programs in
 export PATH="$HOME/.local/bin:$PATH" VIRTAX_API="$ADDR" VIRTAX_API_KEY="$(cat ~/one/.virtax-state/api-key)"
 CALL="sudo ip netns exec caller curl" bash rewind-ci/demo.sh
 ```
 
-It has to be 0.1.25: a cluster of the newer 0.1.26 has rules these programs do not
-know. `bash rewind-ci/build.sh programs` builds the programs instead.
+`one-server.sh` installs 0.1.25. Do not upgrade it: a cluster of the newer 0.1.26 has
+rules these programs do not know. `ours.sh` builds the host module again if your
+kernel is not the runner's, which takes about a minute. To build all programs
+yourself, run `bash rewind-ci/build.sh programs` in place of the download.
 
 ## Licence
 
