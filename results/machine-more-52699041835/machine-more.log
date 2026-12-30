@@ -1,0 +1,53 @@
+│ Waiting for the disk dsk_45ca9ad90ff57fb43b12…
+The disk dsk_45ca9ad90ff57fb43b12 is ready.
+│ Waiting for the machine mch_0522a90045e654114bd6 to be running…
+          ID: mch_0522a90045e654114bd6
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 1 GiB of at most 1 GiB
+     Devices: boot  block  dsk_45ca9ad90ff57fb43b12
+              eth0  net  net_dfb60cf7b1d588b36875  10.64.0.2  out: everything
+     Command: sh -c cat >/send.sh <<"END"\x0a#!/bin/sh\x0awhile read -r line && [ "${#line}" -gt 1 ]; do :; done\x0aprintf "HTTP/1.0 200 OK\r\n\r\n"\x0aexec cat /www/big\x0aEND\x0a    chmod +x /send.sh; mkdir -p /www; (exec nc -lk -p 8081 -e /send.sh) &\x0a    exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+== two rewinds at the same moment, 10 times
+│ Waiting for the point pnt_7ce5d342990074ad7253…
+│ Waiting for the point pnt_170fb49e4d742b7462f3…
+round 1: carried out: ab; disk and memory are both of point a
+round 2: carried out: ab; disk and memory are both of point b
+round 3: carried out: ab; disk and memory are both of point b
+round 4: carried out: ab; disk and memory are both of point a
+round 5: carried out: ab; disk and memory are both of point b
+round 6: carried out: ab; disk and memory are both of point b
+round 7: carried out: ab; disk and memory are both of point a
+round 8: carried out: ab; disk and memory are both of point a
+round 9: carried out: ab; disk and memory are both of point a
+round 10: carried out: ab; disk and memory are both of point b
+10 of 10: the disk and the memory are of the same point (a 5 times, b 5 times)
+== a timer goes on from the point, 3 times
+│ Waiting for the point pnt_d7be31b199f0a50b186a…
+round 1: of 20 s, 3027 ms were over when the point was ordered; it rang 16984 ms after a rewind that came 10030 ms after the point; the clock is right
+│ Waiting for the point pnt_4d8ed6f6e634b54ca84f…
+round 2: of 20 s, 3023 ms were over when the point was ordered; it rang 17133 ms after a rewind that came 10023 ms after the point; the clock is right
+│ Waiting for the point pnt_afcf73f98e3de952ae7a…
+round 3: of 20 s, 3023 ms were over when the point was ordered; it rang 16995 ms after a rewind that came 10022 ms after the point; the clock is right
+== a download cut off by a rewind
+│ Waiting for the point pnt_4daa1b259b3045e37eaf…
+length, round 1: curl ended with 56 after 43834824 of 209715200 bytes, 5 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+length, round 2: curl ended with 56 after 54243952 of 209715200 bytes, 519 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+length, round 3: curl ended with 56 after 45105320 of 209715200 bytes, 13 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+length, round 4: curl ended with 56 after 47669836 of 209715200 bytes, 20 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+length, round 5: curl ended with 56 after 50551640 of 209715200 bytes, 19 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+close, round 1: curl ended with 56 after 53953780 of 209715200 bytes, 512 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+close, round 2: curl ended with 56 after 44976468 of 209715200 bytes, 25 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+close, round 3: curl ended with 56 after 48371252 of 209715200 bytes, 24 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+close, round 4: curl ended with 56 after 51985824 of 209715200 bytes, 13 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+close, round 5: curl ended with 56 after 45925408 of 209715200 bytes, 26 ms after the rewind: curl: (56) Recv failure: Connection reset by peer
+the VMM 7710 is this tree's
+the VMM 7719 is this tree's
+the VMM 7795 is this tree's
+PROVED machine-more

@@ -1,0 +1,96 @@
+│ Waiting for the disk dsk_a3434da8954a4f20d23c…
+The disk dsk_a3434da8954a4f20d23c is ready.
+│ Waiting for the machine mch_95c1842be56f8417b3bb to be running…
+Wrote 965.9 KiB to /tcp-server.
+M=mch_95c1842be56f8417b3bb at 198.51.100.1:32149
+== keepalives
+│ Waiting for the point pnt_a8968c88513593e711c0…
+│ Waiting for the point pnt_a8eae90c1b443beef33b…
+│ Waiting for the point pnt_1d09782f918b003c9933…
+keepalives: both connections live on after three points, three rewinds and 24 s of probes
+keepalives: probed: reset after 16.07 ms
+keepalives: owed: reset after 24.62 ms
+keepalives: holds
+== between
+│ Waiting for the point pnt_118206f4083de2d3f9fa…
+│ Waiting for the point pnt_566756760da01ee85767…
+between: held: reset after 15.87 ms
+between: holds
+== outward
+│ Waiting for the point pnt_f02d92b822bbf36dfbaf…
+outward: used: reset after 15.35 ms
+outward: holds
+== restarted
+│ Waiting for the point pnt_36d7c19e7d615337d2e9…
+restarted: used: reset after 17.74 ms
+restarted: waits: reset after 13.69 ms
+restarted: holds
+== interrupted
+│ Waiting for the point pnt_853d741f88f99cd090c8…
+interrupted: used: reset after 3.31 ms
+interrupted: round 1, killed after 0.067 s: the machine is interrupted
+interrupted: used: reset after 3.39 ms
+interrupted: round 2, killed after 0.041 s: the machine is interrupted
+interrupted: used: reset after 6.52 ms
+interrupted: round 3, killed after 0.050 s: the machine is interrupted
+interrupted: used: reset after 3.24 ms
+interrupted: round 4, killed after 0.055 s: the machine is interrupted
+interrupted: used: reset after 3.2 ms
+interrupted: round 5, killed after 0.049 s: the machine is interrupted
+interrupted: round 6, killed after 0.033 s: the machine is after-6
+interrupted: used: reset after 3.42 ms
+interrupted: round 7, killed after 0.019 s: the machine is interrupted
+interrupted: used: reset after 3.62 ms
+interrupted: round 8, killed after 0.043 s: the machine is interrupted
+interrupted: used: reset after 3.51 ms
+interrupted: round 9, killed after 0.078 s: the machine is interrupted
+interrupted: used: reset after 3.22 ms
+interrupted: round 10, killed after 0.067 s: the machine is interrupted
+interrupted: used: reset after 3.32 ms
+interrupted: round 11, killed after 0.055 s: the machine is interrupted
+interrupted: used: reset after 3.31 ms
+interrupted: round 12, killed after 0.001 s: the machine is interrupted
+interrupted: used: reset after 3.41 ms
+interrupted: round 13, killed after 0.014 s: the machine is interrupted
+interrupted: used: reset after 3.44 ms
+interrupted: round 14, killed after 0.070 s: the machine is interrupted
+interrupted: used: reset after 3.53 ms
+interrupted: round 15, killed after 0.065 s: the machine is interrupted
+interrupted: used: reset after 3.53 ms
+interrupted: round 16, killed after 0.017 s: the machine is interrupted
+interrupted: used: reset after 3.37 ms
+interrupted: round 17, killed after 0.072 s: the machine is interrupted
+interrupted: used: reset after 3.26 ms
+interrupted: round 18, killed after 0.044 s: the machine is interrupted
+interrupted: used: reset after 3.4 ms
+interrupted: round 19, killed after 0.025 s: the machine is interrupted
+interrupted: used: reset after 3.13 ms
+interrupted: round 20, killed after 0.013 s: the machine is interrupted
+interrupted: 19 went back and had reset their callers, 1 never set out and had not
+interrupted: holds
+== forgotten
+forgotten: watched by 2 programs with points, by none without
+forgotten: holds
+== busy
+│ Waiting for the point pnt_f6a8599aaa48e1949172…
+│ Waiting for the point pnt_ae2620ded785a54f385d…
+│ Waiting for the point pnt_0f310334350f740ac9c4…
+│ Waiting for the point pnt_9ceb80fa81dce61706ab…
+│ Waiting for the point pnt_f069b5cfa96a41b7232f…
+│ Waiting for the point pnt_0f27cc249d228686a451…
+busy: the longest wait over a capture, with few connections: 19.14 14.97 12.39 13.75 13.49 ms, median 13.75
+busy: 120000 connections sent since the point
+│ Waiting for the point pnt_242788fe439f12aefa68…
+│ Waiting for the point pnt_a84ec3752da04b05edd3…
+│ Waiting for the point pnt_500f70140722b8d9b23f…
+│ Waiting for the point pnt_4f6d215940df120861c2…
+│ Waiting for the point pnt_dc226f632ad006aab3e8…
+busy: the longest wait over a capture, with that many: 11.67 12.05 11.69 18.11 12.16 ms, median 12.05
+busy: waits: reset after 484.55 ms
+busy: used: reset after 736.25 ms
+busy: 65218 connections were ended by that rewind
+busy: holds
+the VMM 7600 is this tree's
+the VMM 7610 is this tree's
+the VMM 7689 is this tree's
+PROVED machine-tcp-cases

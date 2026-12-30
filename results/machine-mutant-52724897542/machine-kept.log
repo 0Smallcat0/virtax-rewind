@@ -1,0 +1,35 @@
+/usr/bin/x86_64-linux-gnu-ld.bfd: /usr/lib/gcc/x86_64-linux-gnu/15/../../../x86_64-linux-gnu/libcrypto.a(libcrypto-lib-dso_dlfcn.o): in function `dlfcn_globallookup':
+(.text+0x1c): warning: Using 'dlopen' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+/usr/bin/x86_64-linux-gnu-ld.bfd: /usr/lib/gcc/x86_64-linux-gnu/15/../../../x86_64-linux-gnu/libcrypto.a(libcrypto-lib-bio_addr.o): in function `BIO_lookup_ex':
+(.text+0xe64): warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+/usr/bin/x86_64-linux-gnu-ld.bfd: /usr/lib/gcc/x86_64-linux-gnu/15/../../../x86_64-linux-gnu/libcrypto.a(libcrypto-lib-bio_sock.o): in function `BIO_gethostbyname':
+(.text+0x75): warning: Using 'gethostbyname' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+[Service]
+Environment=VIRTAX_LOG=debug
+│ Waiting for the disk dsk_62ef709267b732c65325…
+The disk dsk_62ef709267b732c65325 is ready.
+│ Waiting for the disk dsk_b0f4e2bd7592a4bc1e3b…
+The disk dsk_b0f4e2bd7592a4bc1e3b is ready.
+│ Waiting for the machine mch_58da248a909b77d9d283 to be running…
+Wrote 7.3 MiB to /blocks.
+the disks are at rest: 3074 lines of hashes, 70f7924a70949d0d83dd2459e84a810e9d68a50e1343ac5f33f8000e492b5dc9  -
+│ Waiting for the point pnt_98635cb889c3c9107afa…
+the disks are at rest: 3074 lines of hashes, 1b8dc4217be944043cc718e21be8e1d4ffb55a85848bdda1ded90fb85fe45387  -
+│ Waiting for the point pnt_cf2351c61901a93e787c…
+the disks are at rest: 3074 lines of hashes, f5a29ff5226d185427ad8f6baae03436a9a7337301879d93229406b3fe384678  -
+│ Waiting for the point pnt_7898a9b0e3accbcd66ec…
+the disks are at rest: 3074 lines of hashes, a35bca256eb3564f52c88bc60b8dc4c598640b6a25956f0ffd2d0855f8b685c5  -
+│ Waiting for the point pnt_fa935e54ad605ad9b52a…
+the disks are at rest: 3074 lines of hashes, 10edc1fbab224a3ab2045114dded72474522f5451314106448a9823f469fe7b9  -
+│ Waiting for the point pnt_2a76d606dd7001dd0260…
+== to the last point, and to the second
+to the last: every block and the memory are those of point 5
+to an earlier one: every block and the memory are those of point 2
+== the log of the live layer written over 24 times
+8 checkpoints written; 1536 MiB written, and the pool holds 192 MiB more
+with the storage server killed: every block and the memory are what they were
+with the storage server restarted: every block and the memory are what they were
+== the points that were passed over are removed
+the pool holds 4608 MiB
+not so in time: back
+FAILED: the room of the passed over layers does not come back: the pool holds 4416 MiB of 4608

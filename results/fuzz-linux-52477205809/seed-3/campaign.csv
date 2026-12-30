@@ -1,3 +1,0 @@
-name,seed,executions,seconds,per_second,first_seconds,first_per_second,edges,of,corpus,choose_us,back_us,run_us,faults_us,guest_us,read_us,clear_us,judge_us,rest_us,faults,exits,longest_us,pages,copied,hangs,hung_seconds,ended_per_second,first_ended_per_second,lost
-linux-release-rewind-3,3,311431,1200.003,260,10.0,844,452,761,697,1.1,1202.7,2645.4,255.2,2390.2,0.8,0.0,2.6,0.7,4.3,10.7,78431,649.4,649.2,84,16.737,263,1003,0
-linux-release-start-3,3,283686,16000.048,18,10.1,25,457,761,661,1.8,2795.1,37342.9,13917.5,23425.3,2.0,16251.1,6.2,1.5,1720.6,1753.9,102527,0.0,0.0,72,72.002,18,25,0

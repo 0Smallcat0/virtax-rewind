@@ -1,0 +1,15 @@
+MemAvailable_kib 11613996 11667068
+PageTables_kib 13524 14200
+Percpu_kib 2720 2720
+SUnreclaim_kib 100560 103584
+VmallocUsed_kib 631880 631896
+storage_files 54 55
+storage_rss_kib 410292 583440
+vmm_files 10 10
+vmm_rss_kib 888 992
+worker_files 96 96
+worker_rss_kib 51016 58228
+answers_ms: all 496: median 281.1, 95th percentile 420.8; the first tenth: median 256.1, 95th percentile 382.9; the last tenth: median 307.6, 95th percentile 453.0
+held_still_us: all 496: median 72429.5, 95th percentile 96362.0; the first tenth: median 62329.0, 95th percentile 68145.0; the last tenth: median 94330.0, 95th percentile 100987.0
+disks_us: all 496: median 498.5, 95th percentile 1086.0; the first tenth: median 394.0, 95th percentile 961.0; the last tenth: median 499.0, 95th percentile 1117.0
+memory_us: all 496: median 67241.5, 95th percentile 89922.0; the first tenth: median 57401.0, 95th percentile 63652.0; the last tenth: median 87148.0, 95th percentile 94236.0

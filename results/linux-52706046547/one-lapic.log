@@ -1,0 +1,154 @@
+
+running 1 test
+the point: Mail { count: 87, errors: 0, code: 0, monotonic: 978604352, boottime: 978604399, tsc: 3945174414, wakes: 87, reads: 88, readers: [755, 737], writer: 128, wiped: 0, pairs: 0, hung: 0 }
+the point: root Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32563200, avail: 32567296, used: 32567872, position: Some(Position { next_avail: 64, next_used: 64 }) }], started_again: false })
+the point: data Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32587776, avail: 32591872, used: 32592448, position: Some(Position { next_avail: 1585, next_used: 1585 }) }], started_again: false })
+the point: work Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 5100278340, config_vector: 0, status: 15, generation: 0, queue_select: 0, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 32595968, avail: 32600064, used: 32600640, position: Some(Position { next_avail: 827, next_used: 827 }) }], started_again: false })
+the point: vsock Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4294967296, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 256, vector: 1, enabled: true, desc: 38526976, avail: 38531072, used: 38531648, position: Some(Position { next_avail: 11, next_used: 11 }) }, Queue { size: 256, vector: 2, enabled: true, desc: 38535168, avail: 38539264, used: 38539840, position: Some(Position { next_avail: 36, next_used: 36 }) }, Queue { size: 256, vector: 3, enabled: true, desc: 38543360, avail: 38547456, used: 38548032, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+the point: balloon Some(Transport { device_feature_select: 1, driver_feature_select: 1, driver_features: 4831838240, config_vector: 0, status: 15, generation: 0, queue_select: 2, queues: [Queue { size: 128, vector: 1, enabled: true, desc: 31772672, avail: 31774720, used: 31775040, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 2, enabled: true, desc: 31780864, avail: 31782912, used: 31783232, position: Some(Position { next_avail: 0, next_used: 0 }) }, Queue { size: 128, vector: 3, enabled: true, desc: 31784960, avail: 31787008, used: 31787328, position: Some(Position { next_avail: 0, next_used: 0 }) }], started_again: false })
+slow in round 1: Mail { count: 87, errors: 0, code: 0, monotonic: 978604352, boottime: 978604399, tsc: 3945174414, wakes: 87, reads: 88, readers: [755, 737], writer: 128, wiped: 0, pairs: 0, hung: 0 } -> Mail { count: 90, errors: 0, code: 0, monotonic: 1019071960, boottime: 1019071993, tsc: 4038249876, wakes: 90, reads: 90, readers: [769, 750], writer: 128, wiped: 0, pairs: 0, hung: 1 }
+slow: preemption_other went up by 3 in the last half
+slow: preemption_reported went up by 18 in the last half
+slow: req_event went up by 148 in the last half
+slow: irq_injections went up by 57 in the last half
+slow: insn_emulation went up by 28 in the last half
+slow: fpu_reload went up by 50 in the last half
+slow: host_state_reload went up by 70 in the last half
+slow: irq_exits went up by 58 in the last half
+slow: irq_window_exits went up by 18 in the last half
+slow: io_exits went up by 49 in the last half
+slow: exits went up by 941 in the last half
+slow: tlb_flush went up by 2 in the last half
+slow: pf_fixed went up by 551 in the last half
+slow: pf_taken went up by 761 in the last half
+slow: pages_4k went up by 462 in the last half
+slow: remote_tlb_flush_requests went up by 89 in the last half
+slow: remote_tlb_flush went up by 89 in the last half
+slow: host interrupt RES Rescheduling interrupts went up by 21 in the last half
+slow: host interrupt CAL Function call interrupts went up by 76 in the last half
+slow: host interrupt HVS Hyper-V stimer0 interrupts went up by 324 in the last half
+slow: vm::rewind::lin 65420 ran 3873 us and waited 112 us of the last half
+slow: tokio-rt-worker 65421 ran 13 us and waited 62 us of the last half
+slow: tokio-rt-worker 65422 ran 85 us and waited 0 us of the last half
+slow: vm::rewind::lin 65423 ran 293 us and waited 4 us of the last half
+slow: virtax-cpu-0 65425 ran 20132 us and waited 214 us of the last half
+slow: vm::rewind::lin 65427 ran 201 us and waited 12 us of the last half
+slow: vm::rewind::lin 65428 ran 185 us and waited 0 us of the last half
+slow: vm::rewind::lin 65429 ran 144 us and waited 0 us of the last half
+slow: vm::rewind::lin 65430 ran 162 us and waited 0 us of the last half
+slow: virtax-block 65456 ran 2096 us and waited 4 us of the last half
+slow: virtax-block 65457 ran 206 us and waited 0 us of the last half
+slow: virtax-vsock 65458 ran 303 us and waited 0 us of the last half
+talk_ns 1 whole 24159955 22066132
+linux_ns 1 whole 0 1640 501876 3272584 2160604 169852 448880 46329207 -115052 171250364
+talk_ns 2 whole 12676002 11035756
+linux_ns 2 whole 1 1047 584260 16189734 2101383 171216 476886 15872429 11319 396196306
+talk_ns 3 whole 12589579 10980454
+linux_ns 3 whole 1 938 537959 1958713 2040085 151001 459921 18173442 -49726 571457167
+talk_ns 4 whole 7315511 10901031
+linux_ns 4 whole 1 935 594483 4663152 2177188 164155 438678 10193501 -78126 752111407
+talk_ns 5 whole 2063090 11814162
+linux_ns 5 whole 0 893 492190 1354607 1933092 130723 423455 3650181 -33737 912075765
+talk_ns 6 whole 8460302 12686842
+linux_ns 6 whole 0 905 531170 2487470 2480872 145609 474369 12440045 826764 1081122688
+talk_ns 7 whole 8381461 11291397
+linux_ns 7 whole 1 879 495072 3356267 2060344 143789 466169 14870531 -69776 1258090984
+talk_ns 8 whole 1126198 11299884
+linux_ns 8 whole 0 907 503020 1350599 2078012 165289 395435 4782801 -84332 1437386825
+talk_ns 9 whole 1639756 9772865
+linux_ns 9 whole 0 904 504059 1367591 2063439 140956 406311 6448352 1965 1610863774
+talk_ns 10 whole 1912931 14171306
+linux_ns 10 whole 0 883 453276 1302762 2002448 137799 419642 7112298 -73011 1774471041
+talk_ns 11 whole 12055303 12176867
+linux_ns 11 whole 1 903 557313 2012599 2071001 151389 443663 17182895 -50678 1953100681
+talk_ns 12 whole 6740321 13233924
+linux_ns 12 whole 0 907 608115 4834763 3438430 189562 404192 10019841 105483 2134044446
+talk_ns 13 whole 851945 11616204
+linux_ns 13 whole 0 873 481014 1400752 2237422 145066 441132 3955300 285018 2319408354
+talk_ns 14 whole 1727416 10335777
+linux_ns 14 whole 1 907 1150250 1413417 2012646 138303 478217 4790863 135926 2492827903
+talk_ns 15 whole 2004615 10412203
+linux_ns 15 whole 1 934 496335 1762074 2946380 143902 423228 4262687 -26580 2657882770
+talk_ns 16 whole 970231 9884783
+linux_ns 16 whole 0 919 486598 1369887 1982258 140455 416190 4127830 10551 2815972772
+talk_ns 17 whole 2272635 12068770
+linux_ns 17 whole 1 914 435236 1381589 2007971 136073 444546 3788961 -17148 2977194459
+talk_ns 18 whole 2138646 11080506
+linux_ns 18 whole 1 922 527151 1339015 1919004 141062 409586 4275663 4819 3138709578
+talk_ns 19 whole 2178656 10152010
+linux_ns 19 whole 1 874 488308 1333303 2016141 135265 427043 4481152 -26690 3293182757
+talk_ns 20 whole 8564345 11428391
+linux_ns 20 whole 1 874 492268 1830672 2357499 180115 456560 13201829 -30894 3452024347
+talk_ns 21 whole 6585463 11380000
+linux_ns 21 whole 0 909 532185 3195299 2137261 140270 414615 10651257 -50636 3619088969
+talk_ns 22 whole 2431829 10163137
+linux_ns 22 whole 1 881 505393 1365159 2037459 132692 443202 4139506 -12577 3779380358
+talk_ns 23 whole 2010876 10905351
+linux_ns 23 whole 0 915 481496 1363338 1868437 144297 406382 3865356 -13466 3943347782
+talk_ns 24 whole 2145352 10338815
+linux_ns 24 whole 1 817 527915 1330128 2114188 142237 411693 4337946 -66785 4097742498
+talk_ns 25 whole 1941771 10687379
+linux_ns 25 whole 0 946 527775 1371601 2060444 139917 409355 3999798 -36373 4259458071
+talk_ns 26 whole 2195639 10993772
+linux_ns 26 whole 1 903 534782 1380226 2159401 149854 429959 3898042 -41856 4421654825
+talk_ns 27 whole 1953252 10698064
+linux_ns 27 whole 1 915 539531 1369395 1971226 138796 438905 4003111 -23146 4585198829
+talk_ns 28 whole 2072874 9094953
+linux_ns 28 whole 1 912 489948 1323181 2021056 182186 403360 4293970 -70692 4738805364
+talk_ns 29 whole 1907021 10142896
+linux_ns 29 whole 0 897 446993 1338042 1935789 144593 410147 3521222 -57229 4896892654
+talk_ns 30 whole 2043430 10567988
+linux_ns 30 whole 1 883 533909 1383808 1893375 137606 442852 3756954 -93877 5051040725
+talk_ns 31 whole 2216171 11385237
+linux_ns 31 whole 1 879 525800 1323965 2119301 132666 447503 3833851 -7694 5208665154
+talk_ns 32 whole 1863062 9508294
+linux_ns 32 whole 0 887 535905 1333744 2105019 131394 382962 3853703 -20517 5369758017
+talk_ns 33 whole 1893370 10208118
+linux_ns 33 whole 0 907 513693 1339488 2120633 153721 418066 3885658 -60774 5524655911
+talk_ns 34 whole 1865755 10507478
+linux_ns 34 whole 0 910 523961 1324583 1888548 132197 398640 4144698 -24680 5679295638
+talk_ns 35 whole 1959738 10879313
+linux_ns 35 whole 1 884 524289 1323591 1875623 120374 415520 3708445 -78513 5835492664
+talk_ns 36 whole 1965719 10104211
+linux_ns 36 whole 1 881 522318 1343587 2152920 141475 398384 4313229 -6969 5994458022
+talk_ns 37 whole 8550439 11673349
+linux_ns 37 whole 1 951 513594 1829443 1952550 156260 431895 12620348 -26214 6155466959
+talk_ns 38 whole 6651115 11171537
+linux_ns 38 whole 0 901 523382 3949336 1898996 139875 391817 9742181 1264 6327237819
+talk_ns 39 whole 2103390 9927409
+linux_ns 39 whole 0 838 8689494 1713400 2038644 152663 434641 4243433 -13722 6494958760
+talk_ns 40 whole 1811944 11314206
+linux_ns 40 whole 0 910 531048 1338994 2013933 157681 398291 4083401 -99516 6655004535
+talk_ns 41 whole 2759471 10935190
+linux_ns 41 whole 1 863 519122 1318778 1883394 132039 402008 4217797 -31272 6806765905
+talk_ns 42 whole 1781593 9908228
+linux_ns 42 whole 0 928 492554 1338745 2016512 130206 435318 3756469 -99735 6965171934
+talk_ns 43 whole 2067549 11192865
+linux_ns 43 whole 1 872 486716 1360475 2128206 134643 411135 4180287 -78479 7117536556
+talk_ns 44 whole 2071295 9876826
+linux_ns 44 whole 1 903 513706 1376863 2057036 141670 444711 4146454 -93200 7283399049
+talk_ns 45 whole 2055387 11844692
+linux_ns 45 whole 1 957 454806 1354508 1916261 127015 422846 3950758 -26303 7442139900
+talk_ns 46 whole 2347671 11358236
+linux_ns 46 whole 1 927 528542 1354731 2296206 134421 415437 4105732 7755 7603488331
+talk_ns 47 whole 2043470 11401968
+linux_ns 47 whole 1 918 499810 1345012 2107360 134757 403066 4082098 -44471 7759696580
+talk_ns 48 whole 1909018 11111474
+linux_ns 48 whole 0 900 514481 1332227 2101818 131814 406779 4253852 -75751 7919076567
+talk_ns 49 whole 2040290 10605933
+linux_ns 49 whole 1 923 480030 1364252 1939162 131765 442426 3948293 -62197 8080039264
+
+thread 'vm::rewind::linux_tests::rewind_linux' (65420) panicked at worker/vmm/src/vm/rewind_test.rs:238:5:
+
+lapic[0xa0] 0x10 -> 0x20 in round 50
+saved state in round 50
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::rewind_linux ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::rewind_linux
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 366 filtered out; finished in 11.46s
+

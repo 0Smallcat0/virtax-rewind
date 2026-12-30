@@ -1,0 +1,539 @@
+$ tsc
+bun test v1.4.4 (38afee6c8)
+
+::group::test/leader.test.ts:
+(pass) a call refused for want of a leader is made again until it is answered [1438.56ms]
+(pass) a stream refused for want of a leader is opened again until it answers [612.76ms]
+(pass) after the wait without a leader the caller is given the refusal [609.85ms]
+(pass) any other failure is given at once [10.11ms]
+
+::endgroup::
+
+::group::test/said-after-the-end.test.ts:
+(pass) what is said to a command that is over is let fall, and what it wrote is read whole [817.79ms]
+(pass) a write racing the end never loses what came [134.15ms]
+(pass) a file the API refuses while it is still being sent is refused in the API's words [39.45ms]
+
+::endgroup::
+
+::group::test/architecture.test.ts:
+(pass) a disk from an image is of the variant asked for, and of x86-64 when none is [8.62ms]
+(pass) a machine needs its boot disk's architecture, an efi machine the one said, and one from a point the point's [20.05ms]
+(pass) an oci machine and one from a point take no architecture: it is their disk's or their point's [0.08ms]
+(pass) each node says its architecture, and the totals say each architecture's [7.17ms]
+(pass) a control of a build before architectures is read without a fault: what it does not say is not there, and a machine is x86-64 [7.51ms]
+(pass) an arm64 oci machine has the interrupt controller said, a gic-v2 at most 8 processors, and an x86-64 one none [11.76ms]
+(pass) an efi machine and one from a point take no interrupt controller, by their types [0.04ms]
+(pass) a worker says the interrupt controllers it gives [3.09ms]
+
+::endgroup::
+
+::group::test/read-beside-events.test.ts:
+(pass) until ends once a read shows the machine there, though the event told of it before the read did [3017.50ms]
+(pass) a watch gives the machine as a read beside the events shows it [3016.64ms]
+(pass) a watch the caller leaves reads no more, and its stream of events is ended [7005.99ms]
+(pass) a watch the caller leaves after a read beside the events ends its stream too [3210.85ms]
+(pass) a watch ends when a read beside the events finds the machine removed, with no event of it [3007.62ms]
+(pass) until a machine removed meanwhile, with no event of it, ends with no-such-machine [3008.62ms]
+(pass) a drain's wait reads the worker beside the events: drained with no event after the one told before the read [3009.34ms]
+(pass) a drain's wait ends with the worker serving when someone has meanwhile undrained it [3006.90ms]
+(pass) a drain's wait does not end on a read that shows the worker serving before any has shown it draining [6008.32ms]
+
+::endgroup::
+
+::group::test/move-called-off.test.ts:
+(pass) a waited move called off at its bound ends with the worker's words, even when only a change tells of it [10.37ms]
+(pass) a waited move arriving after the switch and brought back ends in its call-off [13.60ms]
+(pass) a waited move arriving after the switch lands once it no longer arrives [12.98ms]
+(pass) a waited move back on its source with nothing recorded reads again until the switch was seen, then ends as undone [115.21ms]
+(pass) a waited move seen arriving, then back on its source with nothing recorded, ends as undone [14.36ms]
+(pass) a waited move taken on from where it went before a read saw it there has arrived [8.63ms]
+(pass) a waited move on the worker it went to has landed though a second move is under way [8.29ms]
+(pass) a waited move on the worker it went to has landed though a call-off is recorded [8.00ms]
+(pass) a waited move still arriving with a call-off recorded reads again, and ends in the call-off once brought back [13.26ms]
+(pass) a waited move found on a third worker with nothing under way ends as overtaken [8.30ms]
+(pass) a record arriving from an earlier move is no switch of this one: the wait reads on until this move's switch [18.16ms]
+(pass) the call-off of the move before, read from behind this move's agreement, ends nothing [14.90ms]
+(pass) a waited move is asked only once its stream has started, and a call-off before its first read still ends it [606.08ms]
+
+::endgroup::
+
+::group::test/egress-not-given.test.ts:
+(pass) a net given without an egress sends none, and one given an egress sends it [7.34ms]
+
+::endgroup::
+
+::group::test/thing-or-id.test.ts:
+(pass) a lookup and every filter of a list take the thing itself as well as its id [12.90ms]
+
+::endgroup::
+
+::group::test/codes.test.ts:
+(pass) a call that cannot be sent is api-unreachable, with what happened as its message [601.29ms]
+(pass) a call whose connection breaks before the answer is connection-lost [155.76ms]
+(pass) a call whose outcome is unknown says so and is not made again [3.86ms]
+(pass) an operation the control node does not do yet says so in words [2.23ms]
+(pass) a key that is not one and rules the cluster has not agreed to are typed failures with exactly their fields [3.20ms]
+
+::endgroup::
+
+::group::test/outside.test.ts:
+(pass) https:// is one endpoint over TLS: every call carries the proof and nothing follows a leader [12.28ms]
+(pass) a certificate the client does not trust is refused [1005.06ms]
+(pass) a certificate for another name is refused [1005.45ms]
+(pass) https:// with a port, a path or an address is not an API [0.28ms]
+(pass) an outside name that DNS does not know has no address [2.14ms]
+
+::endgroup::
+
+::group::test/join.test.ts:
+(pass) a kept command is joined by its name, and the caller that had it is told it was taken [9.65ms]
+(pass) a name in use is refused, and a name not kept cannot be joined [18.59ms]
+(pass) as and keep go out only when given [7.92ms]
+
+::endgroup::
+
+::group::test/wire.test.ts:
+(pass) every call carries the API key as a bearer [2.64ms]
+(pass) a session's token is carried the same way, and no proof carries nothing [3.07ms]
+(pass) a failure's detail message, found by its reason, gives its class, its code and its fields [2.42ms]
+(pass) a failure's detail message named by the server gives its code [2.16ms]
+(pass) a disk another worker has not let go of names that worker [2.31ms]
+(pass) a failure without details takes its code from its reason [2.41ms]
+(pass) an operation the server does not answer yet is unavailable [1.89ms]
+(pass) an id goes to the API exactly as it is given [1.72ms]
+(pass) calls go to the leader once it is known [3.24ms]
+(pass) a stream of events arrives as the sketch's events [2.62ms]
+(pass) a command runs inside with its input, and its output and exit come back [2.49ms]
+(pass) a machine says what it is waiting for, when it is [2.36ms]
+(pass) the cluster says its build and which nodes run another; a node and a range carry theirs [1004.86ms]
+(pass) the SDK says its own version, the one in its package.json [0.34ms]
+(pass) a machine's stop signal is sent when it is made and read back, and an image says its own [3.92ms]
+(pass) a write is sent in chunks of at most a mebibyte, whatever it is given as [20.14ms]
+(pass) an issuer says the ways it proves a name, and an older answer with one way still reads as a list [3.20ms]
+(pass) a machine to bring back says which worker it moved to and whether that worker answered [9.17ms]
+(pass) a host that points nowhere reads with no target, as the control API answers it [3.22ms]
+(pass) a host reads whether its name resolves and when it was made, as the control API answers it [2.48ms]
+(pass) a net's rule that cannot be read and a request that leaves out a field are typed failures, as the control API answers them [3.26ms]
+(pass) a net whose kept egress says nothing reads as letting nothing out, as a worker carries it out [2.07ms]
+
+::endgroup::
+
+::group::test/called-off-start.test.ts:
+(pass) a machine shows a start that was called off [4.38ms]
+(pass) the events tell of a start that was called off [2.16ms]
+
+::endgroup::
+
+::group::test/testing.test.ts:
+(pass) a test scripts what exec does inside a machine, and it shares the machine's files with fs [8.83ms]
+(pass) a test overrides any call of the fake control plane [2.40ms]
+(pass) the fake answers an https:// endpoint too, so a test uses the endpoint a program is given [1.86ms]
+(pass) a console asked of a machine that is gone is refused as missing, as control refuses it, and the fake goes on [6.94ms]
+
+::endgroup::
+
+::group::test/followed-again.test.ts:
+(pass) a waited move whose call-off is told after another event of its change ends in it though the events broke between them [9.43ms]
+(pass) a watch whose events break inside a change follows them again from the position before the last one it saw [260.14ms]
+
+::endgroup::
+
+::group::test/resize.test.ts:
+(pass) resize asks for what the machine is to have with the one call Machine.Resize [3.53ms]
+
+::endgroup::
+
+::group::test/environment.test.ts:
+(pass) connect with nothing given reads the API from VIRTAX_API and the key from VIRTAX_API_KEY, as vx does [2.40ms]
+(pass) what the call gives wins over the environment [1.84ms]
+(pass) an empty variable counts as not set [1.65ms]
+(pass) with no API given or set, connect fails at once, invalid, naming VIRTAX_API, and calls nothing [0.42ms]
+
+::endgroup::
+
+::group::test/disk.test.ts:
+(pass) a disk that is not ready says what it waits for, and a ready one says nothing [2.47ms]
+(pass) a machine shows the last move or hibernation of it that was called off, and nothing when there is none [4.47ms]
+(pass) a restart and a move are followed as they happen, and leave no stream open [6.50ms]
+(pass) a point that can never become ready says why, and waiting for it ends with point-failed [26.02ms]
+
+::endgroup::
+
+::group::test/pin.test.ts:
+(pass) a pinned disk says how far the cluster has got, and an unpinned one says nothing [4.35ms]
+(pass) a disk from an image is pinned on the workers of its architecture, and none yet when the cluster has none [4.10ms]
+(pass) a pin answers at once with what a worker still waits for [2.50ms]
+(pass) a pin a worker has no room for is refused, naming the worker and what it lacks [2.28ms]
+(pass) a pin to chosen workers says which, and a worker of another architecture is refused [5.28ms]
+(pass) a pin or an unpin before the cluster agrees to its rules is refused as rules-not-agreed, for disks and points alike [3.63ms]
+
+::endgroup::
+
+::group::test/codec.test.ts:
+(pass) the code's tables are the .proto files' own (bun tools/codec.ts makes them again) [39.26ms]
+(pass) every message, drawn 12 times from its fields with their edges, is written and read as the old codec did (seed 20261226) [2155.39ms]
+(pass) every request and answer of every operation, each field at its edges, is written and read as the old codec did [82.67ms]
+(pass) a number past 2^53 is given as the old codec gave it: the nearest a number holds [0.25ms]
+(pass) the depth messages may be in one another is protobufjs's and protoc's own [0.02ms]
+(pass) a failure's status, read with no options as the SDK reads it, is the old codec's own [1.65ms]
+
+::endgroup::
+
+::group::test/waits.test.ts:
+(pass) a call that is waited on follows the events from before it asks and answers once the machine is there [35.94ms]
+(pass) a machine that is made and waited on is answered once it runs [6.73ms]
+(pass) a hibernation that is called off is an answer with the cluster's words, not a failure [4.93ms]
+(pass) a wait ends when someone asks for something else of the machine meanwhile [3009.50ms]
+(pass) giving a wait up gives up the wait only: what was asked stays asked [8.31ms]
+(pass) a block or a net without a name of its own is given the next free one; addDevice adds what it is given [10.56ms]
+
+::endgroup::
+
+::group::test/as-given.test.ts:
+(pass) every number a request carries is refused before it is sent when its field cannot carry it as given, as Node refuses an argument [14.67ms]
+(pass) adding to what a machine has is refused when the total is not whole or is more than the field holds [4.86ms]
+(pass) removing more processors or memory than a machine has is refused as below nothing, before the resize is sent [4.08ms]
+(pass) the numbers carried in a stream are refused before they are written: an exec's timeout, a terminal's size, a tunnel's port, a file's mode [4.04ms]
+(pass) a number its field carries as given goes out unchanged [4.72ms]
+(pass) following the events refuses a point to follow from that is not one, before the stream is opened [3.68ms]
+(pass) a number in a map is judged as any other, named by its key [3.42ms]
+(pass) null where a number must be given is refused before anything is sent; where a number may be left out, null leaves it out [3.33ms]
+(pass) a duplex whose answers were read before its first message is refused is cancelled there, not left open [15.79ms]
+(pass) a client that is closed ends the streams it still has open: a command left running is cancelled at the fake [15.74ms]
+
+::endgroup::
+
+::group::test/connected.test.ts:
+(pass) a connected network is made with its fabric, read back with what its hosts said, and its targets changed [5.39ms]
+(pass) what a connected network is refused, as control refuses it [6.24ms]
+(pass) what only the cluster can know cannot be sent: a network read back is no network to make [0.05ms]
+(pass) a worker's endpoint in a fabric is read with each link's session [2.07ms]
+(pass) a network connected by a kind this SDK does not know reads as unknown, never as connected to nothing [2.91ms]
+(pass) a reader narrows by kind before it reads a kind's own object, and a network read back is no change to send [2.35ms]
+(pass) a connected network is judged in control's order: its form, its range given, free in its scope, then clear of the cluster's own [7.82ms]
+(pass) nothing of the cluster's ingress side is pointed at a net of a connected network [12.51ms]
+(pass) the routed network's form is judged before the network and its name, labels and tags, as control's door is before the change [5.67ms]
+(pass) route targets are counted by value, as control counts them: two spellings of one target are one [2.92ms]
+
+::endgroup::
+
+::group::test/before-1970.test.ts:
+(pass) a time before 1970 goes out as whole seconds below it and nanoseconds within the second, and reads back the same [3.54ms]
+(pass) a date that is no time is refused before anything is sent [1.65ms]
+
+::endgroup::
+
+::group::test/limits.test.ts:
+(pass) every operation of the fake that takes a name or blocks of addresses refuses what is over the limit, as control does [27.98ms]
+(pass) the limits are judged where control judges them: after what is not given and the door's lookups, before the apply's [9.20ms]
+(pass) a net's names and rules are judged at the door, as control judges them: on create, on plug and on setting the names, before the machine is looked up [11.92ms]
+(pass) a name of exactly the most a name may be is taken, and one more is over the limit [3.47ms]
+
+::endgroup::
+
+::group::test/kept.test.ts:
+(pass) a record set without a time to live reads back with 5 minutes, as vx zone set gives it [2.96ms]
+(pass) a record set with a time to live keeps it [2.44ms]
+(pass) a time to live of 0 given is still refused by control with its words [2.57ms]
+(pass) what Zone.Set leaves out is named in control's order: zone, name, values, then ttl [2.63ms]
+
+::endgroup::
+
+::group::test/spans-and-ranges.test.ts:
+(pass) a move sends its span in milliseconds, and a span of nothing is refused with its field [4.20ms]
+(pass) a network made with a range says it, and a range that overlaps another is taken [3.40ms]
+(pass) a host that wakes its machine says so [4.02ms]
+
+::endgroup::
+
+::group::test/hosted.test.ts:
+(pass) a host service learns its address and config from its arguments [2.50ms]
+(pass) a host service not started by a worker is told so [0.11ms]
+(pass) whoIs names the machine that has the address, and nobody for an address no machine has [2.85ms]
+(pass) a call to a guest service of a machine goes through the worker [2.76ms]
+(pass) a guest service is served on the socket init names last, with its contract and its own methods [3.41ms]
+(pass) a guest service started without its socket is told so [0.16ms]
+
+::endgroup::
+
+::group::test/remove-disks.test.ts:
+(pass) removing a machine answers the disks it leaves, its boot disk first [5.38ms]
+(pass) with disks boot, the boot disk is removed after the machine and the others are left [5.14ms]
+(pass) with disks all, every disk it had is removed after it [5.44ms]
+(pass) with disks asked for, an answer that names no disk removes none and fails with disks-not-said [3.24ms]
+
+::endgroup::
+
+::group::test/surface.test.ts:
+(pass) networks: described, listed by what describes them, renamed, and their members [4.78ms]
+(pass) disks: made, grown, listed unused, copied with their labels, and removed [6.02ms]
+(pass) machines: listed, pausing and resuming, restarting, watched, egress by rules, shrunk [13.78ms]
+(pass) a rewind takes a machine to any of its points, and a refused one says the machine is untouched [8.70ms]
+(pass) points: listed, described, removed [24.75ms]
+(pass) secrets: a store, set one by one and all at once, read by name only [5.32ms]
+(pass) files: directories, stat, exists, rename, realpath, remove and reading in chunks [8.40ms]
+(pass) gateways: made with keys, pointed, allowed, a key authorized and revoked [6.90ms]
+(pass) zones, hosts and certificates: records, certify, allow, proxy protocol [10.85ms]
+(pass) nodes and the cluster: one node, joining, excluding, the leader as a stream [7.03ms]
+(pass) access: keys need a person [3.02ms]
+(pass) a net made with names is found by them, and setNames replaces them [3.53ms]
+(pass) the fake refuses to remove a network a machine still has a net on, names a ports range's spans, and answers exec at once [5.13ms]
+(pass) a host made or pointed nowhere has no target, and loses it with the machine it pointed at [4.92ms]
+(pass) a public port and a gateway that point at a removed machine point at nothing from then on [6.74ms]
+(pass) the fake refuses a host or a public port that points at a port that is not one, as the cluster does [4.84ms]
+
+::endgroup::
+
+::group::test/typed-failures.test.ts:
+(pass) every typed failure reads as exactly the object its type names, from the detail control sends [34.15ms]
+(pass) the table has a row for every failure the SDK decodes as typed [0.19ms]
+
+::endgroup::
+
+::group::test/sized.test.ts:
+(pass) a machine made without a size has 1 processor and 1 GiB of memory, as vx gives it [2.77ms]
+(pass) given one of the two, the other is still its default [13.01ms]
+(pass) given memory alone, the machine has 1 processor [3.53ms]
+
+::endgroup::
+
+::group::test/access-calls.test.ts:
+(pass) a sign-in at a browser begins, finishes once, and is refused for an answer that vouches for no one [3.75ms]
+(pass) a pairing is read before it is approved, and one of the caller's keys is got by its id [3.43ms]
+
+::endgroup::
+
+::group::test/exec-ends.test.ts:
+(pass) exec answers once the command has exited, though control holds its answers open [2.61ms]
+(pass) a spawned process ends its output and its exit at exited, and ending its input half-closes the call [22.36ms]
+(pass) a join ends at taken, though control holds its answers open [2.12ms]
+
+::endgroup::
+
+::group::test/disk-from.test.ts:
+(pass) a disk from an image answers at once, not ready yet, with the one call Disk.FromImage [2.03ms]
+(pass) a disk from a URL answers at once, not ready yet, with the one call Disk.FromUrl [1.71ms]
+(pass) with a wait, a disk from an image or a URL answers once it is ready, through Disk.Ready [2.11ms]
+
+::endgroup::
+
+::group::test/try.test.ts:
+(pass) try/smoke connects and lists machines, networks and disks [83.72ms]
+(pass) try/smoke --create-key makes a key, keeps its secret in a file of its own and goes on with it [91.59ms]
+(pass) try/examples runs every example, says how each ended, names what it makes try- and removes it all [361.52ms]
+(pass) an interrupted try/examples removes what it made before it ends [197.68ms]
+(pass) an interrupted try/examples undoes a drain it began, while the drain still waits [308.02ms]
+(pass) a second interrupt ends try/examples at once and names a make still unanswered [104.16ms]
+(pass) an interrupt during the run's own final clean-up is a first one: the clean-up goes on to its end [1239.95ms]
+(pass) a second interrupt names everything the run made and has not seen removed, the disks of its points and the certificates of its hosts too [245.81ms]
+(pass) a stream open at the interrupt is ended then, not at the exit, and no call but the clean-up's starts after it [286.34ms]
+(pass) the clean-up waits for a change in flight, a Plug too, and tries a refused removal again after the others [795.10ms]
+(pass) a second interrupt while a drain is not undone names the drained worker [306.10ms]
+(pass) a worker the examples had leave is named as left behind, and the run exits 1 [354.69ms]
+
+::endgroup::
+
+::group::test/fake-as-control.test.ts:
+(pass) a host that passes TLS through and is given a certificate is refused for that first, before its name and its machine [12.04ms]
+(pass) a host's issuer is looked up before its name is checked, as control chooses it before it proposes the host [4.67ms]
+(pass) gateways are listed by range and by the machine they point at [4.68ms]
+(pass) a public port says when it was made [1.92ms]
+(pass) a port of nothing asked of a range is not given [2.29ms]
+(pass) a port outside the spans the range gives out is not given out, and a span is cut to them [3.25ms]
+(pass) Port.Allocate looks at the range, then the target, then what the range is for, then the port, then the address [4.41ms]
+(pass) the fake's table of what each request must give is given.rs's, in given.rs's order, for every request given.rs checks that the fake serves [2.67ms]
+(pass) the fake names what a request leaves out field by field in control's order, before anything is looked up, and every field it checks is walked [11.25ms]
+(pass) with two fields that sit side by side in the fake's table both left out, the fake names the first, for every operation [18.25ms]
+(pass) a from that is no address block is refused at the door as NotABlock, naming the first, before anything is looked up, by every operation that takes blocks [4.37ms]
+(pass) a key that is no key is refused after the range and before the machine is looked up [3.47ms]
+(pass) a typed failure has exactly its fields, and every code the Failure type names is known as typed [2.15ms]
+(pass) pairs of refusals answer the check control makes first [10.93ms]
+(pass) gateways are listed whole, and as none for a range or a machine that has none or does not exist [3.90ms]
+(pass) a number that is not a port is refused where it arrives, as the spec's NotAPort, with what was asked; a port of nothing is not given [8.47ms]
+(pass) a key is judged as control reads it: one line, one space, strict padded base64, the curve the algorithm names [6.10ms]
+(pass) Gateway.Authorize judges the key before it looks the gateway up, as control does in its handler [2.51ms]
+(pass) more than 16 blocks in from is over the limit at the door, after what is not given and before the range or the machine is looked up [2.69ms]
+(pass) a net's rules and names are read before they are counted, net by net, as control's door reads them [7.72ms]
+(pass) a given certificate is read from its two secrets and refused when they are no certificate and key, as control's public.rs test has it [7.93ms]
+(pass) a net's rules and names are answered as control answers them, row for row [27.21ms]
+(pass) the fake takes a given certificate only with its own key, of a kind the ingress serves, as control's read() does [10.30ms]
+(pass) the fake reads a given certificate secret as the ingress does, as control's certificate.rs test has it [10.61ms]
+(pass) a net's given address no net may have is refused at the door, on a network with a range and on one without [7.57ms]
+
+::endgroup::
+
+::group::test/carried.test.ts:
+(pass) a program bundled with the SDK makes its calls with no file of the package beside it, opens no file, and makes no code from text (node --disallow-code-generation-from-strings), on Node and on Bun [508.44ms]
+
+::endgroup::
+
+::group::test/kept-join.test.ts:
+(pass) a kept spawn returns once the command is kept, so a join right after it takes the command: the first caller is told taken and the joined one answers [105.64ms]
+(pass) a join of a name nothing keeps is refused by the join itself [2.73ms]
+(pass) joinAgain goes on after what the caller had and writes again, once, what the command had not read [3.63ms]
+
+::endgroup::
+
+::group::test/examples.test.ts:
+(pass) fresh-machine: a network, a disk, secrets and two machines from images [5.92ms]
+(pass) access: a program with a key, and a tool that pairs and makes a key [13.53ms]
+(pass) efi: a machine from a raw disk, reached by its console; exec is refused [6.25ms]
+(pass) fork: a point, a fork from it, every device copied, and a cold copy [75.94ms]
+(pass) guest-service: attach, configure and call a guest service [5.85ms]
+(pass) hibernate: hibernate, capture asleep, and wake [5.21ms]
+(pass) host-service: read the configuration; the runtime on a worker is not in the API [2.50ms]
+(pass) ids: ids of what it made and a checked string; a disk's id where a machine's is wanted finds no machine [7.95ms]
+(pass) ingress: ranges, the four ways to a public port, cutting over, a custom domain, certificates [33.17ms]
+(pass) inside: addresses, a command, a shell, a tunnel, files, logs, a variable and the console [10.22ms]
+(pass) operate: on a machine of its own, grown, given a disk and moved, and its worker drained and serving again [8.98ms]
+(pass) operate: a worker leaves only when told to [6.78ms]
+(pass) rollback: a new machine from an older point, described as the old one [26.29ms]
+(pass) template: boot once, capture, start warm copies; bake a root [26.19ms]
+(pass) a failure from the API is the sketch's failure [2.98ms]
+(pass) rollback and fork: a machine made from a point is given the egress its source's net had [149.57ms]
+
+::endgroup::
+
+::group::test/given-up.test.ts:
+(pass) until given up never answers as if the machine were there [303.18ms]
+(pass) until follows again when the events end under it, and answers once the machine is there [505.56ms]
+(pass) watch goes on when the events end under it while the machine is still there [506.01ms]
+(pass) a drain waited on and given up never answers as if the worker were drained [303.51ms]
+(pass) a drain waited on follows again when the events end under it [506.18ms]
+(pass) a disk waited for and given up is not answered as ready [302.57ms]
+(pass) watch goes on when its events are cut by a control node that stops [305.06ms]
+(pass) a drain waited on follows again when its events are cut by a control node that stops [606.26ms]
+
+::endgroup::
+
+::group::test/silent.test.ts:
+(pass) a control node gone silent is called no more, and another node answers [6008.21ms]
+
+::endgroup::
+
+::group::test/one-call.test.ts:
+(pass) getting a machine makes the one call Machine.Get, whatever disks, ports and hosts it has [2.67ms]
+(pass) listing machines makes the one call Machine.List, however many machines there are [1.74ms]
+(pass) a machine's disks, public ports and hosts are each asked for by a call of their own [2.65ms]
+
+::endgroup::
+
+::group::test/secret-totals.test.ts:
+(pass) a secret says what refers to it and never its value, and a store lists its secrets [6.46ms]
+(pass) the cluster's totals are one call [1.85ms]
+
+::endgroup::
+
+::group::test/in-pieces.test.ts:
+(pass) a command's input larger than a message arrives whole [25.18ms]
+(pass) a write given a piece larger than a message arrives whole [29.15ms]
+(pass) a tunnel cuts what it is given, and a call sends its one message whole [71.04ms]
+(pass) a write given an open file read 8 MiB at a time arrives whole [23.54ms]
+(pass) a write not awaited is all sent before what is said after it, and two such writes do not mix [14.59ms]
+
+::endgroup::
+
+::group::test/fake-follow-ups.test.ts:
+(pass) waiting for a disk of a failed point ends with why, as for a disk that could not be made [4.30ms]
+(pass) a fake that is closed puts back the TLS a test set for https:// endpoints [0.45ms]
+
+::endgroup::
+
+::group::test/registry.test.ts:
+(pass) registry credentials are made, read, listed, changed and removed, and never give a password back [14.30ms]
+(pass) an image is fetched with saved credentials of its own registry, or with a user and password [4.84ms]
+
+::endgroup::
+
+::group::test/license.test.ts:
+(pass) today's cluster: no license and no id, a text that is not a license not taken, one that may be refused for rules not agreed, none to remove, and no reports sent for want of an id [4.23ms]
+(pass) every state of a license reads as the spec writes it, with everything the license names [3.91ms]
+(pass) an evaluation that names no cluster is rejected as unbound-evaluation [1.67ms]
+(pass) a license that names no terms and no cluster has neither field [1.59ms]
+(pass) a usage report reads field for field, with when the last one was sent [2.32ms]
+(pass) a license's text is never in an error, nor written anywhere, whatever the answer [302.90ms]
+
+::endgroup::
+
+::group::test/tunnel-halves.test.ts:
+(pass) a tunnel sends on after the machine's end ended its own, and says its own end [7.07ms]
+(pass) a tunnel through a control of a build before halves ends with its call, as before [2.72ms]
+
+::endgroup::
+
+::group::test/readme.test.ts:
+(pass) the README's code type-checks against the package, as a program that imports virtax does [245.47ms]
+(pass) the README's quick start runs to its end against the testing fake, with only VIRTAX_API and VIRTAX_API_KEY [7.93ms]
+
+::endgroup::
+
+::group::test/machine-given.test.ts:
+(pass) the fake names what a Machine call leaves out as control does, before it looks at the names [4.99ms]
+
+::endgroup::
+
+::group::test/until.test.ts:
+(pass) until waits for the phase however the machine is wanted, and asks nothing of it [205.19ms]
+(pass) a machine removed while it is waited for ends the wait with no-such-machine [207.61ms]
+
+::endgroup::
+
+::group::test/codec-peer.test.ts:
+(pass) a repeated number is read the same packed, not packed, and both in one message, for every kind the control API repeats [3.33ms]
+(pass) fields out of their order are read as in their order [0.67ms]
+(pass) a field given twice: the last of a number or a text wins, a message is merged, a one-of's last member is the one [2.68ms]
+(pass) unknown fields of every wire type are passed over, groups within groups too, and a known field on a wire type not its own [0.36ms]
+(pass) an enum's value newer than the definitions is read as the codec before read it: its number [0.56ms]
+(pass) a bool is true when any bit of its varint is set, past the low 32 too, in every bool field of the protocol [16.12ms]
+(pass) a length that runs past the end is refused, the largest a length may claim with no allocation of its size [0.61ms]
+(pass) a varint longer than ten bytes is refused: a value, a tag, a length [0.43ms]
+(pass) a message cut short anywhere is refused, or read as the codec before read the same bytes [1.30ms]
+(pass) nesting deeper than 100 is refused at the same depth as before, and a hundred thousand deep with no overflow of the stack [54.89ms]
+(pass) what no wire carries is refused: field number 0, wire types 6 and 7, a group's end not its own, an end with no group [0.15ms]
+(pass) an answer that is not a message is a failure of the call, and the next call is answered [5.53ms]
+(pass) the hand-written wire is the wire protobufjs writes [0.13ms]
+
+::endgroup::
+
+::group::test/types.test.ts:
+(pass) a machine from a point is refused a size, variables and services by the types [0.02ms]
+
+::endgroup::
+
+::group::test/issues.test.ts:
+(pass) waitForReady, image.oci and host.ready give up when their signal is aborted [303.29ms]
+(pass) a lifecycle call answers what is now wanted, as the API does, without another call [2.73ms]
+(pass) file operations carry the user they are done as [2.48ms]
+(pass) moving relays Machine.Moving as the worker tells it, every step and field, and asks nothing else [3.50ms]
+(pass) while an older control node still sends the worker's NotMoving, a caller gets the failure untyped, with control's sentence [4.15ms]
+
+::endgroup::
+
+::group::test/image-point.test.ts:
+(pass) image.point waits for the point, then copies its boot disk and waits for the copy [2.55ms]
+(pass) given a disk, image.point waits for the point and copies nothing [1.73ms]
+
+::endgroup::
+
+::group::test/disk-wait-watch.test.ts:
+(pass) a disk made or copied with { wait: true } is answered once it is ready, through the API's ready [2.72ms]
+(pass) a watch gives the machine again only when something of it changed [5.67ms]
+
+::endgroup::
+
+::group::test/nothing-beyond.test.ts:
+(pass) the client has no plugins, since the control API has none [1.59ms]
+
+::endgroup::
+
+::group::test/capture-wait.test.ts:
+(pass) a capture answers at once, and with a wait once the point is ready, through Point.Ready [2.04ms]
+(pass) a wait on a capture ends with why when the point could not be kept [1.74ms]
+
+::endgroup::
+
+ 300 pass
+ 0 fail
+ 3313 expect() calls
+Ran 300 tests across 58 files. [65.74s]

@@ -1,0 +1,66 @@
+
+running 10 tests
+test back::a_million_times_back_keep_no_memory_of_the_host ... virtax-try: 50000 times back: 0 KiB more in the kernel, 392 KiB of it in small pieces
+virtax-try: 100000 times back: -16472 KiB more in the kernel, 832 KiB of it in small pieces
+virtax-try: 150000 times back: -16264 KiB more in the kernel, 1224 KiB of it in small pieces
+virtax-try: 200000 times back: -16344 KiB more in the kernel, 1616 KiB of it in small pieces
+virtax-try: 250000 times back: -16344 KiB more in the kernel, 2008 KiB of it in small pieces
+virtax-try: 300000 times back: -40740 KiB more in the kernel, 2316 KiB of it in small pieces
+virtax-try: 350000 times back: -40788 KiB more in the kernel, 2708 KiB of it in small pieces
+virtax-try: 400000 times back: -40840 KiB more in the kernel, 3100 KiB of it in small pieces
+virtax-try: 450000 times back: -40924 KiB more in the kernel, 3524 KiB of it in small pieces
+virtax-try: 500000 times back: -57500 KiB more in the kernel, 4048 KiB of it in small pieces
+virtax-try: 550000 times back: -57548 KiB more in the kernel, 4440 KiB of it in small pieces
+virtax-try: 600000 times back: -57604 KiB more in the kernel, 4832 KiB of it in small pieces
+virtax-try: 650000 times back: -57644 KiB more in the kernel, 5116 KiB of it in small pieces
+virtax-try: 700000 times back: -72836 KiB more in the kernel, 5436 KiB of it in small pieces
+virtax-try: 750000 times back: -72920 KiB more in the kernel, 5828 KiB of it in small pieces
+virtax-try: 800000 times back: -72920 KiB more in the kernel, 6220 KiB of it in small pieces
+
+thread 'back::a_million_times_back_keep_no_memory_of_the_host' (9531) panicked at worker/kernel/tests/memory/back.rs:379:9:
+small pieces are kept: 6369280 bytes
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+virtax-try: the test failed: of what it made, 1 of 1 regions removed and 2 layers forgotten, the put-away off
+FAILED
+test back::a_region_goes_back_to_any_point_and_forward_again_and_every_point_stays_whole ... virtax-try: 400 jumps between 9 points, 232948 pages put back
+ok
+test back::a_region_goes_back_to_points_whose_pages_are_put_away ... virtax-try: 24 jumps between 9 points, 96502 pages put back
+ok
+test back::going_back_gives_the_pages_only_the_own_layer_has_back ... ok
+test back::going_back_past_many_layers_reads_as_the_point ... virtax-try: back past 2 layers, 20032 pages in 50.963231ms
+virtax-try: back past 50 layers, 20800 pages in 64.543438ms
+virtax-try: past fifty layers it takes 1.3 times as long as past two
+ok
+test back::layers_merged_over_a_point_are_gone_back_past_and_one_merged_itself_is_refused ... ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_forget_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_forget_empties_its_layer
+virtax-try: Forget, try 1: the module said [(1024, 0)] of failed write-backs
+virtax-try: Forget: the first region was put away 1.8 s after the layer was let go, its walk still going
+virtax-try: Forget: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: Forget: a failed batch met a layer being emptied at try 1
+ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_holds_call_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_holds_call_empties_its_layer
+virtax-try: Holds, try 1: the module said [(1024, 0), (1024, 0)] of failed write-backs
+virtax-try: Holds: the first region was put away 1.8 s after the layer was let go, its walk still going
+virtax-try: Holds: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: Holds: a failed batch met a layer being emptied at try 1
+ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_removal_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_removal_empties_its_layer
+virtax-try: Removal, try 1: the module said [(1024, 0)] of failed write-backs
+virtax-try: Removal: the first region was put away 1.8 s after the layer was let go, its walk still going
+virtax-try: Removal: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: Removal: a failed batch met a layer being emptied at try 1
+ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_saves_close_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_saves_close_empties_its_layer
+virtax-try: SavesClose, try 1: the module said [(1024, 0), (640, 0)] of failed write-backs
+virtax-try: SavesClose: the first region was put away 1.8 s after the layer was let go, its walk still going
+virtax-try: SavesClose: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: SavesClose: a failed batch met a layer being emptied at try 1
+ok
+
+failures:
+
+failures:
+    back::a_million_times_back_keep_no_memory_of_the_host
+
+test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 119 filtered out; finished in 156.87s
+

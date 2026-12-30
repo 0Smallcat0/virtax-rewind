@@ -1,0 +1,51 @@
+
+running 10 tests
+test back::a_million_times_back_keep_no_memory_of_the_host ... virtax-try: 50000 times back: 100156 KiB more in the kernel, 0 KiB of it in small pieces
+
+thread 'back::a_million_times_back_keep_no_memory_of_the_host' (9272) panicked at worker/kernel/tests/memory/back.rs:378:9:
+pages are kept: 102559744 bytes
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+virtax-try: the test failed: of what it made, 1 of 1 regions removed and 2 layers forgotten, the put-away off
+FAILED
+test back::a_region_goes_back_to_any_point_and_forward_again_and_every_point_stays_whole ... virtax-try: 400 jumps between 9 points, 232948 pages put back
+ok
+test back::a_region_goes_back_to_points_whose_pages_are_put_away ... virtax-try: 24 jumps between 9 points, 96502 pages put back
+ok
+test back::going_back_gives_the_pages_only_the_own_layer_has_back ... ok
+test back::going_back_past_many_layers_reads_as_the_point ... virtax-try: back past 2 layers, 20032 pages in 40.866004ms
+virtax-try: back past 50 layers, 20800 pages in 56.47262ms
+virtax-try: past fifty layers it takes 1.4 times as long as past two
+ok
+test back::layers_merged_over_a_point_are_gone_back_past_and_one_merged_itself_is_refused ... ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_forget_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_forget_empties_its_layer
+virtax-try: Forget, try 1: the module said [(1024, 0), (1024, 0)] of failed write-backs
+virtax-try: Forget: the first region was put away 1.8 s after the layer was let go, its walk still going
+virtax-try: Forget: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: Forget: a failed batch met a layer being emptied at try 1
+ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_holds_call_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_holds_call_empties_its_layer
+virtax-try: Holds, try 1: the module said [(1024, 0), (1024, 0)] of failed write-backs
+virtax-try: Holds: the first region was put away 1.9 s after the layer was let go, its walk still going
+virtax-try: Holds: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: Holds: a failed batch met a layer being emptied at try 1
+ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_removal_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_removal_empties_its_layer
+virtax-try: Removal, try 1: the module said [(1024, 0), (1024, 0)] of failed write-backs
+virtax-try: Removal: the first region was put away 1.9 s after the layer was let go, its walk still going
+virtax-try: Removal: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: Removal: a failed batch met a layer being emptied at try 1
+ok
+test given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_saves_close_empties_its_layer ... virtax-try: this test needs the module's test hooks: given_back::a_slot_is_given_back_once_when_a_batch_fails_while_a_saves_close_empties_its_layer
+virtax-try: SavesClose, try 1: the module said [(1024, 0), (1024, 0)] of failed write-backs
+virtax-try: SavesClose: the first region was put away 1.9 s after the layer was let go, its walk still going
+virtax-try: SavesClose: pages read wrong: 0 of the first region, 0 of the 315392 laid of the second; put away: held says 327680 pages, the regions 327680
+virtax-try: SavesClose: a failed batch met a layer being emptied at try 1
+ok
+
+failures:
+
+failures:
+    back::a_million_times_back_keep_no_memory_of_the_host
+
+test result: FAILED. 9 passed; 1 failed; 0 ignored; 0 measured; 119 filtered out; finished in 145.39s
+

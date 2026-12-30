@@ -1,0 +1,58 @@
+│ Waiting for the disk dsk_dfbb1b9673559cb9dafb…
+The disk dsk_dfbb1b9673559cb9dafb is ready.
+│ Waiting for the disk dsk_52e851bb46046f87d420…
+The disk dsk_52e851bb46046f87d420 is ready.
+│ Waiting for the machine mch_24b889dd3c96687348e5 to be running…
+│ Waiting for the machine mch_0a042ea1bf9ee9100c3d to be running…
+M=mch_24b889dd3c96687348e5 (10.64.0.2) PEER=mch_0a042ea1bf9ee9100c3d PUB_HTTP=198.51.100.1:30411 PUB_PG=198.51.100.1:30878 PEER_CTL=198.51.100.1:30809
+Wrote 965.9 KiB to /tcp-server.
+Wrote 16.4 KiB to /tcp-proof.py.
+== packet path before any kept point
+before_points pub={"ok": true, "rtt_median_us": 75.4, "rtt_p95_us": 102.3} priv={"ok": true, "rtt_median_us": 98.8, "rtt_p95_us": 137.3}
+== setting up point 1 (with idle connections and loopback open)
+│ Waiting for the point pnt_f54677696da521935037…
+== packet path after kept point (tracking active)
+after_points pub={"ok": true, "rtt_median_us": 102.3, "rtt_p95_us": 204.1} priv={"ok": true, "rtt_median_us": 110.6, "rtt_p95_us": 282.4}
+== phase 1: first rewind (pre-point moved burst + blocked readers + PG + private net + idle + loopback)
+before the rewind: the guest holds all 12 burst connections
+round 1: 0 lingering guest sockets among 12 moved-on burst flows
+== phase 2: same point P1 gone back to a SECOND time (guest sockets from P1 must STILL not linger!)
+round 2 (same point twice): 0 lingering resurrected guest sockets
+== phase 3: take second point P2 and run 200 rewinds across P1 and P2
+│ Waiting for the point pnt_8c8a0defc6cb1a950252…
+round 20/200 after 7 s (target=p1)
+round 40/200 after 13 s (target=p1)
+round 60/200 after 19 s (target=p1)
+round 80/200 after 25 s (target=p1)
+round 100/200 after 31 s (target=p1)
+round 120/200 after 36 s (target=p1)
+round 140/200 after 42 s (target=p1)
+round 160/200 after 48 s (target=p1)
+round 180/200 after 53 s (target=p1)
+round 200/200 after 59 s (target=p1)
+path, kind, count, median_ms, p95_ms, worst_ms
+loopback, loopback, 21, 0.0, 0.0, 0.0
+private, blocked_read, 200, 17.3, 21.4, 29.7
+private, idle_pg, 1, 0.0, 0.0, 0.0
+private, idle_tcp, 2, 0.0, 0.0, 0.0
+private, pg_sender, 1, 36.3, 36.3, 36.3
+private, sender, 200, 78.8, 84.8, 190.9
+public, blocked_read, 206, 19.4, 24.1, 33.3
+public, http_sender, 199, 22.7, 26.1, 30.3
+public, idle_http, 1, 0.0, 0.0, 0.0
+public, idle_pg, 2, 0.0, 0.0, 0.0
+public, idle_tcp, 2, 0.0, 0.0, 0.0
+public, new_conn, 200, 0.0, 0.0, 0.0
+public, opened_after_blocked, 1, 35.8, 35.8, 35.8
+public, pg_blocked_read, 200, 19.5, 23.2, 33.2
+public, sender, 206, 22.7, 27.6, 39.1
+ALL, reset_total, 1213, 21.3, 80.4, 190.9
+packet_path_before_pub: {"ok": true, "rtt_median_us": 75.4, "rtt_p95_us": 102.3}
+packet_path_after_pub: {"ok": true, "rtt_median_us": 102.3, "rtt_p95_us": 204.1}
+packet_path_before_priv: {"ok": true, "rtt_median_us": 98.8, "rtt_p95_us": 137.3}
+packet_path_after_priv: {"ok": true, "rtt_median_us": 110.6, "rtt_p95_us": 282.4}
+the VMM 7706 is this tree's
+the VMM 7716 is this tree's
+the VMM 7804 is this tree's
+the VMM 7844 is this tree's
+PROVED machine-tcp (200 rounds)

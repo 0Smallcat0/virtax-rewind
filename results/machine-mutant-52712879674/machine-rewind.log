@@ -1,0 +1,66 @@
+│ Waiting for the disk dsk_8cf8f1b603435980c07c…
+The disk dsk_8cf8f1b603435980c07c is ready.
+│ Waiting for the machine mch_e4390062f3cf5a549f88 to be running…
+          ID: mch_e4390062f3cf5a549f88
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_8cf8f1b603435980c07c
+              eth0  net  net_43d7c66fe11107fc69bf  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+6: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc mq qlen 1000
+    link/ether 02:00:0a:40:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.64.0.2/32 scope global eth0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::aff:fe40:2/64 scope link 
+       valid_lft forever preferred_lft forever
+bf788acc-0c19-40d1-92ed-f59938dc3497
+1
+the disks are at rest: 2561 lines of hashes, 7889d98f92d208b67f3942ce563019fba5d52c4998c00a90135647eda9e7c1c9  -
+│ Waiting for the point pnt_6fedd9c9fc0a83e27802…
+The point pnt_6fedd9c9fc0a83e27802 is ready.
+9126 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+9214 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5fbec5a6563c1.sock --storage /run/virtax/storage/blocks.sock
+9225 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5fbec5bd39a36.sock --storage /run/virtax/storage/blocks.sock
+9307 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5fbed285d3481.sock --storage /run/virtax/storage/blocks.sock
+== wrecked, then taken back
+The machine mch_e4390062f3cf5a549f88 is back at the point pnt_6fedd9c9fc0a83e27802. It was held still for 41.3 ms.
+timed_ms rewind 54
+the counter: 391 to 406 at the point, 564 before the rewind, 392 after it
+2c2
+< vda 0 744c203bbd601a5f97e8184ddebec067e075464e925b495bf48d12c46eb236de  -
+---
+> vda 0 317bf231f97e6cb44c0e864e4e6b0ebc4c12429b9371767d266d2bfabd2bbe28  -
+4c4
+< vda 2 035927d781df8f65589353c8965e784c6d20d893b5e88bc0185853033d5754d8  -
+---
+> vda 2 301e33d5ec0104cf7a903998b4ee1a610b18ee06d23c66113246b271bf7c5a68  -
+46,61c46,61
+< vda 44 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 45 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 46 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 47 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 48 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 49 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 50 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 51 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 52 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 53 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 54 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 55 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 56 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 57 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 58 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+< vda 59 bb9f8df61474d25e71fa00722318cd387396ca1736605e1248821cc0de3d3af8  -
+---
+> vda 44 56a18fc03725ca3f70e89999d1fc4cbbbbe3b01100c69f29cc1a05a7788e3c65  -
+> vda 45 bda779426a2991e2443cf2b2c9cc60d506f67fd4982d0370137005c0c92ca6b1  -
+> vda 46 b9add833a111fe604672fefb15ba78e9af6d3713cd86be6c4434ba5190d01f32  -
+> vda 47 e91fc20b2186678a3cee37af63c0f14aa4f85633022fe870214c5aa138f4c9d3  -
+FAILED: the disks are not the point's

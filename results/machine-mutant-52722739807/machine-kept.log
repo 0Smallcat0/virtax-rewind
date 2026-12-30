@@ -1,0 +1,60 @@
+/usr/bin/x86_64-linux-gnu-ld.bfd: /usr/lib/gcc/x86_64-linux-gnu/15/../../../x86_64-linux-gnu/libcrypto.a(libcrypto-lib-dso_dlfcn.o): in function `dlfcn_globallookup':
+(.text+0x1c): warning: Using 'dlopen' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+/usr/bin/x86_64-linux-gnu-ld.bfd: /usr/lib/gcc/x86_64-linux-gnu/15/../../../x86_64-linux-gnu/libcrypto.a(libcrypto-lib-bio_addr.o): in function `BIO_lookup_ex':
+(.text+0xe64): warning: Using 'getaddrinfo' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+/usr/bin/x86_64-linux-gnu-ld.bfd: /usr/lib/gcc/x86_64-linux-gnu/15/../../../x86_64-linux-gnu/libcrypto.a(libcrypto-lib-bio_sock.o): in function `BIO_gethostbyname':
+(.text+0x75): warning: Using 'gethostbyname' in statically linked applications requires at runtime the shared libraries from the glibc version used for linking
+[Service]
+Environment=VIRTAX_LOG=debug
+│ Waiting for the disk dsk_87828ca19657802613a6…
+The disk dsk_87828ca19657802613a6 is ready.
+│ Waiting for the disk dsk_cecc2b9ad0658906dc0d…
+The disk dsk_cecc2b9ad0658906dc0d is ready.
+│ Waiting for the machine mch_333223af7f982ac14181 to be running…
+Wrote 7.3 MiB to /blocks.
+the disks are at rest: 3074 lines of hashes, 04d49ac8ac5898c81f3c6ad5cc3af278d1a6668f9f71c7c66ff463dce0a715a0  -
+│ Waiting for the point pnt_44b3e2ef92e9dadbfa7c…
+the disks are at rest: 3074 lines of hashes, cd9ea0630b1f42c4dd42d095c862ffbf11f538cb75ef03fe2df2503efc70eb8e  -
+│ Waiting for the point pnt_921673bc550dde97d3f1…
+the disks are at rest: 3074 lines of hashes, 9934365b282bf770a0147661a00e2dc434edd98389355be0a32370b4504d3b55  -
+│ Waiting for the point pnt_2fb732f33bf46d080bed…
+the disks are at rest: 3074 lines of hashes, 899aab5f834ef9c5fd122491719f14ab4cf14a9b10d6bec2be160b32a1b4e95c  -
+│ Waiting for the point pnt_14adbcf5c24285d9aebe…
+the disks are at rest: 3074 lines of hashes, d6b21a2b548cd7bf83d3afcfed6dc4472e0b2e2ab52791eecd0fc18a98c860b2  -
+│ Waiting for the point pnt_74cbca8934dc70508080…
+== to the last point, and to the second
+to the last: every block and the memory are those of point 5
+to an earlier one: every block and the memory are those of point 2
+== the log of the live layer written over 24 times
+10 checkpoints written; 1536 MiB written, and the pool holds 128 MiB more
+2c2
+< vda 0 f97a96f71c326eab5cace67d8b5c313b58b236ec1b59073e4ea21bbd4eeee4b5
+---
+> vda 0 fea40009169d1640b20aac4c1a69135157ada3e44533f795de9e2f98873fb751
+4c4
+< vda 2 c9c6d2082a3b0b67ee276ca79e9f0730a7b8567a09f47131e508e32730204fb9
+---
+> vda 2 9e7fb65f1a1650d9e453a4d0bf68d8d393ba321021f0a03d457260bb138fffe2
+47c47
+< vda 45 nothing
+---
+> vda 45 b45e73c3870b242a986d4c294b9942bcafde9a74fbdd3d30632998c0dc9080bb
+1250c1250
+< vda 1248 b6271d588288cd700b338d170cedb0d3d9e2b8a8880535b2a33a12cc60f7266c
+---
+> vda 1248 a0f111ff1f524147ceca549f72e2cb4019796ff042f85560227de02069ebd8fe
+2691,2882c2691,2882
+< vdb 128 nothing
+< vdb 129 nothing
+< vdb 130 nothing
+< vdb 131 nothing
+< vdb 132 nothing
+< vdb 133 nothing
+< vdb 134 nothing
+< vdb 135 nothing
+< vdb 136 nothing
+< vdb 137 nothing
+< vdb 138 nothing
+< vdb 139 nothing
+< vdb 140 nothing
+FAILED: with the storage server killed: the disks are not what they were

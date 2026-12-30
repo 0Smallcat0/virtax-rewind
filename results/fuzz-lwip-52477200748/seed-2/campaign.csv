@@ -1,3 +1,0 @@
-name,seed,executions,seconds,per_second,first_seconds,first_per_second,edges,of,corpus,choose_us,back_us,run_us,faults_us,guest_us,read_us,clear_us,judge_us,rest_us,faults,exits,longest_us,pages,copied,hangs,hung_seconds,ended_per_second,first_ended_per_second,lost
-lwip-release-rewind-2,2,1235043,600.000,2058,10.0,2293,3653,9232,4080,5.8,137.4,323.2,0.7,322.5,0.7,0.0,18.2,0.4,0.2,2.5,3880,61.6,61.5,0,0.000,2058,2293,0
-lwip-release-start-2,2,945868,17000.015,56,10.0,60,3594,9232,3892,14.1,1060.5,4574.7,2523.6,2051.1,1.9,12296.4,24.2,1.2,195.6,200.0,78849,0.0,0.0,0,0.000,56,60,0

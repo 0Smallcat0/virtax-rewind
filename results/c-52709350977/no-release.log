@@ -1,0 +1,16 @@
+
+running 1 test
+refused: no point is taken: one of its processors is set up to run virtual machines of its own, which do not go back
+
+thread 'vm::rewind::tests::rewind_counter' (38876) panicked at worker/vmm/src/vm/rewind_test.rs:446:13:
+module memory in round 1
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::tests::rewind_counter ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::tests::rewind_counter
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 366 filtered out; finished in 0.04s
+

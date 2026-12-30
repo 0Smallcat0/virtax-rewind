@@ -1,0 +1,24 @@
+Using CPython 3.14.4 interpreter at: /usr/bin/python3
+Creating virtual environment at: /home/runner/work/virtax-rewind/virtax-rewind/target/python/venv
+   Building virtax @ file:///home/runner/work/virtax-rewind/virtax-rewind/sdk/python
+Downloading pygments (1.2MiB)
+Downloading ast-serialize (1.3MiB)
+Downloading ruff (10.2MiB)
+Downloading mypy (14.6MiB)
+Downloading grpcio (7.1MiB)
+Downloading grpcio-tools (2.7MiB)
+ Downloaded pygments
+ Downloaded ast-serialize
+ Downloaded grpcio-tools
+ Downloaded grpcio
+ Downloaded ruff
+ Downloaded mypy
+      Built virtax @ file:///home/runner/work/virtax-rewind/virtax-rewind/sdk/python
+Installed 18 packages in 12ms
+Using CPython 3.14.4 interpreter at: /usr/bin/python3
+Creating virtual environment at: .venv
+Installed 18 packages in 13ms
+........................................................................ [ 48%]
+........................................................................ [ 97%]
+....                                                                     [100%]
+148 passed in 67.54s (0:01:07)

@@ -1,0 +1,11 @@
+MemAvailable_kib 11745644 10365408
+PageTables_kib 14688 17712
+Percpu_kib 2848 2848
+SUnreclaim_kib 106784 119860
+VmallocUsed_kib 631992 632024
+storage_files 53 53
+storage_rss_kib 923748 1836908
+vmm_files 10 10
+vmm_rss_kib 892 1012
+worker_files 98 96
+worker_rss_kib 69632 115968

@@ -1,0 +1,15 @@
+way, MiB written to memory and to disk, times, median ms, 95th percentile ms, longest ms
+rewind 1 60 56.6 70.4 72.8
+start 1 60 183.0 232.0 240.6
+ready 1 60 174.0 204.3 214.8
+  rewind's command_ms median 20.7
+  rewind's held_still_us median 8723.0
+  rewind's disks_us median 430.5
+  rewind's memory_us median 5339.5
+rewind 64 60 84.6 99.1 103.5
+start 64 60 196.5 239.8 260.3
+ready 64 60 173.4 211.8 230.0
+  rewind's command_ms median 47.8
+  rewind's held_still_us median 33721.0
+  rewind's disks_us median 405.0
+  rewind's memory_us median 29788.5
