@@ -161,6 +161,8 @@ What this does not do:
   not since the machine woke is not known.
 - If the worker dies in the moment between the memory going back and the machine
   running on, a caller that only waits is not told. One that sends is.
+- The time is carried on where a packet has it at the place Linux puts it. A
+  guest whose TCP puts it elsewhere may have idle connections that stand still.
 - A firewall in the guest that drops what belongs to no connection drops that
   acknowledgement too. The machine's end then closes when it next sends.
 
