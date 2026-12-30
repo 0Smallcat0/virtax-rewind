@@ -360,5 +360,6 @@ pub(crate) fn detach(pin: &Path) -> Result<bool, Error> {
         Err(error) if error.raw_os_error() == Some(libc::ENOLINK) => {}
         Err(error) => return Err(failed("detaching the link at")(error)),
     }
-    std::fs::remove_file(pin).map_err(failed("removing"))
+    std::fs::remove_file(pin).map_err(failed("removing"))?;
+    Ok(true)
 }
