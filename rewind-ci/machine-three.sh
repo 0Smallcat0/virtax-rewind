@@ -68,7 +68,8 @@ right() {
 }
 # Read past the guest page cache. Count the database rows and sum the keys,
 # and distinguish an old process from a new one even if its pid is reused.
-check='dd if=/marker bs=1M count=4 iflag=direct 2>/dev/null | sha256sum
+check='echo 3 >/proc/sys/vm/drop_caches
+dd if=/marker bs=1M count=4 iflag=direct 2>/dev/null | sha256sum
 sha256sum </dev/shm/marker
 cat /proc/sys/kernel/random/boot_id
 for pid in $(pidof postgres | tr " " "\n" | sort -n | head -n 1) $(pidof nc sleep | tr " " "\n" | sort -n); do
@@ -77,8 +78,10 @@ done
 psql -U postgres -Atc "select count(*),sum(number) from orders"'
 capture() {
     local n=$1 low=$2
+    # Overwrite P1's blocks in place. Truncating can put P2 elsewhere:
+    # the inode in restored memory could then still read P1's old blocks.
     inside "psql -qU postgres -c 'insert into orders select generate_series($low, ${orders[$n]})' -c checkpoint
-        head -c 4194304 /dev/urandom >/marker
+        dd if=/dev/urandom of=/marker bs=1M count=4 conv=notrunc oflag=direct
         head -c 4194304 /dev/urandom >/dev/shm/marker
         setsid sleep 1000$n >/dev/null 2>&1 </dev/null & sync"
     right "$n"
@@ -113,6 +116,11 @@ record() {
     local tag=$round-$1
     right "$2"
     verify "$2" "$3" "$tag"
+    if [ "$1" = moved ]; then
+        # A read-ahead is not a disk rewind, even when the shop answers.
+        sudo journalctl -u three-worker-b --since "@${from:0:10}.${from:10:6}" --no-pager -o short-precise |
+            grep -F "a volume is rewound volume=$BOOT " >"$out/$tag.disk" || fail "$tag: no disk rewind"
+    fi
     if [ "$1" != paused ] && [ "$1" != retry ]; then
         jq -e '.started == false' "$out/$tag.rewind" >/dev/null || fail "$tag: not in place"
     fi
