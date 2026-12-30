@@ -388,7 +388,14 @@ fn seen(key: &TcpFlowKey, flow: *mut TcpFlow, p: &Parsed, from: Sender) {
     }
     let mut end = mine;
     let mut moved = false;
-    if p.advances && (mine.flags & tcp_end::SENT == 0 || seq_gt(p.seq_end, mine.seq)) {
+    // Back at a point, an end sends again what it did not know then to have
+    // arrived. Of a connection older than the watch only the other end tells
+    // that it had.
+    let arrived = theirs.flags & tcp_end::ACKED != 0 && !seq_gt(p.seq_end, theirs.ack);
+    if p.advances
+        && !arrived
+        && (mine.flags & tcp_end::SENT == 0 || seq_gt(p.seq_end, mine.seq))
+    {
         end.seq = p.seq_end;
         end.flags |= tcp_end::SENT;
         moved = true;
