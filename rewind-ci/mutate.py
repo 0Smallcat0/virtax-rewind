@@ -94,7 +94,7 @@ MUTATIONS = {
         "            .and_then(|disk| volume(state, &disk.disk))\n        else {\n",
         "            .and_then(|_| volume(state, &block.disk))\n        else {\n",
         "machine-tree",
-        "FAILED: stopped and started: (no rewind to b1|the machine is not at b1|the disks are not those of b1)",
+        "FAILED: hibernated: (no rewind to a1|the machine is not at a1|the disks are not those of a1)",
     ),
     "tree-kin": (
         "cluster/src/apply/go_to_point.rs",
