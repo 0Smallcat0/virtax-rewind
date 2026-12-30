@@ -26,9 +26,9 @@ fail() { echo "FAILED: $*"; exit 1; }
 NET=$(vx network create --name shop --json | id)
 BOOT=$(vx disk from-image docker.io/library/postgres:19-alpine --name shop-boot --json | id)
 vx disk wait "$BOOT"
-# The same shop as demo.sh. After loss of the whole server, leave the disk
-# alone on cold boot, so the test can read it before asking for recovery.
-START='if [ -f /shop.sh ]; then exec sleep 86400; fi
+# The same shop as demo.sh. Let Postgres and nc come up on a cold boot
+# too. Neither the disk marker nor its counterpart in RAM is made here.
+START='if [ ! -f /shop.sh ]; then
 cat >/shop.sh <<"END"
 #!/bin/sh
 while read -r line && [ "${#line}" -gt 1 ]; do :; done
@@ -39,6 +39,7 @@ else
 fi
 END
 chmod +x /shop.sh
+fi
 docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d &
 exec nc -lk -p 8080 -e /shop.sh'
 M=$(vx machine create "$BOOT" --name shop --on worker-a --cpus 2 --memory 1G --net "eth0=$NET" \
@@ -192,13 +193,18 @@ cut() {
         jq -e --arg m "$M" --arg p "${point[1]}" '.machine==$m and .point==$p and .left=="unknown"' "$out/$tag.err"
         wait "$tracer" || true
         sudo bash rewind-ci/three-servers.sh boot worker-a 192.0.2.11
-        until_so 90 inside 'test ! -e /dev/shm/marker && test -s /marker && pidof sleep' >"$out/$tag.cold"
-        inside 'dd if=/marker bs=1M count=4 iflag=direct 2>/dev/null | sha256sum
-            cat /proc/sys/kernel/random/boot_id' >>"$out/$tag.cold"
         local expected=2
         [ "$hold" != late ] || expected=1
-        diff <(head -n 1 "$out/p$expected") <(tail -n 2 "$out/$tag.cold" | head -n 1)
-        [ "$(tail -n 1 "$out/$tag.cold")" != "$(sed -n '3p' "$out/p$expected")" ]
+        right "$expected"
+        machine >"$out/$tag.json"
+        [ "$(identity <"$out/$tag.json")" = "$same" ] && [ "$(port)" = "$public" ] || fail "$tag: identity changed"
+        inside 'test ! -e /dev/shm/marker
+            dd if=/marker bs=1M count=4 iflag=direct 2>/dev/null | sha256sum
+            cat /proc/sys/kernel/random/boot_id
+            psql -U postgres -Atc "select count(*),sum(number) from orders"' >"$out/$tag.cold"
+        diff <(sed -n '1p;$p' "$out/p$expected") <(sed -n '1p;$p' "$out/$tag.cold")
+        [ "$(sed -n '2p' "$out/$tag.cold")" != "$(sed -n '3p' "$out/p$expected")" ]
+        echo "$round,$hold,$expected,$(((when-from)/1000000))" | tee -a "$out/cold.csv"
         # No in-memory state survives the loss of the VMM. Count the time
         # from the original order, including the cold boot and explicit retry.
         timeout 180 vx machine rewind "$M" "${point[1]}" --json >"$out/$round-retry.rewind"
@@ -249,6 +255,7 @@ done
 echo "step 1 and live moves: $rounds rounds"
 sudo apt-get install -y -q strace >"$out/apt.log"
 echo "round,step,hold,victim,from_ns,killed_ns" >"$out/cuts.csv"
+echo "round,cut,disk_point,answer_ms" >"$out/cold.csv"
 for round in $(seq "$rounds"); do
     back pre-peer 2 worker-a
     until_so 30 serving "$round-before-peer"
