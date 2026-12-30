@@ -56,7 +56,7 @@ for round in $(seq "$rounds"); do
     inside '[ ! -e /junk ] && [ "$(cat /token) $(cat /dev/shm/held)" = "first first" ] &&
         echo 3 >/proc/sys/vm/drop_caches && sha256sum -c /dev/shm/sum >/dev/null' ||
         fail "round $round: the machine is not the point's"
-    # From a log at rest: what one round leaves is not the next one's.
+    # On a slow disk the next round comes before all of this one's data is there.
     sleep 3
 done
 only_our_vmms

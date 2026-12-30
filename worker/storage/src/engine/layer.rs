@@ -91,7 +91,8 @@ pub struct Layer {
     went_back: std::sync::atomic::AtomicU64,
     /// The log's end with the record of a rewind in it, from that rewind on
     /// until a checkpoint past it has the segments it hides given back; else
-    /// 0. A rewind in between leaves it as it is (see `hidden_by_rewind`).
+    /// 0. A rewind in between moves it on only while all that is hidden is
+    /// `HIDDEN_MOST` segments or fewer (see `hidden_by_rewind`).
     hidden_until: std::sync::atomic::AtomicU64,
     spent: [std::sync::atomic::AtomicU64; 4],
     throttled: std::sync::atomic::AtomicBool,
@@ -1544,6 +1545,12 @@ impl Layer {
     }
 
     fn over_bound_at(&self, log: &Log) -> bool {
+        self.over_bound_but(log, self.hidden_until()).0
+    }
+
+    /// Whether the log is over its bound when what rewinds hid before `until`
+    /// is left out, and how many segments that is.
+    fn over_bound_but(&self, log: &Log, until: u64) -> (bool, u64) {
         let segment = self.store.segment_size();
         let starved = self.starved.load(std::sync::atomic::Ordering::Acquire);
         let unplaced = match (&log.failure, starved) {
@@ -1576,26 +1583,29 @@ impl Layer {
         let kept = newest.map_or_else(BTreeSet::new, |(at, reached)| {
             self.kept_unreached(self.store.ordinal(at), &live, &reached)
         });
-        let hidden = self.hidden_by_rewind(log, unplaced > 0, &live, &kept);
-        THROTTLE && held.saturating_sub(kept.len() as u64 + hidden) > bound + checkpoints
+        let hidden = self.hidden_by_rewind(log, until, unplaced > 0, &live, &kept);
+        let counted = held.saturating_sub(kept.len() as u64 + hidden);
+        (THROTTLE && counted > bound + checkpoints, hidden)
     }
 
-    /// The segments of the log that a rewind hid whole and that no checkpoint
-    /// has had given back yet, but those among `kept`; `unplaced` says whether
-    /// the unpushed tail's segments with no place are counted as held. They do
-    /// not count toward the log's bound: the map reaches next to nothing right
-    /// after a rewind, and the machine's writes would wait, and with them its
-    /// next rewind, until the pool has all that nobody reads any more. Only
-    /// what one rewind hid is left out until it is given back, so that a
-    /// machine that writes and goes back on end stays bounded too.
+    /// The segments of the log before `until` that a rewind hid whole and that
+    /// no checkpoint has had given back yet, but those among `kept`;
+    /// `unplaced` says whether the unpushed tail's segments with no place are
+    /// counted as held. They do not count toward the log's bound: the map
+    /// reaches next to nothing right after a rewind, and the machine's writes
+    /// would wait, and with them its next rewind, until the pool has all that
+    /// nobody reads any more. What one rewind hid is left out until it is
+    /// given back, and what later ones hid with it up to `HIDDEN_MOST`
+    /// segments, so that a machine that writes and goes back on end stays
+    /// bounded too.
     fn hidden_by_rewind(
         &self,
         log: &Log,
+        until: u64,
         unplaced: bool,
         live: &BTreeSet<u32>,
         kept: &BTreeSet<u32>,
     ) -> u64 {
-        let until = self.hidden_until();
         if until == 0 {
             return 0;
         }
@@ -1626,8 +1636,13 @@ impl Layer {
             .map(|refs| refs.at)
             .max();
         if until > 0 && newest.is_some_and(|at| at >= until) {
-            self.hidden_until
-                .store(0, std::sync::atomic::Ordering::Release);
+            // Unless a rewind has moved it on meanwhile.
+            let _ = self.hidden_until.compare_exchange(
+                until,
+                0,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            );
         }
     }
 
@@ -2122,12 +2137,12 @@ impl Layer {
                 self.rebase_making(log.end, "the guest wrote while a write waits");
             }
             if goes_back && appended.is_ok() {
-                let _ = self.hidden_until.compare_exchange(
-                    0,
-                    log.end,
-                    std::sync::atomic::Ordering::AcqRel,
-                    std::sync::atomic::Ordering::Acquire,
-                );
+                if self.hidden_until() == 0
+                    || self.over_bound_but(&log, log.end).1 <= HIDDEN_MOST
+                {
+                    self.hidden_until
+                        .store(log.end, std::sync::atomic::Ordering::Release);
+                }
                 // Of what made writes wait, the rewind hid the most.
                 self.throttled.store(
                     self.over_bound_at(&log),
@@ -4194,6 +4209,10 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
 /// hundredths: the guest's writes wait while it is larger, and beyond it
 /// mostly live segments are cleaned too, whatever it costs.
 pub const LOG_BOUND_PERCENT: u64 = 125;
+
+/// The segments hidden by several rewinds that may be left out of that bound
+/// together until they are given back: 1 GiB with segments of 64 MiB.
+const HIDDEN_MOST: u64 = 16;
 
 /// The bytes the log may take of the pool when its map reaches `reached`,
 /// at a bound of `percent` hundredths.

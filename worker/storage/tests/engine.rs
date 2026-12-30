@@ -10610,8 +10610,48 @@ fn neither_a_rewind_nor_the_write_after_it_waits_for_what_the_rewind_hid() {
     let _ = engine.stop();
 }
 
-/// Only what one rewind hid is left out of the log's bound until the pool has
-/// it: a machine that writes and goes back again and again while the pool
+/// A machine that writes and goes back again before the pool has what the
+/// rewind before hid does not wait either, as long as all of it is little.
+#[test]
+fn a_second_rewind_soon_after_the_first_does_not_make_writes_wait() {
+    let place = Place::small();
+    let size = 32 * MIB;
+    let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
+    place
+        .record
+        .put("v", size, &[], Some("v-0"), Some("worker-0"));
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    for again in 0..2 {
+        let mut model = Model::new(size);
+        // Five segments of the log, where two may be held beyond the map's.
+        for at in 0..20 {
+            model.write(
+                &disk,
+                at * MIB,
+                &pattern(again * 20 + at + 1, MIB as usize),
+            );
+        }
+        engine
+            .rewind(&volume, &live, &RewindTo::Nothing)
+            .expect("a rewind");
+        let after = stats(&engine, "v-0");
+        assert!(
+            !after.throttled,
+            "a write after rewind {again} would wait: {after:?}"
+        );
+    }
+    let mut model = Model::new(size);
+    model.write(&disk, 0, &pattern(50, 4096));
+    model.check(&disk);
+    gated.let_go();
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// Only what one rewind hid, or little, is left out of the log's bound until
+/// the pool has it: a machine that writes and goes back again and again while the pool
 /// takes nothing has its writes wait in the end, and goes on once the pool
 /// takes them, with what was hidden given back.
 #[test]
@@ -10627,18 +10667,25 @@ fn a_log_rewound_again_and_again_stays_bounded() {
     let disk = engine.warm(&volume).expect("warm");
     write_until_throttled(&engine, &disk, &mut Model::new(size));
     let filled = stats(&engine, "v-0").end;
-    engine
-        .rewind(&volume, &live, &RewindTo::Nothing)
-        .expect("a rewind");
-    write_until_throttled(&engine, &disk, &mut Model::new(size));
-    engine
-        .rewind(&volume, &live, &RewindTo::Nothing)
-        .expect("a second rewind, over the bound");
-    let over = stats(&engine, "v-0");
-    assert!(over.throttled, "the second one's still counts: {over:?}");
+    let over = loop {
+        engine
+            .rewind(&volume, &live, &RewindTo::Nothing)
+            .expect("a rewind, over the bound");
+        let after = stats(&engine, "v-0");
+        // What may be left out, 16 segments, and what is written until it is
+        // seen that a rewind hid more.
+        assert!(
+            after.end <= 16 * 4 * MIB + 3 * filled,
+            "the log grew past its bound, first throttled at {filled}: {after:?}"
+        );
+        if after.throttled {
+            break after;
+        }
+        write_until_throttled(&engine, &disk, &mut Model::new(size));
+    };
     assert!(
-        over.end <= 3 * filled,
-        "the log grew past its bound, first throttled at {filled}: {over:?}"
+        over.end > filled + 4 * MIB,
+        "what the first one hid does not count: {over:?}"
     );
     gated.let_go();
     let since = Instant::now();
