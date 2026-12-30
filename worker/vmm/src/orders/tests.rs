@@ -555,7 +555,7 @@ async fn a_stop_or_start_in_the_instant_a_machine_ends_itself_waits_until_its_di
         paused.message()
     );
     let saved = orders
-        .save(Request::new(crate::proto::SaveRequest { point: None }))
+        .save(Request::new(crate::proto::SaveRequest::default()))
         .await
         .expect_err("a machine that is ending is not saved");
     assert!(saved.message().contains("is ending"), "{}", saved.message());
@@ -862,7 +862,10 @@ async fn a_machine_on_its_way_back_to_a_point_is_not_resumed_and_says_so_when_st
     };
     let resume = async |call_off| {
         orders
-            .resume(Request::new(proto::ResumeRequest { call_off }))
+            .resume(Request::new(proto::ResumeRequest {
+                call_off,
+                send: Vec::new(),
+            }))
             .await
             .expect_err("nothing of it is built to run")
     };

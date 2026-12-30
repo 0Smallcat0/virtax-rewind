@@ -6,8 +6,8 @@ use std::path::Path;
 use virtax_machine::Bytes;
 
 use crate::abi::{self, Plain};
-use crate::failures::{NoSuchMemory, unknown};
-use crate::names::MemoryName;
+use crate::failures::{NoSuchLayer, NoSuchMemory, unknown};
+use crate::names::{MemoryLayerName, MemoryName};
 use crate::{MEMORY, open_device};
 
 pub struct Memory {
@@ -83,6 +83,44 @@ impl Memory {
         // SAFETY: the argument is the struct this ioctl takes, and lives through the call.
         unsafe { abi::release(self.file.as_raw_fd(), &mut argument) }?;
         Ok(argument.released)
+    }
+
+    /// Makes the region that has `layer` under its own read as it did when
+    /// that layer was frozen, and says how many pages that took. Every layer
+    /// under its own stays as it is, those over `layer` too, so a later one
+    /// can be gone back to as well. Nobody may write the memory meanwhile.
+    /// Done again, after a failure too, it gives the same bytes. Refused with
+    /// nothing changed when no region of the memory has the layer (merged, or
+    /// of another memory).
+    pub fn back(&self, layer: &MemoryLayerName) -> io::Result<Result<u64, NoSuchLayer>> {
+        self.back_or_look(layer, false)
+    }
+
+    /// Whether [`Memory::back`] could go back to the layer; changes nothing.
+    pub fn can_go_back(&self, layer: &MemoryLayerName) -> io::Result<Result<(), NoSuchLayer>> {
+        Ok(self.back_or_look(layer, true)?.map(|_| ()))
+    }
+
+    fn back_or_look(
+        &self,
+        layer: &MemoryLayerName,
+        look: bool,
+    ) -> io::Result<Result<u64, NoSuchLayer>> {
+        let mut argument = abi::Back {
+            layer: layer.encode(),
+            pages: 0,
+            failure: abi::NONE,
+            look: u32::from(look),
+        };
+        // SAFETY: the argument is the struct this ioctl takes, and lives through the call.
+        unsafe { abi::back(self.file.as_raw_fd(), &mut argument) }?;
+        match argument.failure {
+            abi::NONE => Ok(Ok(argument.pages)),
+            abi::NO_SUCH_LAYER => Ok(Err(NoSuchLayer {
+                layer: layer.clone(),
+            })),
+            other => Err(unknown(other)),
+        }
     }
 }
 

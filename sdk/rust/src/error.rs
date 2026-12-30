@@ -234,6 +234,22 @@ words! {
 }
 
 words! {
+    /// What a machine is after a rewind that failed: [`Conflict::NotRewound`].
+    Left, "state a machine is left in" {
+        /// The answer was lost on its way: the machine is untouched, or goes on to the point by itself.
+        Unknown => "unknown",
+        /// As it was before it was asked: nothing of it went back.
+        Untouched => "untouched",
+        /// Held still on its way: a part of it may be at the point, and the rest follows by itself before it runs on.
+        Held => "held",
+        /// Whole, and held still: it runs on as soon as its worker can have it.
+        Paused => "paused",
+        /// Ended: a part of it had gone back and the rest could not.
+        Ended => "ended",
+    }
+}
+
+words! {
     /// The part of a rule that cannot be read.
     RulePart, "part" {
         /// Allow or deny.
@@ -1199,6 +1215,17 @@ pub enum Conflict {
         /// The machine.
         machine: MachineId,
     },
+    /// The machine did not go back to the point, or did and is still held.
+    NotRewound {
+        /// The machine.
+        machine: MachineId,
+        /// The point it was to go to.
+        point: PointId,
+        /// What the machine is now.
+        left: Left,
+        /// Why, in the API's own words.
+        why: String,
+    },
     /// The node's build cannot apply the rules the cluster has agreed to: it is not let in, and asks again once it
     /// runs a build that can.
     CannotFollow {
@@ -1334,6 +1361,7 @@ impl Conflict {
             Self::KeyTwice { .. } => "the gateway has this key already",
             Self::ExecNameTaken { .. } => "a command of that name runs in the machine already",
             Self::NotMoving { .. } => "the machine is not moving",
+            Self::NotRewound { why, .. } => why,
             Self::CannotFollow { .. } => {
                 "the node's build cannot apply the rules the cluster has agreed to"
             }
@@ -1450,6 +1478,15 @@ impl fmt::Display for Conflict {
             Self::KeyTwice { key } => Said::new(self.reason()).field("key", key),
             Self::ExecNameTaken { exec } => Said::new(self.reason()).field("exec", exec),
             Self::NotMoving { machine } => Said::new(self.reason()).field("machine", machine),
+            Self::NotRewound {
+                machine,
+                point,
+                left,
+                ..
+            } => Said::new(self.reason())
+                .field("machine", machine)
+                .field("point", point)
+                .field("left", left),
             Self::CannotFollow { applies, agreed } => Said::new(self.reason())
                 .field("applies", format!("{}-{}", applies.from, applies.to))
                 .field("agreed", agreed),
@@ -2479,6 +2516,21 @@ fn known(name: &str, bytes: &[u8], sentence: &str) -> Option<Error> {
             let it: model::NotMoving = decoded(bytes)?;
             Error::Conflict(Conflict::NotMoving {
                 machine: it.machine.into(),
+            })
+        }
+        "virtax.machine.NotRewound" => {
+            let it: model::NotRewound = decoded(bytes)?;
+            Error::Conflict(Conflict::NotRewound {
+                left: match it.left() {
+                    model::not_rewound::Left::Unknown => Left::Unknown,
+                    model::not_rewound::Left::Untouched => Left::Untouched,
+                    model::not_rewound::Left::Held => Left::Held,
+                    model::not_rewound::Left::Paused => Left::Paused,
+                    model::not_rewound::Left::Ended => Left::Ended,
+                },
+                machine: it.machine.into(),
+                point: it.point.into(),
+                why: sentence.to_owned(),
             })
         }
         "virtax.cluster.CannotFollow" => {

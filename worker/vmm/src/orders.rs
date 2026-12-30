@@ -212,6 +212,7 @@ fn busy(held: &Held) -> proto::Busy {
         why_ended: held.why_ended.clone(),
         faulted: held.faulted,
         going_back: held.going_back.is_some(),
+        going_back_to: held.going_back.clone(),
     }
 }
 
@@ -612,6 +613,22 @@ fn bad_place(at: &str, reason: impl std::fmt::Display) -> Status {
         "virtax.vmm.BadPlace",
         &proto::BadPlace { at: at.to_owned() },
     )
+}
+
+/// The point of another machine a machine is asked to go to.
+fn other_point(across: proto::Across) -> Result<crate::vm::rewind::Other, Status> {
+    let never = |error: anyhow::Error| Status::out_of_range(format!("{error:#}"));
+    let proto::Across {
+        state,
+        memory,
+        runs,
+    } = across;
+    Ok(crate::vm::rewind::Other {
+        state: crate::saved::decode(&state).map_err(|error| never(error.into()))?,
+        memory: virtax_host_module::MemoryName::try_from(memory)
+            .map_err(|error| never(error.into()))?,
+        runs: runs.iter().map(|run| (run.start, run.size)).collect(),
+    })
 }
 
 fn unshown(error: Unmade) -> Status {
@@ -1520,7 +1537,7 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::ResumeRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        let proto::ResumeRequest { call_off } = request.into_inner();
+        let proto::ResumeRequest { call_off, send } = request.into_inner();
         self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
@@ -1542,6 +1559,7 @@ impl vmm_server::Vmm for Orders {
                 shared.publish(&holding);
                 return Err(blocks_lost(&lost));
             }
+            vm.send_on_taps(&send);
             held.phase = Phase::Running;
             let reply = busy(held);
             shared.publish(&holding);
@@ -1554,7 +1572,7 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::SaveRequest>,
     ) -> Result<Response<proto::Saved>, Status> {
-        let point = request.into_inner().point;
+        let proto::SaveRequest { point, points } = request.into_inner();
         self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
@@ -1570,13 +1588,13 @@ impl vmm_server::Vmm for Orders {
                 return Err(wrong_phase(held.phase));
             };
             let started = std::time::Instant::now();
-            vm.forget_point();
+            vm.keep_points(&points);
             let (mut state, mut steps) = vm
                 .save_timed()
                 .map_err(|error| cannot_save(format!("{error:#}")))?;
             if let Some(point) = &point {
                 let keeping = std::time::Instant::now();
-                vm.keep_point(point, &state);
+                vm.keep_point(point, &state, &held.machine);
                 steps.push((String::from("keep"), keeping.elapsed().as_micros()));
             }
             let mut last = std::time::Instant::now();
@@ -1608,7 +1626,12 @@ impl vmm_server::Vmm for Orders {
         &self,
         request: Request<proto::RewindRequest>,
     ) -> Result<Response<proto::Busy>, Status> {
-        let proto::RewindRequest { point, only_check } = request.into_inner();
+        let proto::RewindRequest {
+            point,
+            only_check,
+            layers,
+            across,
+        } = request.into_inner();
         self.blocking(move |shared| {
             let mut holding = lock(&shared.holding);
             let Holding::Busy(held) = &mut *holding else {
@@ -1617,19 +1640,46 @@ impl vmm_server::Vmm for Orders {
             if held.ending {
                 return Err(ending());
             }
+            // What the machine's assets are, where it matters below.
+            let assets = match &across {
+                Some(_) => match held.shown(&shared.assets).map_err(unshown)? {
+                    Some(shown) => shown.seen(&shared.assets).map_err(unseen)?.0.to_string(),
+                    None => String::new(),
+                },
+                None => String::new(),
+            };
             let (Phase::Paused, Some(vm)) = (held.phase, &held.vm) else {
                 return Err(wrong_phase(held.phase));
             };
+            if let Some(other) = held.going_back.as_ref().filter(|to| **to != point) {
+                return Err(going_back(other));
+            }
             let started = std::time::Instant::now();
-            vm.check_rewind(&point)
-                .map_err(|error| Status::failed_precondition(format!("{error:#}")))?;
+            let on_the_way = held.going_back.is_some();
+            let other = across.map(other_point).transpose()?;
+            if let Some(other) = &other {
+                let taken = &other.state.assets;
+                if *taken != assets {
+                    return Err(Status::out_of_range(format!(
+                        "the point was taken on the assets {taken:?}, and the machine has {assets:?}"
+                    )));
+                }
+            }
+            vm.check_rewind(&point, &layers, other.as_ref(), &held.machine, on_the_way)
+                .map_err(|error| {
+                    let why = format!("{error:#}");
+                    match error.is::<crate::vm::NotAtRest>() {
+                        true => Status::failed_precondition(why),
+                        false => Status::out_of_range(why),
+                    }
+                })?;
             if only_check {
                 held.going_back = Some(point);
                 let reply = busy(held);
                 shared.publish(&holding);
                 return Ok(Response::new(reply));
             }
-            match vm.go_back(&point, &held.fittings.boot) {
+            match vm.go_back(&point, &layers, other.as_ref(), &held.fittings.boot) {
                 Ok(times) => {
                     held.going_back = None;
                     // The machine is told to drop its side of these.

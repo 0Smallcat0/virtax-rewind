@@ -1,0 +1,73 @@
+
+running 1 test
+point 0: Mail { count: 50, errors: 0, code: 0, monotonic: 853898236, boottime: 853898267, tsc: 3678739498, wakes: 50, reads: 51, readers: [441, 462], writer: 87, wiped: 0, pairs: 0, hung: 0 }
+jump_ns 1 0 0 1385 411075 2827327 122960 132674 386633 37858263
+jump_ns 2 0 0 561 461178 7712523 104728 137961 393241 11684308
+jump_ns 3 0 0 562 405775 1363047 112211 129017 409790 12259799
+jump_ns 4 0 0 565 443829 3895745 110857 128207 375203 7569154
+jump_ns 5 0 0 431 379800 771047 129888 120527 347311 4011025
+jump_ns 6 0 0 587 387983 1350361 104254 137816 329271 8738508
+jump_ns 7 0 0 557 362887 2558084 105878 121994 398063 8464452
+jump_ns 8 0 0 561 427570 1246179 117015 120147 361625 8796134
+jump_ns 9 0 0 601 402183 2834092 104771 124321 362098 9798825
+jump_ns 10 0 0 426 394019 1855926 108742 128715 370131 7760793
+point 1: Mail { count: 58, errors: 0, code: 0, monotonic: 874125229, boottime: 874125251, tsc: 3725261519, wakes: 58, reads: 59, readers: [512, 526], writer: 94, wiped: 0, pairs: 0, hung: 0 }
+slow in round 11: Mail { count: 58, errors: 0, code: 0, monotonic: 874125229, boottime: 874125251, tsc: 3725261519, wakes: 58, reads: 59, readers: [512, 526], writer: 94, wiped: 0, pairs: 0, hung: 0 } -> Mail { count: 66, errors: 0, code: 0, monotonic: 915665754, boottime: 915665788, tsc: 3820804674, wakes: 66, reads: 66, readers: [552, 568], writer: 94, wiped: 0, pairs: 0, hung: 0 }
+slow: preemption_other went up by 5 in the last half
+slow: preemption_reported went up by 13 in the last half
+slow: req_event went up by 233 in the last half
+slow: irq_injections went up by 91 in the last half
+slow: insn_emulation went up by 51 in the last half
+slow: fpu_reload went up by 111 in the last half
+slow: host_state_reload went up by 128 in the last half
+slow: irq_exits went up by 71 in the last half
+slow: irq_window_exits went up by 40 in the last half
+slow: io_exits went up by 111 in the last half
+slow: exits went up by 731 in the last half
+slow: pf_fixed went up by 274 in the last half
+slow: pf_taken went up by 414 in the last half
+slow: pages_4k went up by 202 in the last half
+slow: remote_tlb_flush_requests went up by 72 in the last half
+slow: remote_tlb_flush went up by 72 in the last half
+slow: host interrupt RES Rescheduling interrupts went up by 37 in the last half
+slow: host interrupt CAL Function call interrupts went up by 108 in the last half
+slow: host interrupt HVS Hyper-V stimer0 interrupts went up by 323 in the last half
+slow: vm::rewind::lin 37519 ran 3993 us and waited 69 us of the last half
+slow: vm::rewind::lin 37523 ran 436 us and waited 5 us of the last half
+slow: virtax-cpu-0 37525 ran 20840 us and waited 208 us of the last half
+slow: vm::rewind::lin 37527 ran 128 us and waited 0 us of the last half
+slow: vm::rewind::lin 37528 ran 124 us and waited 0 us of the last half
+slow: vm::rewind::lin 37529 ran 208 us and waited 6 us of the last half
+slow: vm::rewind::lin 37530 ran 174 us and waited 0 us of the last half
+slow: virtax-block 37709 ran 4197 us and waited 27 us of the last half
+slow: virtax-block 37710 ran 407 us and waited 0 us of the last half
+jump_ns 11 1 1 1410 480737 1858222 104416 128065 429589 43175135
+
+thread 'vm::rewind::linux_tests::jumps_between_points' (37519) panicked at worker/vmm/src/vm/rewind_linux_test.rs:1156:13:
+1214 pages differ in jump 12 from 1 to 0:
+module page 0x1068000 byte 0xac0 0x1 -> 0x0 and 1 more
+module page 0x106a000 byte 0x198 0x21 -> 0x86 and 1 more
+vmm page 0x1068000 byte 0xac0 0x1 -> 0x0 and 1 more
+vmm page 0x106a000 byte 0x198 0x21 -> 0x86 and 1 more
+module page 0x1170000 byte 0xc00 0x50 -> 0x10 and 4 more
+module page 0x1178000 byte 0x418 0x19 -> 0x2c and 0 more
+module page 0x11c0000 byte 0x620 0xb -> 0xc and 1 more
+module page 0x11c9000 byte 0x0 0x90 -> 0x10 and 17 more
+vmm page 0x1170000 byte 0xc00 0x50 -> 0x10 and 4 more
+vmm page 0x1178000 byte 0x418 0x19 -> 0x2c and 0 more
+vmm page 0x11c0000 byte 0x620 0xb -> 0xc and 1 more
+vmm page 0x11c9000 byte 0x0 0x90 -> 0x10 and 17 more
+module page 0x1273000 byte 0x330 0x58 -> 0x59 and 0 more
+module page 0x1275000 byte 0x970 0x4c -> 0x0 and 8 more
+module page 0x12a1000 byte 0xa88 0x6e -> 0x7e and 3 more
+module page 0x12a5000 byte 0x410 0xc0 -> 0x80 and 2194 more
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::jumps_between_points ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::jumps_between_points
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 366 filtered out; finished in 5.80s
+

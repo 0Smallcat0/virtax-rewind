@@ -37,7 +37,7 @@ pub const NO_VECTOR: u16 = 0xffff;
 
 const DRIVER_OK: u8 = 4;
 const FEATURES_OK: u8 = 8;
-const NEEDS_RESET: u8 = 0x40;
+pub(super) const NEEDS_RESET: u8 = 0x40;
 
 const COMMON: u64 = 0x0000;
 const COMMON_SIZE: u64 = 0x38;
@@ -192,12 +192,16 @@ pub trait Backend: Send {
     fn keep_writes(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
-    /// Makes what the backend holds now what [`Backend::rewind`] goes back to.
+    /// Makes what the backend holds now a point [`Backend::rewind`] goes back
+    /// to, the next in their order.
     fn keep_point(&mut self) -> anyhow::Result<()> {
         Ok(())
     }
-    fn rewind(&mut self) -> anyhow::Result<()> {
+    fn rewind(&mut self, _point: usize) -> anyhow::Result<()> {
         Ok(())
+    }
+    fn send_on_tap(&self, _tap: &str, _frame: &[u8]) -> Option<std::io::Result<()>> {
+        None
     }
     /// Ends what may still serve the device before a rewind, as a reset does.
     /// A backend whose users stay through the rewind tells them nothing yet.
@@ -1146,15 +1150,17 @@ impl Transport {
 
     /// Whether a point may be taken with the device as it is, its queues
     /// held: one that is broken, or that waits for its host side, is refused,
-    /// for what it waits on is not in a saved state.
+    /// for what it waits on is not in a saved state. One that took over what
+    /// the state it started from has, as the hardware address of the net of
+    /// the machine a point was taken of, runs with that, and a point has it.
     fn check_point(&self, disks: Disks) -> anyhow::Result<()> {
         let name = &self.label.name;
         match self.label.kind {
             // A worker's machine: its storage server has what its disks hold,
             // vhost-net has nothing of a net but its rings' positions, and
             // its assets only ever gain files, none of which it writes.
-            saved::Kind::Block | saved::Kind::Net | saved::Kind::Assets
-                if disks == Disks::Served => {}
+            saved::Kind::Block | saved::Kind::Net | saved::Kind::Assets if disks != Disks::Here => {
+            }
             saved::Kind::Block => anyhow::ensure!(
                 self.backend.immutable_block(),
                 "the block {name} needs an immutable backing for a rewind"
@@ -1163,7 +1169,7 @@ impl Transport {
             _ => anyhow::bail!("the device {name} is of a kind no rewind puts back"),
         }
         anyhow::ensure!(
-            !self.lost && !self.unjoined && !self.stale,
+            (!self.lost || disks == Disks::ServedOnTheWay) && !self.unjoined,
             "the device {name} is without its host side"
         );
         anyhow::ensure!(
@@ -1183,7 +1189,7 @@ impl Transport {
     /// joined what served it) nor when it returns: the queues start at the
     /// thaw, so that nothing writes the machine's memory before the machine
     /// runs.
-    fn rewind(&mut self, device: &saved::Device) -> anyhow::Result<()> {
+    fn rewind(&mut self, device: &saved::Device, point: usize) -> anyhow::Result<()> {
         // A device its driver reset has no queue held, and may have left a
         // thread to end.
         let ended = self.backend.end_for_rewind();
@@ -1199,7 +1205,7 @@ impl Transport {
             let _ = kick.read();
         }
         self.msix.forget_raised();
-        self.backend.rewind()?;
+        self.backend.rewind(point)?;
         let (positions, placed) = self.take_back(device)?;
         let name = &self.label.name;
         anyhow::ensure!(placed, "KVM does not take the notifications of {name} back");
@@ -1308,8 +1314,12 @@ impl Function for Transport {
         }
     }
 
-    fn rewind(&mut self, device: &saved::Device) -> anyhow::Result<()> {
-        Self::rewind(self, device)
+    fn rewind(&mut self, device: &saved::Device, point: usize) -> anyhow::Result<()> {
+        Self::rewind(self, device, point)
+    }
+
+    fn send_on_tap(&self, tap: &str, frame: &[u8]) -> Option<std::io::Result<()>> {
+        self.backend.send_on_tap(tap, frame)
     }
 
     fn relocate(&mut self, slot: usize) {

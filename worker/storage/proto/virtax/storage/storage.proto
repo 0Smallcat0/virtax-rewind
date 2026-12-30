@@ -222,6 +222,28 @@ message TellUnchained {
   repeated string layers = 2;
 }
 
+// The answer to OrderPassedOver.
+message TellPassedOver {
+  string volume = 1;
+  // The live layer it was found for.
+  string live = 2;
+  repeated PassedLayer layers = 3;
+  // Not all is known yet: a rewind or a layer it passed is not whole in the
+  // pool. Asked again later, the answer may name more.
+  bool more_later = 4;
+  // The asking of the order this answers.
+  string asked = 5;
+}
+
+// A frozen layer, whole in the pool, that no read of the volume comes to since
+// it went back to a point under it.
+message PassedLayer {
+  string layer = 1;
+  // The frozen layers of the volume over it or this one from which it is read:
+  // a volume whose top layer of these is one of them still needs it.
+  repeated string read_from = 2;
+}
+
 // An OrderFreeze with if_written whose volume's live layer was not written
 // since it was made: nothing is frozen, and `live` is the live layer that
 // goes on as it is.
@@ -232,11 +254,13 @@ message TellUnwritten {
   string top = 3;
 }
 
-// The volume reads again as it did when its live layer `live` was begun, which
-// is as the point that began it left it.
+// The volume reads again as OrderRewind had it, and writes to `live` as before.
 message TellRewound {
   string volume = 1;
   string live = 2;
+  string to = 3;
+  // Of the order this answers.
+  string asked = 4;
 }
 
 message TellWarm {
@@ -340,6 +364,14 @@ message TellSizes {
   // This server takes OrderRewind. A server of a build before leaves it unset,
   // and a worker refuses a rewind while it does.
   bool rewinds = 8;
+  // It takes OrderRewind to any layer the volume has. A server of a build
+  // before leaves it unset and would take the volume to its last point,
+  // whatever the order names: a worker refuses every rewind while it does.
+  bool rewinds_to_any = 9;
+  // It takes OrderRewind with `like`. A server of a build before leaves it
+  // unset and would take the volume to where its live layer was begun: a worker
+  // orders it none.
+  bool rewinds_like = 10;
 }
 
 message Told {
@@ -371,6 +403,7 @@ message Told {
     TellUnchained unchained = 25;
     TellEmpty empty = 26;
     TellRewound rewound = 27;
+    TellPassedOver passed_over = 28;
   }
 }
 
@@ -526,10 +559,11 @@ message OrderWarm {
 }
 
 // Take these layers out of the volume's chain here, as the record has: each
-// a frozen layer, whole and holding nothing, so that no read changes (rules
-// 10). One the chain does not name is taken as done, so an order given again
-// is answered the same. Refused, nothing changed, if one the chain names is
-// its live layer, not whole yet, or holds anything. Answered TellUnchained.
+// a frozen layer, whole and holding nothing or passed over by a rewind, so
+// that no read changes (rules 10). One the chain does not name is taken as
+// done, so an order given again is answered the same. Refused, nothing changed,
+// if one the chain names is its live layer, not whole yet, or holds anything
+// that is still read. Answered TellUnchained.
 message OrderUnchain {
   string volume = 1;
   repeated string layers = 2;
@@ -547,13 +581,38 @@ message OrderFreeze {
   bool if_written = 3;
 }
 
-// Take the volume back to where its live layer `live` was begun: every write
-// since then is gone, and the layer goes on under its name. Refused, nothing
-// changed, while a queue of the volume runs, and if the volume writes to
-// another layer than `live` by now. Answered TellRewound.
+// Take the volume back to a point: every write since then is gone, and the
+// live layer `live` goes on under its name. Refused, nothing changed, while a
+// queue of the volume runs, if the volume writes to another layer than `live`
+// by now, and if it has no layer `to`. Answered TellRewound.
 message OrderRewind {
   string volume = 1;
   string live = 2;
+  // The volume's top layer as the point has it. The frozen layers over it stay
+  // as they are and are not read any more. Empty: to where `live` was begun,
+  // or, with `to_nothing`, to before the volume's first layer.
+  string to = 3;
+  bool to_nothing = 4;
+  // Which asking this is, told back in the answer. Only that answer says that
+  // no rewind of the volume is still to come: one ordered before, by a worker
+  // that ended, may be answered first.
+  string asked = 5;
+  // To where another volume was, whose layers these were then, the first one
+  // first: the volume goes back to the topmost layer both have, and what the
+  // others hold is copied into `live` with it, all of it or nothing. Refused
+  // when that is more than the server copies. `to` and `to_nothing` are unset.
+  repeated string like = 6;
+  // With `like`: only read what it needs, to have it ready, and change nothing.
+  // The volume's machine may run meanwhile.
+  bool ahead = 7;
+}
+
+// Say which frozen layers of the volume, whole in the pool, no read of it comes
+// to any more. Changes nothing. Answered TellPassedOver.
+message OrderPassedOver {
+  string volume = 1;
+  // Told again in the answer: one asked before a rewind says nothing of after.
+  string asked = 2;
 }
 
 message OrderSave {
@@ -660,6 +719,7 @@ message Ordered {
     OrderLetGo let_go = 24;
     OrderUnchain unchain = 25;
     OrderRewind rewind = 26;
+    OrderPassedOver passed_over = 27;
   }
   optional TraceContext trace = 11;
 }

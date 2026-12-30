@@ -36,6 +36,7 @@ from virtax._types.machine import (
     Placed,
     RemovedMachine,
     RemovedWithDisks,
+    Rewound,
     SecretFile,
     Start,
     UsesService,
@@ -67,6 +68,7 @@ RESUME = Method(_MACHINE, "Resume", machine_pb2.ResumeRequest, cluster_pb2.Wante
 HIBERNATE = Method(_MACHINE, "Hibernate", machine_pb2.HibernateRequest, cluster_pb2.Wanted)
 WAKE = Method(_MACHINE, "Wake", machine_pb2.WakeRequest, cluster_pb2.Wanted)
 CAPTURE = Method(_MACHINE, "Capture", machine_pb2.CaptureRequest, model_pb2.Point)
+REWIND = Method(_MACHINE, "Rewind", machine_pb2.RewindRequest, machine_pb2.Rewound)
 MOVE = Method(_MACHINE, "Move", machine_pb2.MoveRequest, cluster_pb2.Placed)
 BACK = Method(_MACHINE, "Back", machine_pb2.BackRequest, cluster_pb2.Placed)
 RESIZE = Method(_MACHINE, "Resize", machine_pb2.ResizeRequest, cluster_pb2.Placed)
@@ -716,6 +718,25 @@ class AsyncMachines:
         if not wait:
             return taken
         return point_of(await self._wire.unary(_point.READY, point_pb2.ReadyRequest(point=taken.id)))
+
+    async def rewind(self, machine: MachineRef, point: Point | str) -> Rewound:
+        """Takes the machine to any point of it that is still kept, earlier or later, and answers once it runs on from
+        there: its memory and its disks are what they were at the point, and it stays the same machine, with its id,
+        addresses and ports. What was written since is gone; the points of it stay whole.
+
+        A running machine goes there in place. One that does not run, or can no longer go there in place, is started
+        from the point. A point of another machine of its tree will do too.
+
+        A failure is NotRewound, and its `left` says what the machine is now."""
+        request = machine_pb2.RewindRequest(machine=ref(machine, "machine"), point=ref(point, "point"))
+        went = await self._wire.unary(REWIND, request)
+        return Rewound(
+            machine=placed_of(went.machine),
+            held_still=timedelta(microseconds=went.held_still_us),
+            disks=timedelta(microseconds=went.disks_us),
+            memory=timedelta(microseconds=went.memory_us),
+            started=went.started,
+        )
 
     async def _move(
         self,

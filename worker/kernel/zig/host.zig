@@ -8,6 +8,7 @@ const Region = @import("Region.zig");
 pub const panic = std.debug.no_panic;
 
 comptime {
+    _ = @import("back.zig");
     _ = @import("control.zig");
     _ = @import("fault.zig");
     _ = @import("release.zig");

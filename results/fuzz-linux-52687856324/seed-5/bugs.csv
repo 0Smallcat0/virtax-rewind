@@ -1,0 +1,9 @@
+name,execution,seconds,where,words,again,fix,subject
+linux-release-rewind-5,1280,1.442,squashfs_copy_data < squashfs_fill_page < squashfs_readahead,general protection fault,yes,3d2f0cb66c909ea2312cdef465165bb9a3ba2d84,Squashfs: check block offset is not negative
+linux-release-rewind-5,7188,9.668,read_blocklist < squashfs_read_folio < filemap_read_folio,Oops,yes,be383effaee3d89034f0828038f95065b518772e,Squashfs: check the inode number is not the invalid value of zero
+linux-release-rewind-5,52230,112.081,squashfs_read_metadata < squashfs_lookup < __lookup_slow,general protection fault,yes,6b847d65f5b0065e02080c61fad93d57d6686383,Squashfs: check metadata block offset is within range
+linux-release-rewind-5,55644,123.449,squashfs_readahead < read_pages < page_cache_ra_unbounded,KASAN: slab-out-of-bounds in squashfs_readahead,yes,984ed0567f5d4243daf609760b60e7e1aa62fa8f,Squashfs: fix variable overflow triggered by sysbot
+linux-release-start-5,1280,52.611,squashfs_copy_data < squashfs_fill_page < squashfs_readahead,general protection fault,yes,3d2f0cb66c909ea2312cdef465165bb9a3ba2d84,Squashfs: check block offset is not negative
+linux-release-start-5,7188,332.864,read_blocklist < squashfs_read_folio < filemap_read_folio,Oops,yes,be383effaee3d89034f0828038f95065b518772e,Squashfs: check the inode number is not the invalid value of zero
+linux-release-start-5,52230,2797.053,squashfs_read_metadata < squashfs_lookup < __lookup_slow,general protection fault,yes,6b847d65f5b0065e02080c61fad93d57d6686383,Squashfs: check metadata block offset is within range
+linux-release-start-5,55644,3014.324,squashfs_readahead < read_pages < page_cache_ra_unbounded,KASAN: slab-out-of-bounds in squashfs_readahead,yes,984ed0567f5d4243daf609760b60e7e1aa62fa8f,Squashfs: fix variable overflow triggered by sysbot

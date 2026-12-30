@@ -35,10 +35,11 @@ const COPIES_OUTSIDE_LOCKS: &str = "/sys/module/virtax_host/parameters/copies_ou
 pub const ABI_PARAMETER: &str = "/sys/module/virtax_host/parameters/abi";
 const MODULE: &str = "/sys/module/virtax_host";
 
-/// The numbers of the module's ABI this build can use: 2, and 1, which has
-/// no regions listing ([`Control::regions`] says None) and lays past keep
-/// with no bound (no [`NoRoom`]).
-pub const KNOWN_ABIS: &[u32] = &[1, abi::VERSION];
+/// The numbers of the module's ABI this build can use: 3; 2, which cannot go
+/// back to a layer under a region's own ([`Memory::back`] is refused); and 1,
+/// which has no regions listing either ([`Control::regions`] says None) and
+/// lays past keep with no bound (no [`NoRoom`]).
+pub const KNOWN_ABIS: &[u32] = &[1, 2, abi::VERSION];
 
 /// The number of the ABI the loaded host module speaks, from its parameter
 /// `abi`; None when no host module is loaded. A module from before it said
@@ -243,6 +244,7 @@ mod tests {
         assert_eq!(size_of::<abi::Write>(), 64 + 32 + 8);
         assert_eq!(size_of::<abi::Take>(), 64 + 16);
         assert_eq!(size_of::<abi::Release>(), 24);
+        assert_eq!(size_of::<abi::Back>(), 64 + 16);
         assert_eq!(size_of::<abi::Receive>(), 64 + 16);
         assert_eq!(size_of::<abi::Holds>(), 64 + 24 + 8);
         assert_eq!(size_of::<abi::Remove>(), 64 + 8);

@@ -8,6 +8,7 @@
 //! doorbell is a port KVM turns into an event itself, so that neither the
 //! guest nor this side goes through the VMM's processor thread for it.
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -39,6 +40,9 @@ const WROTE: usize = 8 + DEPTH + WORDS / 8;
 /// How long to look for the doorbell without sleeping. A thread that sleeps
 /// wakes late, and most inputs are done sooner than this.
 const AWAKE: Duration = Duration::from_millis(5);
+/// A started machine is given so many times the patience: it takes a fault on
+/// every page it touches, and slow is not hung.
+const STARTED: u32 = 5;
 /// A guest without an operating system boots in milliseconds, Linux in seconds.
 const READY_WITHIN: Duration = Duration::from_secs(60);
 
@@ -69,7 +73,8 @@ pub enum Way {
     Lazy,
     /// Another machine started from the point over the shared memory, as
     /// virtax starts one, in this process. The process, its orders and its
-    /// disks are left out, so this is the least that way can cost.
+    /// disks are left out, so it costs less than virtax's own way. To take it
+    /// down again is virtax's code too, which waits 5 ms for its processor.
     Start,
     /// Not at all: the guest goes on with whatever the last input left.
     Keep,
@@ -280,10 +285,61 @@ fn sealed_disk() -> anyhow::Result<OwnedFd> {
     Ok(disk.into())
 }
 
-/// A machine started from the point, and what it stands on.
+/// A region of the host module, which goes when this does: the module itself
+/// would keep it after the process.
+struct Laid {
+    control: Arc<Control>,
+    name: RegionName,
+    /// The layer that stays when the region goes, because it was frozen.
+    under: Option<MemoryLayerName>,
+    gone: bool,
+}
+
+impl Laid {
+    fn new(control: &Arc<Control>, name: RegionName, under: Option<MemoryLayerName>) -> Self {
+        Self {
+            control: control.clone(),
+            name,
+            under,
+            gone: false,
+        }
+    }
+
+    fn remove(mut self) -> anyhow::Result<()> {
+        self.take_away()
+    }
+
+    fn take_away(&mut self) -> anyhow::Result<()> {
+        if std::mem::replace(&mut self.gone, true) {
+            return Ok(());
+        }
+        self.control.remove(&self.name)??;
+        if let Some(under) = &self.under {
+            self.control.forget(under)??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Laid {
+    fn drop(&mut self) {
+        if let Err(error) = self.take_away() {
+            tracing::warn!(%error, "a region stays in the host module");
+        }
+    }
+}
+
+/// A machine started from the point, and what it stands on, which goes after it.
 struct Started {
     vm: Vm,
-    region: RegionName,
+    region: Laid,
+}
+
+/// How an input went in the two guests of `Rig::differ`.
+pub struct Compared {
+    /// Whether the guest took it without having been brought back for it.
+    pub kept: bool,
+    pub difference: Option<String>,
 }
 
 /// A guest at its point, and the means to run inputs from there.
@@ -292,9 +348,9 @@ pub struct Rig {
     session: Session,
     guest: Guest,
     parts: Parts,
-    control: Control,
+    control: Arc<Control>,
     names: Names,
-    region: RegionName,
+    region: Laid,
     bell: EventFd,
     mail: Mail,
     /// The turn the guest was at when the point was taken, and is at now.
@@ -315,21 +371,24 @@ impl Rig {
     /// Boots `guest` and takes the point once the guest waits for its first
     /// input after those of `before`, which it runs one after the other: a
     /// point behind a handshake or a header is one with inputs before it.
+    /// `gather`: see [`Kept::varied`].
     pub fn new(
         guest: Guest,
+        gather: u32,
         before: &[Vec<u8>],
         patience: Duration,
         runtime: tokio::runtime::Handle,
     ) -> anyhow::Result<Self> {
         let parts = Parts::new(&guest, runtime.clone())?;
         let names = Names(format!("fuzz-{}", std::process::id()));
-        let control = Control::open()?;
-        let region = control.create(Bytes(guest.memory), &[], &names.layer("base")?)??;
-        let memory = names.memory("base")?;
+        let control = Arc::new(Control::open()?);
+        let (base, memory) = (names.layer("base")?, names.memory("base")?);
+        let region = control.create(Bytes(guest.memory), &[], &base)??;
+        let region = Laid::new(&control, region.name, Some(base));
         control.map(&region.name, &memory, Bytes(0))??;
         let (out, mut written) = serial::output();
         let mut session = Session::boot(parts.setup(&Backing::Module(memory), out))?;
-        session.kept = Kept::of(guest.memory).varied();
+        session.kept = Kept::of(guest.memory).varied(gather);
         let bell = EventFd::new(EFD_NONBLOCK)?;
         listen(&session.vm, &bell)?;
         let began = Instant::now();
@@ -347,7 +406,7 @@ impl Rig {
             guest,
             parts,
             control,
-            region: region.name,
+            region,
             bell,
             mail,
             point: 0,
@@ -392,7 +451,9 @@ impl Rig {
         guest.read_slice(&mut bytes, GuestAddress(self.mail.places))?;
         // Each place is its address and a word of flags.
         Ok(bytes
-            .chunks_exact(16)
+            .as_chunks::<16>()
+            .0
+            .iter()
             .filter_map(|place| place.first_chunk().copied().map(u64::from_le_bytes))
             .collect())
     }
@@ -404,38 +465,50 @@ impl Rig {
             Way::Lazy => self.rewind(input),
             Way::Start => self.start(input),
             Way::Keep => {
-                let back = match self.waits {
-                    true => Duration::ZERO,
-                    false => self.restart()?,
+                let first = match self.waits {
+                    true => None,
+                    false => Some(self.restart()?),
                 };
                 let (ended, mut took) = self.keep(input)?;
-                took.back += back;
+                if let Some((back, times)) = first {
+                    took.back += back;
+                    took.rewind = Some(times);
+                }
                 Ok((ended, took))
             }
         }
     }
 
+    /// The next input meets the guest as it is at the point, with [`Way::Keep`]
+    /// too.
+    pub fn begin_again(&mut self) {
+        self.waits = false;
+    }
+
     /// Brings the guest back to the point without an input.
-    pub fn restart(&mut self) -> anyhow::Result<Duration> {
+    fn restart(&mut self) -> anyhow::Result<(Duration, Times)> {
         let began = Instant::now();
-        self.session.rewind_as(Mode::Exact)?;
+        let bell = &self.bell;
+        let times = self.session.checked(Mode::Exact, |_, _| silence(bell))?;
         self.turn = self.point;
         self.length = 0;
         self.waits = true;
         self.clean = true;
-        Ok(began.elapsed())
+        Ok((began.elapsed(), times))
     }
 
     fn rewind(&mut self, input: &[u8]) -> anyhow::Result<(Ended, Took)> {
         self.waits = false;
         let (mail, turn) = (self.mail, self.point + 1);
         let began = Instant::now();
+        let bell = &self.bell;
         let times = self.session.checked(Mode::Exact, |vm, _| {
+            silence(bell)?;
             place(vm, &mail, input)?;
             hand_over(vm, &mail, turn)
         })?;
         let back = began.elapsed();
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(self.patience)?;
         let run = began.elapsed().saturating_sub(back);
         self.turn = turn;
         self.length = input.len();
@@ -458,7 +531,7 @@ impl Rig {
         self.place(input)?;
         let back = began.elapsed();
         hand_over(&self.session.vm, &mail, turn)?;
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(self.patience)?;
         let run = began.elapsed().saturating_sub(back);
         self.turn = turn;
         let ended = self.hear(rang)?;
@@ -500,13 +573,13 @@ impl Rig {
         let began = Instant::now();
         let started = self.begin(input)?;
         let back = began.elapsed();
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(STARTED * self.patience)?;
         let run = began.elapsed().saturating_sub(back);
         let turn = self.point + 1;
         let ended = answer(&started.vm, &self.mail, rang, turn, &mut self.coverage)?;
         let read = began.elapsed().saturating_sub(back + run);
         let began = Instant::now();
-        self.clear(started)?;
+        started.clear()?;
         let took = Took {
             back,
             run,
@@ -533,16 +606,16 @@ impl Rig {
 
     /// Another machine from the point, let run with `input` placed.
     fn begin(&mut self, input: &[u8]) -> anyhow::Result<Started> {
-        let point = self.session.point.as_ref().context("no point")?;
+        let point = self.session.last().context("no point")?;
         self.started += 1;
         let which = format!("s{}", self.started);
         let (own, memory) = (self.names.layer(&which)?, self.names.memory(&which)?);
         let base = self.names.layer("base")?;
         let region = self
             .control
-            .create(Bytes(self.guest.memory), &[base], &own)??
-            .name;
-        self.control.map(&region, &memory, Bytes(0))??;
+            .create(Bytes(self.guest.memory), &[base], &own)??;
+        let region = Laid::new(&self.control, region.name, None);
+        self.control.map(&region.name, &memory, Bytes(0))??;
         let (out, _) = serial::output();
         let vm = Vm::start_paused(
             self.parts.setup(&Backing::Module(memory), out),
@@ -551,22 +624,13 @@ impl Rig {
         listen(&vm, &self.bell)?;
         place(&vm, &self.mail, input)?;
         hand_over(&vm, &self.mail, self.point + 1)?;
-        if let Err(lost) = vm.resume() {
-            bail!("the started machine lost {lost:?}");
-        }
+        silence(&self.bell)?;
+        go_on(&vm)?;
         Ok(Started { vm, region })
     }
 
-    fn clear(&self, started: Started) -> anyhow::Result<()> {
-        let Started { vm, region } = started;
-        drop(vm);
-        // Its own layer, which nothing shares, goes with the region.
-        self.control.remove(&region)??;
-        Ok(())
-    }
-
-    /// Whether the doorbell rang within the patience.
-    fn listen_for(&self) -> anyhow::Result<bool> {
+    /// Whether the doorbell rang within `patience`.
+    fn listen_for(&self, patience: Duration) -> anyhow::Result<bool> {
         let began = Instant::now();
         while began.elapsed() < AWAKE {
             match self.bell.read() {
@@ -577,7 +641,7 @@ impl Rig {
                 Err(error) => return Err(error).context("cannot read the doorbell"),
             }
         }
-        let until = began + self.patience;
+        let until = began + patience;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let mut event = libc::pollfd {
@@ -610,9 +674,21 @@ impl Rig {
     /// only the target's data is compared: the number of its turn and the
     /// marks in its page table are not those of the point.
     /// Two started machines are compared in their answers and counters only:
-    /// the first is gone when the second runs.
-    pub fn differ(&mut self, way: Way, input: &[u8]) -> anyhow::Result<Option<String>> {
-        let (rewound, took) = self.run(way, input)?;
+    /// the first is gone when the second runs. Both have the same patience, so
+    /// that an input which hangs in one of them only is a difference.
+    pub fn differ(&mut self, way: Way, input: &[u8]) -> anyhow::Result<Compared> {
+        let patience = self.patience;
+        if way != Way::Start {
+            self.patience = STARTED * patience;
+        }
+        let ran = self.run(way, input);
+        self.patience = patience;
+        let (rewound, took) = ran?;
+        let waits = self.waits;
+        let compared = |difference| Compared {
+            kept: way == Way::Lazy && took.rewind.is_none(),
+            difference,
+        };
         let counters = self.coverage.clone();
         let mut here = vec![0; usize::try_from(self.guest.memory)?];
         let guest = &self.session.vm.maker.guest;
@@ -620,56 +696,83 @@ impl Rig {
 
         self.hold()?;
         let other = self.begin(input)?;
-        let rang = self.listen_for()?;
+        let rang = self.listen_for(STARTED * self.patience)?;
         let turn = self.point + 1;
         let started = answer(&other.vm, &self.mail, rang, turn, &mut self.coverage)?;
         let mut there = vec![0; here.len()];
         let guest = &other.vm.maker.guest;
         guest.read_slice(&mut there, GuestAddress(0))?;
-        self.clear(other)?;
+        other.clear()?;
+        if way == Way::Lazy && waits {
+            // It goes on, or no input after the first would be run without a rewind.
+            go_on(&self.session.vm)?;
+            self.waits = true;
+        }
 
         if rewound != started {
-            return Ok(Some(format!("{rewound:?} and {started:?}")));
+            return Ok(compared(Some(format!("{rewound:?} and {started:?}"))));
         }
         if rewound == Ended::Hang {
             // How far it got is the clock's doing.
-            return Ok(None);
+            return Ok(compared(None));
         }
         if let Some(at) = first_difference(&counters, &self.coverage) {
             let place = self.places()?.get(at).copied().unwrap_or(0);
-            return Ok(Some(format!("counter {at}, of the edge at {place:#x}")));
+            let edge = format!("counter {at}, of the edge at {place:#x}");
+            return Ok(compared(Some(edge)));
         }
         if !self.guest.exact || way == Way::Start {
-            return Ok(None);
+            return Ok(compared(None));
         }
         let page = usize::try_from(PAGE)?;
         let told = [super::arch::COMEBACK, super::arch::GENERATION].map(|at| at / PAGE);
         let watched = self.mail.watched..self.mail.watched + self.mail.watched_size;
         for (number, (a, b)) in here.chunks(page).zip(there.chunks(page)).enumerate() {
-            let compared = match took.rewind {
+            let looked_at = match took.rewind {
                 Some(_) => !told.contains(&(number as u64)),
                 None => watched.contains(&(number as u64 * PAGE)),
             };
-            if compared && let Some(at) = first_difference(a, b) {
-                return Ok(Some(format!("memory at {:#x}", number * page + at)));
+            if looked_at && let Some(at) = first_difference(a, b) {
+                let byte = format!("memory at {:#x}", number * page + at);
+                return Ok(compared(Some(byte)));
             }
         }
-        Ok(None)
+        Ok(compared(None))
     }
 
     /// Takes the machine and its memory away.
     pub fn close(self) -> anyhow::Result<()> {
         let Self {
-            session,
-            control,
-            names,
-            region,
-            ..
+            session, region, ..
         } = self;
         drop(session);
-        control.remove(&region)??;
-        control.forget(&names.layer("base")?)??;
-        Ok(())
+        region.remove()
+    }
+}
+
+impl Started {
+    fn clear(self) -> anyhow::Result<()> {
+        drop(self.vm);
+        // Its own layer, which nothing shares, goes with the region.
+        self.region.remove()
+    }
+}
+
+/// Lets a machine that is held still run.
+fn go_on(vm: &Vm) -> anyhow::Result<()> {
+    if let Err(lost) = vm.resume() {
+        bail!("the machine lost {lost:?}");
+    }
+    Ok(())
+}
+
+/// Forgets a ring that came too late for its input. Only while no guest runs.
+fn silence(bell: &EventFd) -> anyhow::Result<()> {
+    match bell.read() {
+        Err(error) if error.kind() != std::io::ErrorKind::WouldBlock => {
+            Err(error).context("cannot read the doorbell")
+        }
+        _ => Ok(()),
     }
 }
 
@@ -747,6 +850,20 @@ fn answer(
                 words: String::from_utf8_lossy(said).into_owned(),
             }))
         }
-        other => bail!("the doorbell rang with the status {other}"),
+        other => {
+            // What it says and what it was told, now and when it had time to
+            // say more: a ring that was not its own is told from one that was.
+            let look = || {
+                let said = (0..8).map(word).collect::<Result<Vec<_>, _>>()?;
+                let told = guest.read_obj::<u64>(GuestAddress(mail.order))?;
+                anyhow::Ok(format!("{said:x?} of {told}"))
+            };
+            let now = look()?;
+            std::thread::sleep(Duration::from_secs(1));
+            bail!(
+                "the doorbell rang with the status {other} in turn {turn}: {now}, a second later {}",
+                look()?
+            )
+        }
     }
 }

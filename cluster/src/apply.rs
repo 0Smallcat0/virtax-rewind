@@ -819,6 +819,10 @@ fn applied(state: &mut State, change: Change) -> Applied {
             true => pin::pinned_said(state, said),
             false => Err(unknown_below_ninth()),
         },
+        Change::GoToPoint(change) => match crate::rules::fourteenth(state) {
+            true => go_to_point::go_to_point(state, change),
+            false => Err(unknown_below_fourteenth()),
+        },
         Change::Capacity(change) => place::capacity(state, change),
         Change::CreateCredential(change) => registries::create(state, change),
         Change::UpdateCredential(change) => registries::change(state, change),
@@ -2228,6 +2232,12 @@ fn unknown_below_eighth() -> Refusal {
 /// This build's refusal of a change of the ninth rules while the cluster
 /// applies older ones, as for the eighth.
 fn unknown_below_ninth() -> Refusal {
+    malformed("the change is empty")
+}
+
+/// This build's refusal of a change of the fourteenth rules while the cluster
+/// applies older ones, as for the eighth.
+fn unknown_below_fourteenth() -> Refusal {
     malformed("the change is empty")
 }
 
@@ -6370,7 +6380,9 @@ pub use place::{
 pub mod fabric;
 
 pub mod architecture;
+mod go_to_point;
 pub mod pin;
+pub use go_to_point::{go_to_point_refused, may_be_put_at, rests};
 
 #[cfg(test)]
 mod fabric_tests;

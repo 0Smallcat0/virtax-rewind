@@ -1830,6 +1830,63 @@ fn a_layer_that_only_grows_is_lent_nothing_and_says_what_it_waits_for() {
     model.check(&disk);
 }
 
+/// A rewind whose record finds no room in the pool does not hold the machine
+/// still for as long as a write would wait: it is refused after a while with
+/// nothing changed, and says so. Once there is room it goes.
+#[test]
+fn a_rewind_that_finds_no_room_is_refused_with_the_volume_as_it_was() {
+    let place = short_place(32);
+    let size = 32 * MIB;
+    let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
+    place
+        .record
+        .put("v", size, &[], Some("v-0"), Some("worker-0"));
+    let held = Arc::new(WritesHeld::new(place.base()));
+    let source = place.worker_on("worker-0", Arc::clone(&held) as Arc<dyn PoolIo>);
+    let disk = source.warm(&volume).expect("warm");
+    let _watch = watch("a short pool", WATCHED, &place, &[(&source, "v-0")]);
+    let mut model = Model::new(size);
+    for at in 0..6u64 {
+        model.write(&disk, at * 2 * MIB, &pattern(at + 1, (2 * MIB) as usize));
+    }
+    disk.flush().expect("a flush");
+    fill_to(&place, KEPT);
+    held.let_go();
+    let since = Instant::now();
+    while stats(&source, "v-0").unlent.is_none() {
+        assert!(
+            since.elapsed() < Duration::from_secs(180),
+            "the pool is short: {:?}",
+            stats(&source, "v-0")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let asked = Instant::now();
+    let refused = source
+        .rewind(&volume, &live, &RewindTo::Nothing)
+        .expect_err("there is no room for the record");
+    let waited = asked.elapsed();
+    assert!(
+        matches!(refused, NotRewound::Untouched(_)),
+        "it says that nothing changed: {refused:?}"
+    );
+    assert!(
+        (Duration::from_secs(4)..Duration::from_secs(10)).contains(&waited),
+        "refused after {waited:?}"
+    );
+    model.check(&disk);
+    hand_back(&place, usize::MAX);
+    // The push hears of the room at its next look.
+    let since = Instant::now();
+    while let Err(refused) = source.rewind(&volume, &live, &RewindTo::Nothing) {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "there is room again: {refused:?}"
+        );
+    }
+    Model::new(size).check(&disk);
+}
+
 /// How far the pool has layer v-0, as its writer last told.
 fn pushed_through(place: &Place) -> u64 {
     place

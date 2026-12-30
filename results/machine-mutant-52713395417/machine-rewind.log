@@ -1,0 +1,37 @@
+│ Waiting for the disk dsk_d1a61dca0adcc22eb046…
+The disk dsk_d1a61dca0adcc22eb046 is ready.
+│ Waiting for the machine mch_c2f16cc5100ff4a728e7 to be running…
+          ID: mch_c2f16cc5100ff4a728e7
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_d1a61dca0adcc22eb046
+              eth0  net  net_911c968464baa937998f  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+6: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1450 qdisc mq qlen 1000
+    link/ether 02:00:0a:40:00:02 brd ff:ff:ff:ff:ff:ff
+    inet 10.64.0.2/32 scope global eth0
+       valid_lft forever preferred_lft forever
+    inet6 fe80::aff:fe40:2/64 scope link 
+       valid_lft forever preferred_lft forever
+76ecc7c2-15fa-49a7-809a-6a2c6b6d4b30
+1
+the disks are at rest: 2561 lines of hashes, b291a6f93f7c1b7be3c6e1d0c2bba15a305421ad2c5f6c28a22159fce9f76397  -
+│ Waiting for the point pnt_b66b37c50afec85f8d87…
+The point pnt_b66b37c50afec85f8d87 is ready.
+7960 /usr/local/bin/virtax-worker --config /etc/virtax/worker.toml --pools /etc/virtax/storage.toml --link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm --held /var/lib/virtax/worker/held.json --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd --assets /usr/share/virtax/guest/assets --library 2be62bd5bbccea1dd564eb55dad355a61789544bf25587c3e38b45638eeb5152 --taps virtax-x --network --outside out0 --public-ports 30000-32767 --single-node-pins /sys/fs/bpf/virtax-single-node
+8048 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5fbfae588d81e.sock --storage /run/virtax/storage/blocks.sock
+8058 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5fbfae711b5a3.sock --storage /run/virtax/storage/blocks.sock
+8137 /usr/local/bin/virtax-vmm --orders /run/virtax/vmm/vmm.18f5fbfbbaaf0ba4.sock --storage /run/virtax/storage/blocks.sock
+== wrecked, then taken back
+The machine mch_c2f16cc5100ff4a728e7 is back at the point pnt_b66b37c50afec85f8d87. It was held still for 5.8 ms.
+timed_ms rewind 18
+error: the machine's worker, or init in the machine, does not answer
+  machine: mch_c2f16cc5100ff4a728e7
+FAILED: the machine does not answer

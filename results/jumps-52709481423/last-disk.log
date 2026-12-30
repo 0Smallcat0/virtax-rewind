@@ -1,0 +1,57 @@
+
+running 1 test
+point 0: Mail { count: 50, errors: 0, code: 0, monotonic: 863838147, boottime: 863838194, tsc: 3787944106, wakes: 50, reads: 51, readers: [425, 420], writer: 80, wiped: 0, pairs: 0, hung: 0 }
+slow in round 1: Mail { count: 50, errors: 0, code: 0, monotonic: 863838147, boottime: 863838194, tsc: 3787944106, wakes: 50, reads: 51, readers: [425, 420], writer: 80, wiped: 0, pairs: 0, hung: 0 } -> Mail { count: 60, errors: 0, code: 0, monotonic: 904080284, boottime: 904080331, tsc: 3880500850, wakes: 60, reads: 60, readers: [478, 476], writer: 80, wiped: 0, pairs: 0, hung: 0 }
+slow: preemption_other went up by 4 in the last half
+slow: preemption_reported went up by 12 in the last half
+slow: req_event went up by 272 in the last half
+slow: irq_injections went up by 104 in the last half
+slow: insn_emulation went up by 58 in the last half
+slow: fpu_reload went up by 160 in the last half
+slow: host_state_reload went up by 176 in the last half
+slow: irq_exits went up by 70 in the last half
+slow: irq_window_exits went up by 42 in the last half
+slow: io_exits went up by 160 in the last half
+slow: exits went up by 967 in the last half
+slow: pf_fixed went up by 436 in the last half
+slow: pf_taken went up by 594 in the last half
+slow: pages_4k went up by 378 in the last half
+slow: remote_tlb_flush_requests went up by 57 in the last half
+slow: remote_tlb_flush went up by 57 in the last half
+slow: host interrupt RES Rescheduling interrupts went up by 43 in the last half
+slow: host interrupt CAL Function call interrupts went up by 145 in the last half
+slow: host interrupt HVS Hyper-V stimer0 interrupts went up by 330 in the last half
+slow: vm::rewind::lin 37812 ran 3442 us and waited 46 us of the last half
+slow: vm::rewind::lin 37815 ran 683 us and waited 7 us of the last half
+slow: virtax-cpu-0 37817 ran 20807 us and waited 189 us of the last half
+slow: vm::rewind::lin 37819 ran 194 us and waited 0 us of the last half
+slow: vm::rewind::lin 37820 ran 189 us and waited 0 us of the last half
+slow: vm::rewind::lin 37821 ran 115 us and waited 0 us of the last half
+slow: vm::rewind::lin 37822 ran 131 us and waited 0 us of the last half
+slow: virtax-block 37848 ran 5569 us and waited 50 us of the last half
+slow: virtax-block 37849 ran 287 us and waited 0 us of the last half
+jump_ns 1 0 0 1420 463604 2877922 120796 148271 399214 44423687
+jump_ns 2 0 0 587 736895 8928306 111269 123645 434223 11766818
+jump_ns 3 0 0 574 396374 1342687 111603 158511 398094 13923765
+jump_ns 4 0 0 605 442719 4164870 127001 123386 383553 9006693
+jump_ns 5 0 0 443 363595 842133 107592 126452 337697 2930463
+jump_ns 6 0 0 607 410482 1391348 107790 130131 357452 10370545
+jump_ns 7 0 0 616 409043 2766286 107059 121517 370697 9146756
+jump_ns 8 0 0 596 366922 868150 107380 145845 337660 3139151
+jump_ns 9 0 0 619 419463 941928 106639 123408 349133 2997832
+jump_ns 10 0 0 417 398885 850203 132724 123752 361588 3177035
+point 1: Mail { count: 58, errors: 0, code: 0, monotonic: 878470696, boottime: 878470736, tsc: 3821598831, wakes: 58, reads: 59, readers: [497, 492], writer: 90, wiped: 0, pairs: 0, hung: 0 }
+jump_ns 11 1 1 1370 473106 1771154 108163 148692 423290 30087683
+
+thread 'vm::rewind::linux_tests::jumps_between_points' (37812) panicked at worker/vmm/src/vm/rewind_linux_test.rs:1166:17:
+the disk differs in jump 12 from 1 to 0: sector 15256 and 2406 more
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::jumps_between_points ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::jumps_between_points
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 366 filtered out; finished in 5.12s
+

@@ -5,6 +5,7 @@
 #include <linux/types.h>
 
 #define VIRTAX_NAME_SIZE 64
+#define VIRTAX_NO_SUCH_LAYER 1
 #define VIRTAX_NO_SUCH_MEMORY 5
 #define VIRTAX_KIND 'x'
 /*
@@ -13,7 +14,7 @@
  * makes it one more in all three. The module will not load when abi.zig
  * says another, and programs refuse a module whose number they do not know.
  */
-#define VIRTAX_ABI 2
+#define VIRTAX_ABI 3
 
 struct virtax_open {
 	char layer[VIRTAX_NAME_SIZE];
@@ -52,6 +53,20 @@ struct virtax_release {
 };
 
 #define VIRTAX_MEMORY_RELEASE _IOWR(VIRTAX_KIND, 2, struct virtax_release)
+
+/*
+ * The region of the memory taken that has the layer named under its own reads
+ * again as it did when that layer was frozen, and no layer under its own is
+ * changed. With look set, nothing is done: failure says whether it could be.
+ */
+struct virtax_back {
+	char layer[VIRTAX_NAME_SIZE];
+	u64 pages;
+	u32 failure;
+	u32 look;
+};
+
+#define VIRTAX_MEMORY_BACK _IOWR(VIRTAX_KIND, 4, struct virtax_back)
 
 #define VIRTAX_STORAGE_OUTGOING _IOWR(VIRTAX_KIND, 1, struct virtax_open)
 #define VIRTAX_STORAGE_INCOMING _IOWR(VIRTAX_KIND, 2, struct virtax_open)

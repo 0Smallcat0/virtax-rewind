@@ -550,6 +550,28 @@ message NotMoving {
   string machine = 1;
 }
 
+// The answer to a rewind that did not take the machine back to the point, or
+// did and left it held still: what the machine is now.
+message NotRewound {
+  enum Left {
+    // The answer was lost on its way: the machine is untouched, or goes on
+    // to the point by itself.
+    LEFT_UNKNOWN = 0;
+    // As it was before it was asked: nothing of it went back.
+    LEFT_UNTOUCHED = 1;
+    // Held still on its way: a part of it may be at the point, and the rest
+    // follows by itself before it runs on.
+    LEFT_HELD = 2;
+    // Whole, and held still: it runs on as soon as its worker can have it.
+    LEFT_PAUSED = 3;
+    // Ended: a part of it had gone back and the rest could not.
+    LEFT_ENDED = 4;
+  }
+  string machine = 1;
+  string point = 2;
+  Left left = 3;
+}
+
 message NotReady {
   oneof what {
     string disk = 1;

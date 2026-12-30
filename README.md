@@ -1,548 +1,254 @@
 # Rewind in place for Virtax
 
+`vx machine rewind` takes a running machine of a Virtax server back to a point
+you captured of it. Its disks, memory and running programs are those of the point
+again. It is still the same machine, with the same id, address, public ports and
+VMM process. An open connection goes on if nothing was sent over it since the
+point. One that was used since is reset on both ends.
+
 ```console
 $ POINT=$(vx machine capture $M --name before --json | jq -r .id)
+$ vx point wait $POINT
 $ vx machine exec $M -- sh -c "rm -rf /var/lib/postgresql/*; pkill -9 postgres"
 $ vx machine rewind $M $POINT
-The machine mch_1dff87875f8652d6d3f1 is back at the point pnt_eb2b488493f26ce015f8. It was held still for 12.1 ms.
+The machine mch_d40706cc59455ad0bbf8 is back at the point pnt_a08d9eebd240e71f7158. It was held still for 8.1 ms.
 ```
 
-The database is there again and its web server answers with the rows of the
-point, at the same public port. [Virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25)
-goes back to a point by starting another machine from it, with another id and
-another address, to which the port has to be moved. Here the machine itself
-goes back:
+`$M` is the id of a running machine, made as in Virtax's
+[quickstart](https://docs.virtax.dev/quickstart.md). `capture` returns before the
+point is taken, so wait for the point before you go on.
+[Watch it, or run it in a fork with one command](#see-it).
 
-| Of the machine | After `vx machine rewind` |
-| --- | --- |
-| Id, name, address, public ports, console, VMM process | The same ones, never let go |
-| Disks | Every block as at the point; the disk's id and its record stay |
-| Memory, running programs, devices | As at the point |
-| Clock and random numbers | The time it is now, new random numbers, as in a machine started from the point |
-| TCP connections | Go on where neither end has moved since the point; the others are reset |
-| Anything that cannot go back | Refused with a sentence that says why, and the machine runs on |
+[Virtax v0.1.25](https://github.com/boxd-sh/virtax/tree/v0.1.25) goes back to a
+point by starting another machine from it. That machine has another id and
+another address, and the public port has to be moved to it. This is the time from
+the command until the public port gives the point's answer again:
 
-From the command until a public port gives the point's answer again, the ways
-taking turns on [one hosted runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52501846712)
-(Xeon 6975P-C), 60 times each, asked every 4 ms from outside
-([raw times](results/machine-rate-52501846712/machine-rate.csv)):
-
-| Median (95th percentile), ms | 1 MiB written since | 64 MiB written since |
+| Median (95th percentile), ms | 1 MiB written to disk and 1 to memory | 64 MiB written to each |
 | --- | ---: | ---: |
-| `vx machine rewind` | **33.7** (43.5) | **50.5** (60.8) |
-| v0.1.25, as documented: copy of the disk, machine from the point, port routed to it | 129.8 (140.2) | 135.7 (150.6) |
-| The same with the copy made before the clock starts | 117.5 (130.1) | 122.1 (138.9) |
+| `vx machine rewind` | **56.6** (70.4) | **84.6** (99.1) |
+| v0.1.25, as documented: copy the disk, start a machine, move the port | 183.0 (232.0) | 196.5 (239.8) |
+| The same, with the disk copied before the clock starts | 174.0 (204.3) | 173.4 (211.8) |
 
-Which disk is the point's is looked up before the clock starts too. As much was
-written to memory as to disk. Of the 33.7 ms the command takes 11.8, and in 4.2
-of those the machine is held still: 0.3 for the disk and 2.0 for the memory. The
-rest passes until the web server in the machine has answered. It depends on the
-runner: on [a Xeon 8573C](results/machine-rate-52481717066/machine-rate.csv) the
-rewind took 51.7 and 63.7, a machine with its copy made before 124.1 and 152.3.
+The three ways took turns, 60 times each, on [one hosted runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52691530619)
+with an EPYC 7763 ([raw times](results/machine-rate-52691530619/machine-rate.csv)), on a small web server with 512 MiB.
+All numbers here were measured on [one commit](https://github.com/0Smallcat0/virtax-rewind/commit/9c4812d3b2da3c7f33b7c8b70d5f225ebaa86a0b), `9c4812d3b`, but for the one marked otherwise.
 
-The [demo](rewind-ci/demo.sh) is a shop on Postgres that loses its database.
-[REWIND.md](REWIND.md#a-machine-on-a-server) has the order of the steps between
-the VMM, the worker and the storage server, and why no write from before the
-rewind can reach the disk after it.
+- **A disk goes back by one record** in the log of the storage server, however
+  much was written since. No layer is added and nothing is copied.
+- **The network device goes back too.** Frames that were waiting for the machine
+  are dropped, and TCP connections used since the point are reset, so that nobody
+  waits on them in vain.
+- **1,000 of 1,000 rewinds were right** with Postgres under load and callers
+  outside sending and taking bytes ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52693132596)).
+- **A fuzzer inside the VMM** takes its guest back the same way after every input.
+  It found known bugs of Linux 6.6 squashfs and lwIP 2.2.1 again, at 17.0 and 54.3
+  times the inputs a second of a [new machine for each](#the-fuzzer).
+  It also found a new bug in mainline Linux, in erofs, the file system a Virtax machine boots from ([patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)), and five bugs in current lwIP that can be reached from the network, four of them new and one open since 2019, the five reported privately with causes and patches.
+
+## What was changed in Virtax
+
+This repository is Virtax v0.1.25 with the changes below, made during the
+hackathon. In a clone, `git diff b04059eb6 -- worker control cli sdk guest` shows
+the code.
+
+| Part | Change |
+| --- | --- |
+| [Host module](worker/kernel/zig/release.zig) | Giving back written pages goes from one written page to the next. It used to ask every page of the machine. |
+| VMM | v0.1.25 loads a point's state into a new machine. Here the VMM puts it [into the running one](worker/vmm/src/vm/rewind.rs), and first clears what came after the point in the memory, the processors and [each device](worker/vmm/src/vm/virtio), nets included. Pages the guest writes after every rewind [stay mapped](worker/vmm/src/vm/kept.rs) and get the point's bytes. |
+| [Storage server](worker/storage/src/engine/engine.rs) | Has a new record in the log of a layer. It hides everything the layer holds so far, so the whole disk is read from the layers under it again. |
+| [Worker](worker/bin/src/work/rewind.rs) | Keeps the order between the VMM and the storage server, finishes a rewind that a program's end cut short, and ends the TCP connections used since the point. For [another machine's point](worker/bin/src/work/rewind/across.rs) it gets ready what the two do not share while the machine still runs. |
+| [Tap observer](worker/ebpf/src/tcp_rewind.rs) | Attached to a machine's tap once it has a kept point. Notes when each TCP connection was opened and last used, so that a rewind ends those used since the point and leaves the idle ones alone. |
+| [Control plane](control/api/proto/virtax/control/machine.proto) | Has a new call, `Rewind`, on the machine service. For a point it cannot go to in place, a [new change of the cluster](cluster/src/apply/go_to_point.rs) puts its record there, and the machine starts from it. |
+| [`vx`](cli/src/machine.rs) and the SDKs for [Rust](sdk/rust/src/machines.rs), [TypeScript](sdk/typescript/src/machine.ts) and [Python](sdk/python/src/virtax/_async/machine.py) | `vx machine rewind MACHINE POINT` and `machine.rewind(point)`. They say how long the machine was held still, and after a failure what the machine is left in. |
+| [Guest init](guest/init/src/told.rs) | After a rewind the worker tells it the machine's settings again. It writes them to the disk only if they differ, so the disk stays the point's. |
+| [Fuzzer](worker/vmm/src/bin/virtax-fuzz) | A new program built from [the VMM's own rewind](worker/vmm/src/vm/rewind/fuzz.rs). It has no storage server: its guest's disk is kept in the VMM. |
+
+## See it
+
+![A terminal. A shop has two points: morning with 1000 orders, noon with 1234. Its database is deleted and killed, and the shop is broken. After vx machine rewind it answers with noon's 1234 orders. It goes back to the morning's 1000, forward to 1234 again, and takes order 1235. Id and address are the same.](.github/assets/rewind-shop.gif)
+
+This is a shop on Postgres that loses its database, recorded on
+[a hosted runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52697162061)
+with an Intel Xeon 6975P-C ([the whole recording](results/machine-demo-52697162061/demo-1.cast),
+[the script](rewind-ci/demo.sh)). The first rewind's command took 18 ms, and the
+shop's right answer came 116 ms after it was given: each answer starts a `psql`.
+
+To run the same demo yourself, fork this repository, enable Actions in the fork,
+and start it there:
+
+```sh
+gh workflow run rewind.yml -R YOU/virtax-rewind -f proof=machine-demo -f host=ubuntu-26.04
+```
+
+It builds every program of this tree, installs a cluster of one on the runner and
+works with `vx` alone. It takes about 18 minutes, most of them the build.
+
+## What comes back and what stays
+
+| Of the machine | After a rewind |
+| --- | --- |
+| Id, name, address, public ports, console, VMM process | The same ones. They are never let go. |
+| Disks, memory, running programs, devices | As at the point. |
+| Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. Timers go on from where they were at the point ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52699041835)). |
+| Open TCP connections | One that was idle since the point goes on, and so do those inside the machine. One used or opened since is [reset on both ends](REWIND.md#tcp-connections), whether its caller sends or waits. A download under way ends with an error, never as a short file that looks whole ([10 of 10](results/machine-more-52699041835/machine-more.log)). Listening sockets take new ones at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52703709692)). |
+| Points | All of them stay. The machine can go to any point of its own that is kept, an earlier one and then a later one again, and to those of the other machines of its tree. Of two orders at once, to two points, the disk and the memory are of the same one, [10 of 10 times](results/machine-more-52699041835/machine-more.log). |
+| Whatever cannot go back | Is refused with a sentence that says why, and the machine runs on. |
+
+## How a rewind goes
+
+1. The worker checks that the machine can go to the point. It holds back every
+   other order for the machine.
+2. The VMM pauses the machine and waits until the reads and writes its disks and
+   nets have begun are over. Then it answers whether everything can go back.
+3. The storage server writes one record to the log of each disk. From there on
+   the whole disk is read from the point's layers again.
+4. The VMM puts the memory, devices, interrupt controllers, processors and clocks
+   back.
+5. TCP connections used since the point are reset, and the machine runs on.
+
+**No write from before the rewind can land after it.** In step 2 the storage server
+says that a queue has stopped only when it has answered every request it took from
+it. The VMM then checks the queues itself. In step 3 the storage server refuses if
+a queue of the disk still runs. So an old write stands in the log before the
+record, and the record hides it. An old answer reached the memory before step 4,
+and step 4 drops it.
+
+**A machine that went back only in part never runs on.** Until step 3 a refusal
+changes nothing. After it, the VMM resumes the machine only when all of it is
+back. If the storage server or the worker's program dies in between, the machine
+is held still, and the next one finishes the same rewind. Only if that cannot be
+done is the machine ended. It says why, and starts again from its disks.
+
+Of the 56.6 ms at the top, the command takes 20.7. In 8.7 of those the machine is
+held still, which means paused: step 3 takes 0.4 of them and step 4 takes 5.3. The
+time after the command is the web server's.
+
+[REWIND.md](REWIND.md) lists every field of the machine and how it goes back.
+
+## The proofs
+
+Each row is a run on a hosted GitHub runner, and its raw files are in
+[results](results). Those named `machine-` work on an installed server through `vx`. The
+others test the VMM or the module by itself.
+
+| Proof | What it shows | Result |
+| --- | --- | --- |
+| Wrecked and taken back<br>`machine-rewind` | Every block of the disk, files held in memory, the programs, the id, the address and the answer at the port are the point's. Each refusal names its reason. | Right the first time and 20 times after it, and 5 times for a machine made from a point ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52687796984), EPYC 9V74) |
+| Any point it has<br>`machine-points` | A shop on Postgres has five points and jumps from one to another, earlier and later. The checks are the same, with the database's rows. A new machine from each point is right afterwards. | **200 of 200**, the right answer after [126 ms in the median](results/machine-points-52701340741/machine-points.txt) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52701340741), EPYC 9V74) |
+| Any point of its tree<br>`machine-tree` | Two machines of one tree go to each other's points, to merged ones and to those from before a stop or a hibernation. The checks are the same, on two disks. Then a program of the server is killed 18 times on the way. | [Right every time](results/machine-tree-52701672413/machine-tree.log), with id, address and port. All of [30 jumps at random](results/machine-tree-52701672413/machine-tree.csv) were in place ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52701672413), EPYC 9V74) |
+| How long to another's point<br>`machine-across` | Four amounts of memory and disk lie between two machines, 30 jumps each. | [47 ms with 1 MiB, 171 with 64](results/machine-across-52702587623/machine-across.txt) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52702587623), Xeon 6975P-C) |
+| Under load<br>`machine-load` | Postgres runs pgbench while 64 MiB of disk and of memory are being written over (7 MiB of disk per round in the median). The database's rows, those bytes and the programs are compared each time, and every block of the disk each 100th time. | **1,000 of 1,000**, held still for [25.5 ms in the median, 64 at most but for one of 400](results/machine-load-52693132596/machine-load.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52693132596), EPYC 9V74) |
+| An hour without a pause<br>`machine-soak` | A shop on Postgres at work goes to any of four points while a second machine is captured 251 times and a machine is started from each point. | [776 of 776](results/machine-soak-52695577511/machine-soak.log). The kernel's own memory grew [by 13 MB](REWIND.md#the-proofs-on-a-server), no faster than with the rewinds left out ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52695577511), EPYC 7763) |
+| Right after a large one<br>`machine-again` | A machine writes 400 MiB, goes back, and at once goes back again. | Held still for 97.6 ms, then for [5.1 in the median, 7.9 at the 95th percentile, 8.5 at most](results/machine-again-52687816562/machine-again.txt) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52687816562), EPYC 7763) |
+| Slow storage<br>`machine-held` | The storage is slowed to 250 kB/s, its reads alone or its writes too, or it is stopped, with 16 to 29 reads and writes under way. The rewind waits until they are over, and none lands later. | 30 of 30 ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52699827698), EPYC 9V45) |
+| A program killed on the way<br>`machine-cut` | The worker or the storage server is killed during a rewind, 18 times at a chosen step and 40 times at any moment. The next one finishes the rewind, or the machine had never set out. | [No machine ended](results/machine-cut-52699509129/machine-cut.log), and none ran on with memory and disks that do not belong together ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52699509129), EPYC 7763) |
+| Open TCP connections<br>`machine-tcp`, `machine-tcp-cases` | A web server and Postgres, behind public ports and on the private net: callers that send, wait, came after the point or are idle. Then keepalives, jumps between points, connections the machine opened itself, a worker started again or killed on the way, and 120,000 connections begun since the point. | 200 of 200 rewinds, [1,213 of 1,213 resets](results/machine-tcp-52703709692/machine-tcp.txt), 21 ms in the median and 191 at most ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52703709692), Xeon 8573C). [All seven cases](results/machine-tcp-cases-52704760306/machine-tcp-cases.log) hold ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52704760306), EPYC 9V74) |
+| Each step taken out<br>`machine-mutant` | The proofs above fail when a step of the rewind is missing. | [26 of 26](#what-happens-without-a-step) |
+| A Linux guest<br>`linux` | Every page, every saved field and every sector of the disk are compared 2,200 times. After each of 5,000 more only the guest's programs are checked: they have to go on within 100 ms. A program on the host asks on over the same vsock connection. | [7,200 of 7,200](results/linux-52706046547/linux.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52706046547), Xeon 8573C), and the same with [two](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52706215931) and [four](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52706851312) processors (Xeon 6975P-C). vsock: [every round](results/linux-52706046547/vsock.csv), within 35 ms |
+| Every saved field<br>`c` | A small guest is compared after each rewind. An interrupt that was pending at the point arrives once. | [10,000 of 10,000](results/c-52709350977/c.csv) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52709350977), Xeon 8573C) |
+| The cost of the memory<br>`d` | Giving back 21 written pages costs about the same in a machine of 8 MiB and of 2,048 MiB. | [37 and 40 µs](SESSION.md#the-cost-of-the-memory), in v0.1.25 85 and 12,764 ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52709681400), Xeon 6973P-C) |
+| Speed inside the VMM<br>`rate` | A Linux guest goes back and writes 16 pages, again and again. A new machine from the point does the same. | [874 times a second against 32](SESSION.md#against-a-new-machine-from-the-same-point) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52708849656), EPYC 7763) |
+| The module's own tests<br>`suite` | What the module did before, it still does. | [129 of 129](results/suite-52687835299/suite-tree-1.log) ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52687835299), Xeon 8573C), and [on an EPYC 7763](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52706023994) |
+
+[REWIND.md](REWIND.md#the-proofs-on-a-server) and [SESSION.md](SESSION.md#what-stands) describe each in full, with [what went wrong on the way](SESSION.md#what-went-wrong-on-the-way).
+
+### What happens without a step
+
+Each of 26 runs builds Virtax with [one step taken out](rewind-ci/mutate.py), and the proof that should notice fails. Such a run is green when the proof failed as it
+should, and its log ends in `PROVED mutant` with the name of the step. Without [the record on the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52712879674)
+the disks are not the point's. Without [the wait for reads and writes under way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52716745093)
+an old read lands late, and the machine does not answer after its first rewind. Without [the VMM's note that a rewind has begun](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52718655038)
+the machine runs on half gone back. [REWIND.md](REWIND.md#the-proofs-on-a-server) has all of them.
+
+## The fuzzer
+
+Every input meets the same guest, because the guest goes back to the point after
+each one. To compare, the same fuzzer starts a new machine from the point for each
+input, in the same VMM process and without the platform around it. Each number is
+the median of five seeds, each on a runner of its own.
+
+| | Linux 6.6, squashfs | lwIP 2.2.1 |
+| --- | ---: | ---: |
+| An input is | a disk image | the frames that arrive |
+| Inputs a second, with the rewind | 307 | 3,398 |
+| Inputs a second, with a machine started | 17 | 63 |
+| Times as many: median of each seed's own ratio (lowest to highest) | **17.0** (15.1 to 21.4) | **54.3** (37.0 to 55.5) |
+| Known bugs found again, in 20 / 10 minutes with the rewind | 4, each by all five seeds | 11, of which 8 by all five seeds |
+| Known bugs found again, in 4.4 / 4.7 hours with a machine started | 4, one of them by four seeds | 10, of which 8 by all five seeds |
+| Crashes that came again from a fresh guest, both ways | 20 of 20, 19 of 19 | 47 of 47, 43 of 43 |
+| Run | [run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52687856324), [raw files](results/fuzz-linux-52687856324) | [run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52690558145), [raw files](results/fuzz-lwip-52690558145) |
+
+One of the Linux bugs is [CVE-2024-26982](https://nvd.nist.gov/vuln/detail/CVE-2024-26982):
+seed 1 finds it after 7.7 s with the rewind and after 295.8 s with a machine started.
+In a fork, `gh workflow run rewind.yml -R YOU/virtax-rewind -f proof=fuzz -f host=ubuntu-26.04 -f filter="linux seed=2 seconds=300"`
+runs one seed of it in about 16 minutes. [FUZZER.md](FUZZER.md) has every bug of this table with its fix, where the time goes, and
+[how much to believe](FUZZER.md#how-much-to-believe).
+
+On [mainline Linux](https://github.com/torvalds/linux/commit/ec4bfec84a86) the fuzzer found a new bug in erofs at input 1,788,515, after 3.7 hours: a read past the end of a metadata page ([patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)). On current lwIP 60.4 million
+inputs found five bugs that can be reached from the network, four with no public report and one open since 2019; the maintainers got the cause and a patch for each in a private report on 30 December 2026.
 
 ## What it does not do
 
-A machine goes back to the last point taken of it, and to no earlier one. It
-does so while its memory still lies over that point: not once it has moved,
-hibernated or been started again, or its worker's program has. Its processors,
-memory, disks and nets have to be those of the point. A machine that boots from
-firmware, that has room to be given more memory or processors, or that is set up
-to run machines of its own, is refused.
-
-Should the VMM, the worker or the storage server die while a machine goes back,
-the machine is ended and says why. It then starts again from its disks, each of
-them at the point or as it was before.
-
-Every server of a cluster has to run this build before a machine goes back on
-one of them, and none may be given the older release again while there are disks
-of such a machine: v0.1.25 does not know the record that takes a disk back, and
-loses what was written after it. The command is in `vx` and the Rust SDK, not in the others.
-
-## The proofs on a server
-
-Each builds every program of this tree on a hosted runner, installs a cluster
-of one with them and uses `vx`. The logs and raw files are beside each run.
-
-| Proof | Result |
-| --- | --- |
-| [machine-rewind · back whole](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481681428) | A machine with a web server is wrecked and taken back, then 20 times more. [Compared with the point](results/machine-rewind-52481681428/machine-rewind.log): every block of its disk, files held in memory, the running programs, what `vx machine get` says, the VMM process, the answer at the public port. Then every refusal is asked for: a point of another machine, an earlier point, a disk plugged in since, a stopped machine, one started again. Each says why, and the machine runs on. |
-| [machine-load · 1,000 times at work](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945) | 1,000 of 1,000 with Postgres under pgbench, two processors, 64 MiB of its disk and 64 MiB of its memory being written over, and eight callers outside sending and taking bytes. Each time those, the rows and the programs running are the point's; every 100th time every block of the disk is. At the end another machine mounts a copy of its disk, which plays the journal, and `e2fsck` then finds nothing wrong. Held still for [27.4 ms in the median, 50.9 at most](results/machine-load-52481720945/machine-load.csv). |
-| [machine-held · writes held back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481725292) | The disk of the storage server is slowed to 250 kB/s, or the storage server stopped, while [8 to 28 reads and writes](results/machine-held-52481725292/machine-held.log) of the machine are under way. The rewind waits for them, 20 of 20 times, and both then and a second later every block of the disk and the 200 MiB of memory the reads could land in are the point's. |
-| [machine-cut · a program dies on the way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493816780) | The worker's program or the storage server is killed while a rewind is under way. [Twelve times](results/machine-cut-52493816780/machine-cut.log) with the step between the disks and the memory held open, six of them with the first disk back and the second not: the machine is ended, says why, and starts again from its disks; where no disk had been told to go back, it runs on as it was. Then 40 times at any moment. In [three](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493812203) [such runs](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493807459) no machine ran on with a memory that was not that of its disks. |
-| machine-mutant · each step taken out | With [the steps](rewind-ci/mutate.py) for [the disk](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493835432), [the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493840302), [the devices](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493844929), [the processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493849396) and [the new random numbers](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493854063) taken out one by one, machine-rewind fails each time: the disks are not the point's, the machine does not answer (three times), no new random numbers are given. Without [the wait for what is under way](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493859082), machine-held fails in its first round: a file in the machine can no longer be read. The storage server and the VMM each wait by themselves, so that one takes the wait out of both; without the storage server's alone the VMM's still holds. Without [the mark on a machine half gone back](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493863721), or with [an order whose end is not known taken for one that did nothing](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52493868376), machine-cut fails: the machine runs on. |
-| [machine-demo · the shop](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52497234371) | [The recording](results/machine-demo-52497234371/demo-1.cast) of the demo above: 23 ms for the command, 161 ms from the command to the shop's right answer; in [two](results/machine-demo-52497234371/demo-2.txt) [more takes](results/machine-demo-52497234371/demo-3.txt) 24 and 164, 25 and 197. |
-
-That all of the memory and every saved field of the processors and devices are
-the point's is compared in the proofs of the session below, which the machine on
-a server shares.
-
-## The session in the VMM
-
-Under the command is a [session](worker/vmm/src/vm/rewind.rs) in the VMM that
-takes a point and drops what came after it: memory, registers, clocks,
-interrupt controllers, virtio devices, disk and open vsock connections. The
-cost follows the pages the guest wrote since, not the size of the machine, and
-a guest that does the same work again hardly pays for its faults a second time.
-What follows measures the session by itself, with a Linux guest and no server
-around it.
-
-### Against a new machine from the same point
-
-A 512 MiB Linux guest is taken back to a point and told to write some pages.
-The time runs from the call until the guest has written them. All of it is
-[one run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481712607)
-on one hosted runner (AMD EPYC 9V74), the ways taking turns, 150 to 294 times
-each; the [raw times](results/rate-52481712607/rate.csv) are here.
-
-| Median (95th percentile), ms | 16 pages | 512 pages | 8,192 pages |
-| --- | ---: | ---: | ---: |
-| Rewind in place | **0.9** (2.6) | **1.4** (8.4) | **5.5** (9.6) |
-| Rewind in place, no page kept | 7.7 (10.3) | 16.1 (21.2) | 102 (106) |
-| v0.1.25: a machine built beforehand, given the point's state | 5.0 (9.8) | 11.3 (54.3) | 94 (176) |
-| v0.1.25: a machine started from the point | 11.4 (15.4) | 18.0 (42.4) | 100 (181) |
-
-| Such rounds in a second, until the pages are written | 16 pages | 512 pages | 8,192 pages |
-| --- | ---: | ---: | ---: |
-| Rewind in place | **910** | **409** | **83** |
-| A machine built beforehand | 52 | 34 | 8 |
-| A machine started | 39 | 28 | 8 |
-
-Counted on until the disk has answered a request of the guest as well:
-
-| Rounds in a second, until the disk has answered | 16 pages | 512 pages | 8,192 pages |
-| --- | ---: | ---: | ---: |
-| Rewind in place | **641** | **353** | **78** |
-| A machine built beforehand | 42 | 30 | 8 |
-| A machine started | 35 | 26 | 8 |
-
-A machine that was started has to be ended before the next round, 13 to 17 ms,
-which counts in the rounds a second and not in the first table. Building one
-beforehand is in none of them.
-
-Most of a round is not the way back but what follows it: every page the guest
-writes again leaves the guest, faults in the module and is copied, about 15 µs
-each on these runners, which are virtual machines themselves. That holds for a
-new machine as for dropped pages. So the pages a guest writes in every round
-[stay its own](worker/vmm/src/vm/kept.rs) and get the point's bytes copied over
-them. The first rounds after a change of work pay in full, up to 0.24 s once for
-8,192 pages. The work changes six times for each size in this run, and the 95th
-percentile at 512 pages shows it. A guest that never does the same twice gains
-nothing from this and stays at the second row.
-
-### What stands
-
-Every row is one run on a hosted GitHub runner, with its raw files here.
-
-| Proof | Result |
-| --- | --- |
-| [linux · the Linux guest](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496533430) | Kernel 6.8 with an Alpine root, one processor, 512 MiB, its three disks, vsock, timer and console in use. [7,200 of 7,200 rewinds](results/linux-52496533430/linux.csv): 2,200 with every page in both views, every saved field and every sector of the disk compared, 100 of them with a disk request held in flight and 100 just after the guest had wiped its own disk; then 5,000 without a comparison. All of the guest's processes went on each time, after 58 ms in each of the first two rounds, when the guest faults on every page it writes, and within 27 ms in all others; 100 ms is a failure. The disk after the last compared one [has the hash of the point's](results/linux-52496533430/disk.txt), and `e2fsck` replays its journal and sets the counts of free blocks and inodes right, as after a power cut; a second pass finds nothing wrong. Eight mutations, each with one step taken out, fail with the expected words. That is an Intel Xeon 8573C. The same on [another one](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496544383) and on [an AMD EPYC 9V45](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496538918): all 7,200 within 60 and 40 ms. |
-| linux · connections over vsock | In the same runs, [every round](results/linux-52496533430/vsock.csv): a program on the host reads an answer again that was unread at the point, asks on over the same connection and gets the answer that follows from the point's state, within 35 ms at most. A stream that had filled its window at the point goes on with the right numbers, a connection opened since is reset, and a new one is taken. Without putting the connections back the first round fails. |
-| linux · several processors | The same proof with [two](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496549697) and with [four processors](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52496555165): 7,200 of 7,200 each, within 40 and 33 ms. Putting back only the first processor fails. |
-| [c · every field](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481668363) | 10,000 of 10,000 rewinds of a [small guest](rewind-ci/counter.S) ([all of them](results/c-52481668363/c.csv)): all memory equal in both views, every saved field equal but the clocks, an interrupt pending at the point delivered once each time, no descriptor or thread left behind. Eight mutations fail as expected. A machine that has been set up to run machines itself is refused: seen here on an AMD EPYC 7763 and on [an Intel runner](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52483262480). |
-| [d · the memory](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52268512715) | The table below: dropping the written pages no longer depends on the size of the machine. |
-| [the module's own suite](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52495953673) | [123 of 123 tests](results/suite-52495953673/suite-tree-1.log) pass on this module. One of them (`giving_up_a_large_layer_mostly_put_away…`) needs something to take at least 20 ms and now and then it is quicker: [alone, 25 times on each module](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52408666999), 4 times on that of v0.1.25 and twice on this one. |
-| [b · the release call](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52261687384) | [1,000 releases](results/b-52261687384/b.csv) of 512 scattered pages in 8 MiB, each checked by SHA-256 in both views. Without the release the [first hash differs](results/b-52261687384/no-release.log). |
-| [a · v0.1.25 from source](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52260129598) | [4.2 ms](results/a-52260129598/times.txt) for one Start call to a VMM that was already set up: the way there is without this. |
-
-#### The cost of the memory
-
-Median of 200 releases each, in microseconds, both modules on the same runner
-([raw times](results/d-52268512715)):
-
-| Machine | 21 pages written: v0.1.25 | here | 512 pages written: v0.1.25 | here |
-| --- | ---: | ---: | ---: | ---: |
-| 8 MiB | 312 | 61 | 722 | 554 |
-| 64 MiB | 2,224 | 67 | 3,454 | 1,472 |
-| 512 MiB | 17,141 | 70 | 18,787 | 1,503 |
-| 2,048 MiB | 69,841 | 72 | 72,907 | 1,553 |
-
-[release.zig](worker/kernel/zig/release.zig) asked every page of the region
-whether it had been written. It now goes from one written page to the next.
-
-#### What went wrong on the way
-
-- [Run 52264232647](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52264232647)
-  stopped at the first comparison: MSR 0x40000020 had moved. KVM works that
-  register out of the clock when it is read, and the guest cannot read it. The
-  test now bounds it by itself.
-- [Run 52350006943](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52350006943)
-  found one wrong register in round 7 of the Linux guest: the priority of the
-  local APIC. `kvm_apic_set_state` in Linux 7.0 works the priority out before it
-  renews what it noted of the interrupts in service, so a processor held in a
-  handler keeps that handler's priority. The rewind gives the APIC twice.
-- [Run 52362681681](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52362681681)
-  found a halted processor running again after 1,969 good rounds with four of
-  them. KVM notes the kick of a halted processor apart from its state, and one
-  from after the point was still there. The rewind clears it.
-- Copying over a page table does not flush what the processor translated with
-  the old one, as dropping its page does. That was found by reading KVM and not
-  by a failure. The small guest now maps another page after the point and says
-  which one it reads first, and the rewind flushes. On the nested runners the
-  test passes without the flush too, so it does not prove that one.
-- A few rounds in ten thousand were late on AMD hosts, by up to 0.3 s, all of
-  them on a grid of 5.0 s. Nothing in the machine was wrong. The rewind wrote
-  DEBUGCTL back as it was, KVM there [logs each such write](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52385173350),
-  and the host was busy drawing its console. Its log lets ten lines through
-  every 5 s, which was the grid. The register is now written only when it
-  changed, and the proof counts the lines of the host's log.
-- [Run 52398566851](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52398566851)
-  came to 150 rewinds a second at 512 pages, half of what it should. Some five
-  pages change from round to round, and each quiet round made the session learn
-  the guest's pages anew at the next noisy one, which costs two slow rounds.
-  Only a jump in the pages amiss does that now: 277 on
-  the same kind of processor.
-
-### How a rewind goes
-
-1. The vCPU leaves KVM, each exit carried out. The threads that serve the disks
-   finish the request in hand and are joined: nothing can write the memory or
-   the disk after this.
-2. The pages the guest writes every round get the point's bytes copied over
-   them; the module drops all others written since the point.
-3. The disk drops the blocks written since. Each device forgets what it raised
-   and was asked, and takes the state it had at the point. The host's side of the
-   vsock connections goes back to it too; one opened since is reset.
-4. The UART, the interrupt controllers, the registers and the clocks go back.
-5. The queues start again at the place on their rings they had, and the vCPU
-   runs.
-
-[REWIND.md](REWIND.md) goes through every field: what puts it back, what is
-cleared first, and what is refused.
-
-### What the session by itself does not do
-
-A fixed amount of memory and of processors, and a boot from a kernel. One point
-a session. Started by itself, without a server, it takes no network device, no
-assets and no vhost-user block. Its disk needs a base that cannot change (a
-sealed memory file); what the guest writes is kept in memory over it. A device
-that waits for its driver to reset it when a point is asked for is refused, and
-the machine runs on.
+- **Not every point in place.** To a point from before the machine was last
+  stopped and started, and to another machine's with over 512 MiB of memory or
+  64 MiB of a disk between them, the machine
+  [is started](REWIND.md#a-point-it-cannot-go-to-in-place). It keeps its id,
+  address and ports, but the VMM process is new and open connections are cut. The
+  same holds for machines with firmware or with room for more memory or processors.
+  Once a machine's memory has 32 layers, it holds for all but its newest 16 points.
+- **Only on x86-64, and only with the disks and nets of the point.** On another
+  architecture, or with another disk plugged in, a rewind is refused.
+- **Every server of the cluster has to run this build.** v0.1.25 does not know
+  the new record, and would lose what was written after the rewind. A rewind is
+  refused if the machine's own server is too old; the others are not asked. A start
+  from a point waits until the cluster has [raised its rules](REWIND.md#a-point-it-cannot-go-to-in-place).
+- **A power cut of the host** right after a rewind may leave the disk as it was
+  before the rewind. [REWIND.md](REWIND.md#a-machine-on-a-server) says until when.
+  The storage server's own tests of a power cut fail now and then, on v0.1.25 as
+  on this tree: [23 and 19 times in 1,600](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52635653944) (`6937bb72c`).
+- **All numbers are from hosted runners**, which are virtual machines themselves,
+  with a cluster of one.
 
 ## Run it
 
-Under **Actions → Rewind → Run workflow** choose a proof; its files are kept as
-an artifact. The proofs called `machine-…` build every program of this tree,
-put them in the place of those of an installed v0.1.25 and work with `vx`
-alone; `machine-demo` is the shortest. The
-[workflow](.github/workflows/rewind.yml) clears disks and changes the network
-of its runner, so it is meant for a disposable one. `linux` is the Linux guest
-([its program](rewind-ci/guest.c),
-[the test](worker/vmm/src/vm/rewind_linux_test.rs)), `rate` times it against
-machines started from the same point, `c` is the small guest, `d` the memory,
-`suite` the module's own tests.
+Every proof runs in GitHub Actions of a fork, with the command under
+[See it](#see-it): its name in the table above goes after `proof=`, and its files
+are kept as an artifact. The [workflow](.github/workflows/rewind.yml) clears disks
+and changes the network of its runner, so use a disposable one.
 
-The [license terms](LICENSE) of Virtax apply, GPL-2.0-only for the module and
-PolyForm Noncommercial with the Virtax exception for the VMM.
-
-Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.
-
-## Upstream Virtax README
-
-![Virtax](.github/assets/virtax-logo-light.png#gh-light-mode-only)
-![Virtax](.github/assets/virtax-logo-dark.png#gh-dark-mode-only)
-
-<p align="center">
-  Virtax is a source-available, fully integrated, and performance focused virtualization platform, built to be built on.<br>
-  Fast microVMs, orchestration across nodes, storage and network management, all under a unified, easy to use API.
-</p>
-
-<p align="center">
-  <b>Free for individuals, homelabs, non-profits and companies under 25 people and $10M revenue.</b><br>
-  Build your product on it. Once it makes you significant money, you buy a license.
-</p>
-
-<p align="center">
-  <a href="#install"><b>Install</b></a> ·
-  <a href="#an-example">Example</a> ·
-  <a href="https://docs.virtax.dev">Docs</a> ·
-  <a href="#more-examples">SDK examples</a> ·
-  <a href="#license">License</a> ·
-  <a href="https://discord.gg/ka46ermEUB">Discord</a>
-</p>
-
-<br>
-
-## Why
-
-Virtualization workloads are changing. It is no longer about running a few dozen virtual machines with no idea what runs inside them. It is about running the same kind of machine at huge scale: hundreds of thousands of CI jobs, AI sandboxes or game servers. You control what runs inside, and you want to own the compute layer too, usually for a multi-tenant product.
-
-Modern microVM hypervisors such as [Firecracker](https://github.com/firecracker-microvm/firecracker) fit these workloads well. What they lack is the infrastructure around them that traditional virtualization platforms such as [ESXi](https://www.vmware.com/products/cloud-infrastructure/vsphere) provide: orchestration, integrated storage and networking, live migration and backups.
-
-That is why we built Virtax: a general-purpose virtualization platform for microVM workloads. It brings copy-on-write primitives for storage and memory, a clean network abstraction, and orchestration across bare-metal machines.
-
-## What is Virtax?
-
-Virtax is a virtualization platform, purpose-built for running thousands of machines at the same time, all started from a template: sandboxes, AI agents, CI jobs, or whatever you build on top. A template is a snapshot of a running machine, so every new machine starts already booted and set up. Compute, storage and network are one system behind one API. Virtax runs workloads in copy-on-write virtual machines, from microVMs that start straight from an OCI image to full virtual machines with [UEFI boot](https://github.com/cloud-hypervisor/edk2). It combines the speed and efficiency of microVMs with built-in orchestration: live migration, placement and detached storage.
-
-## Overview
-
-The main components of Virtax are a virtual machine monitor (VMM), written in Rust on the Linux Kernel Virtual Machine (KVM), and the platform around it: a control plane that places machines across your servers, storage for disks and memory on shared block storage, an S3 bucket or a Google zonal bucket, a network, and ingress. Virtax has a [zero-compromise](#zero-compromise) design. It does not trade performance for live migration, for placement on any server, or for storage that is detached from compute. Memory and disks are copy-on-write by default (memory through a kernel module of our own), and a machine's state lives in the shared storage, so no machine is tied to the server it runs on. This is what makes a clone of a running machine usable in a fraction of a second, lets a machine hibernate and wake on another server, and lets it move while it runs. Virtax is made to be built on. Everything is one API and four things you make with it: machines, disks, networks and points (snapshots of a running machine). The product, the tenant model and the billing on top are yours.
-
-Virtax is built by [Boxd](https://boxd.sh), from the technology that runs its sandboxes. Its source is public; see [License](#license).
-
-## Zero compromise
-
-Workloads now range from a few long-lived servers to thousands of short-lived machines that start in bursts and run in parallel. **Zero compromise means everything a modern workload needs, in one system**: the virtualization of a modern hypervisor and the orchestration of a full platform.
-
-- **Full virtualization platforms ([ESXi](https://www.vmware.com/products/cloud-infrastructure/vsphere), [Proxmox](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview), [OpenStack](https://www.openstack.org/)).** ESXi became the standard because it is a whole platform: install it on a server and you get virtual machines through an API, with storage and network included. But these platforms were built for a company's long-lived servers. A new VM takes seconds, and a running VM cannot be forked with its memory onto another server.
-- **Modern hypervisors ([Firecracker](https://github.com/firecracker-microvm/firecracker), [Cloud Hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor)).** They made the VM itself fast: it starts in a fraction of a second and can be snapshotted with its memory. But each is one process that runs one VM on one host. Placement, shared storage, the network between hosts and everything else a cluster needs is yours to build.
-- **Virtax.** Both in one system: our own modern hypervisor, inside a full platform. Memory and disks are copy-on-write, a machine live-migrates and can be placed on any server, storage is detached from compute, and none of that is paid for in performance. It is optimized for overprovisioning.
-
-## Performance
-
-Measured on build `e446862e` in December 2026, on two workers with AMD EPYC processors, by the test suite in `worker/try/nightly`: a machine made from an OCI image runs its first command 0.69 s after the call, and one started from a point 0.09 s after. Hibernating takes 0.16 s and waking 0.09 s. A live move holds the machine still for 31 ms at the median and 55 ms at p99, over 390 moves under load. An fsync from inside a machine returns in 0.08 ms. [Performance](https://docs.virtax.dev/internals/performance) says how each figure is measured, on what, and what it means.
-
-## The four primitives
-
-Everything on Virtax is made from four components, we like to call the virtax primitives. Understand them and you understand the whole system.
-
-![The four primitives of Virtax: machine, disk, network and point](.github/assets/primitives-light.png#gh-light-mode-only)
-![The four primitives of Virtax: machine, disk, network and point](.github/assets/primitives-dark.png#gh-dark-mode-only)
-
-| Primitive | What it is | What you do with it |
-|---|---|---|
-| **Machine** | A KVM virtual machine on our own VMM in Rust. It starts from an OCI image like a container, or boots its own operating system through UEFI. Its disks live in shared storage, so it is not tied to the server it runs on. | create, start, stop, pause, resume, hibernate, wake, move, resize, plug and unplug devices, capture |
-| **Disk** | Block storage that exists on its own and outlives its machine. It is copy-on-write: a copy takes no time and no space until something writes to it. | create (empty, from an OCI image or from a URL), copy, grow, pin to every server, remove |
-| **Network** | A private network for a set of machines: they reach each other, and nothing on another network reaches them. eBPF programs on every server enforce it, with no bridges and no VLAN per network. | create, remove; a machine joins through a net, with its own address and egress rules |
-| **Point** | A machine at one instant: memory, processors, devices and disks. Taking one copies nothing, because memory is copy-on-write too, through our own kernel module. Machines started from it share its memory, so a clone is usable in 0.27 s. | capture from a machine; start new machines from it on any server; pin it to every server so they start without reading the pool |
-
-Together: capture a machine to snapshot it, start machines from the point to fork it, keep the point as a template, and start from an older point to roll back.
-
-## Install
-
-Install `vx`, the command line, on Linux or macOS:
+For a server of your own, take a disposable x86-64 one with Ubuntu 26.04, KVM,
+50 GB of free disk and `sudo` without a password. Install the tools and sign in to
+GitHub first:
 
 ```sh
+sudo apt-get update && sudo apt-get install -y jq unzip zstd gcc rustup gh && gh auth login
+```
+
+Then set `YOU` to your GitHub name and `RUN` to the number of your fork's
+`machine-demo` run, and paste the rest. That run's programs are kept for seven days.
+
+```sh
+YOU=... RUN=...
+git clone https://github.com/$YOU/virtax-rewind && cd virtax-rewind
+source rewind-ci/caller.sh        # a caller outside the server, in a network namespace
+bash rewind-ci/one-server.sh      # installs Virtax 0.1.25 as a cluster of one
 curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
+gh run download $RUN -R $YOU/virtax-rewind -n programs -D programs
+bash rewind-ci/ours.sh programs   # puts this tree's programs in
+export PATH="$HOME/.local/bin:$PATH" VIRTAX_API="$ADDR" VIRTAX_API_KEY="$(cat ~/one/.virtax-state/api-key)"
+CALL="sudo ip netns exec caller curl" bash rewind-ci/demo.sh
 ```
 
-To run Virtax on your own servers, `virtax-install` sets up the whole cluster over SSH from one file that describes it. [Install a cluster](https://docs.virtax.dev/setup/install) walks through it, from what the servers need to the first `vx node list`. A Terraform stack that makes the servers can write that file with the [`virtaxinstall` provider](https://docs.virtax.dev/setup/install/terraform).
+`one-server.sh` installs 0.1.25. Do not upgrade it: a cluster of the newer 0.1.26 has
+rules these programs do not know. `ours.sh` builds the host module again if your
+kernel is not the runner's, which takes about a minute. To build all programs
+yourself, run `bash rewind-ci/build.sh programs` in place of the download.
 
-## The parts
+## Licence
 
-![How the parts of Virtax fit together: control nodes, workers with their machines, ingress, and the shared storage pool](.github/assets/parts-light.png#gh-light-mode-only)
-![How the parts of Virtax fit together: control nodes, workers with their machines, ingress, and the shared storage pool](.github/assets/parts-dark.png#gh-dark-mode-only)
+The [license terms](LICENSE) of Virtax apply: GPL-2.0-only for the module, and
+PolyForm Noncommercial with the Virtax exception for the VMM. The README of
+Virtax v0.1.25 is in [UPSTREAM.md](UPSTREAM.md).
 
-**Control nodes** hold the cluster's state and serve the API. They agree on every change before anything acts on it. With three of them the cluster keeps working while one is down, and with five while two are.
-
-**Workers** run the machines. Each worker has a virtual machine monitor per machine, a storage server that serves the machines' disks from the pool, and a network that gives every machine its addresses.
-
-**Ingress nodes** are where the outside reaches the cluster. They hold the public addresses, and they send what arrives to the right machine: public ports, SSH gateways, and hosts reached by a name in DNS, with certificates the cluster gets and renews.
-
-**The console** is a web page served beside every control node. You sign in with your organization's identity provider and see and change everything the API offers.
-
-**`vx`** is the command line. Every command maps to one operation of the API.
-
-**`virtax-install`** sets up a cluster on your servers over SSH from one file that describes it, and upgrades it one node at a time.
-
-**The SDKs** are a TypeScript library, the npm package `virtax`, a Rust crate, the crate `virtax` on crates.io, and a Python package, `virtax` on PyPI, for programs that make and manage machines.
-
-## An example
-
-Install `vx`, and sign in once. `vx login` shows a code, and you approve it in the console:
-
-```text
-$ curl -fsSL https://storage.googleapis.com/virtax-releases/install-vx.sh | sh
-$ vx login --api https://api.example.com
-```
-
-Make a network, and a disk from an image. The command answers at once, and the disk is ready when the image has been fetched and turned into a block device:
-
-```text
-$ vx network create --name web
-  ID: net_7c1e5a90b2d44f0e8a31
-Name: web
-
-$ vx disk from-image docker.io/library/busybox:1.37 --name web-boot
-   ID: dsk_0b9f37c2e15a4d6b9e70
- Name: web-boot
- Size: 0 B
-State: making
-
-$ vx disk wait dsk_0b9f37c2e15a4d6b9e70
-The disk dsk_0b9f37c2e15a4d6b9e70 is ready.
-```
-
-Start a machine from the disk, with two processors, 2 GiB of memory and a net on the network. The words after `--` are the command it runs, in place of the image's:
-
-```text
-$ vx machine create dsk_0b9f37c2e15a4d6b9e70 --name web-1 --cpus 2 --memory 2G \
-    --net eth0=net_7c1e5a90b2d44f0e8a31 -- httpd -f -p 8080
-        ID: mch_4e2d81f6a09c4b37d512
-      Name: web-1
-      Kind: oci
-     Phase: stopped → running
-    Worker: worker-2
-Processors: 2 of at most 2
-    Memory: 2 GiB of at most 2 GiB
-   Devices: boot  block  dsk_0b9f37c2e15a4d6b9e70
-            eth0  net  net_7c1e5a90b2d44f0e8a31  10.64.0.2  out: everything
-   Command: httpd -f -p 8080
- Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-```
-
-The answer comes as soon as the cluster has placed the machine. A moment later its worker has booted it and the command runs, and `vx machine get` shows `Phase: running`. Init gives the machine its name as its host name:
-
-```text
-$ vx machine exec mch_4e2d81f6a09c4b37d512 -- hostname
-web-1
-```
-
-Take a point of it while it runs. The machine is held still for an instant and runs on. The point is ready once its memory and disks are in the pool:
-
-```text
-$ vx machine capture mch_4e2d81f6a09c4b37d512 --name web-1-ready
-        ID: pnt_a83c0e6d27f14b59c6e2
-      Name: web-1-ready
-   Machine: mch_4e2d81f6a09c4b37d512
-     Ready: no
-      Kind: oci
-Processors: 2
-    Memory: 2 GiB
-     Disks: boot  dsk_5d10fa7c93e24c08b1a6
-
-$ vx point wait pnt_a83c0e6d27f14b59c6e2
-The point pnt_a83c0e6d27f14b59c6e2 is ready.
-```
-
-A machine started from the point needs a boot disk of its own, a copy of the point's. It carries on where `web-1` was, with `httpd` already running, on whichever worker has room:
-
-```text
-$ vx disk copy dsk_5d10fa7c93e24c08b1a6 --name web-2-boot
-       ID: dsk_e7b2c4198a3f4d60b5c9
-     Name: web-2-boot
-     Size: 10 GiB
-    State: ready
-    Image: docker.io/library/busybox:1.37
-  Command: sh
-Variables: PATH
-
-$ vx machine create dsk_e7b2c4198a3f4d60b5c9 --point pnt_a83c0e6d27f14b59c6e2 --name web-2 \
-    --net eth0=net_7c1e5a90b2d44f0e8a31
-```
-
-`web-2` gets an address of its own on the network. [Points](https://docs.virtax.dev/concepts/points) says what else a machine from a point keeps and what changes.
-
-## More examples
-
-The SDKs come with short programs for the things people build most:
-
-- [Fork a running machine](sdk/typescript/examples/fork.ts) ([Rust](sdk/rust/examples/fork.rs))
-- [A template for every new machine](sdk/typescript/examples/template.ts)
-- [Roll back to an earlier point](sdk/typescript/examples/rollback.ts)
-- [Hibernate and wake](sdk/typescript/examples/hibernate.ts) ([Rust](sdk/rust/examples/hibernate.rs))
-- [Resize, plug in a disk, move to another worker](sdk/typescript/examples/operate.ts) ([Rust](sdk/rust/examples/operate.rs))
-- [Reach a machine from the outside](sdk/typescript/examples/ingress.ts) ([Rust](sdk/rust/examples/ingress.rs))
-- [A fresh machine with a network and a data disk](sdk/typescript/examples/fresh-machine.ts) ([Rust](sdk/rust/examples/fresh_machine.rs))
-
-## The programs
-
-| Program | Where it runs | Directory |
-|---|---|---|
-| `virtax-control` | every control node | `control/` |
-| `virtax-console` | beside every control node | `console/` |
-| `virtax-worker` | every worker, with `virtax-storage` and one `virtax-vmm` per machine | `worker/` |
-| `virtax-ingress` | every ingress node | `ingress/` |
-| `virtax-init` | inside every oci machine, on virtax's own kernel | `guest/` |
-| `vx` | your computer | `cli/` |
-| `virtax-install` | your computer | `installer/` |
-| `virtax` on npm | your programs | `sdk/typescript/` |
-| `virtax` on crates.io | your Rust programs | `sdk/rust/` |
-| `virtax` on PyPI | your Python programs | `sdk/python/` |
-
-Every node runs Linux on x86-64 or arm64, and one cluster can have workers of both: a Debian-based distribution such as Ubuntu 24.04 or later or Debian 13, Fedora 43 or later, or RHEL 10 and its rebuilds on a newer kernel than their own 6.12. Workers need KVM and a kernel of 6.17 or later, which DKMS builds virtax's host module for. Every node, and the computer `vx` and `virtax-install` run on, needs the GNU C library 2.34 or later (Ubuntu 22.04, Debian 12 and later); `up` refuses a node with an older one. On 2.34 to 2.38, `virtax-worker`, `virtax-ingress` and `vx` print "weak version \`GLIBC_2.39' not found" when they start: it is harmless, and names a function they use only where the library has it. [Install a cluster](https://docs.virtax.dev/setup/install) says how to set up a cluster from a release. To build everything from this repository on Ubuntu 24.04, run `./setup` once to install what the build needs, then `./check`, which builds every program and runs its tests.
-
-## Documentation
-
-The documentation at [docs.virtax.dev](https://docs.virtax.dev) explains each part in more detail:
-
-- [Overview](https://docs.virtax.dev)
-- [Machines](https://docs.virtax.dev/concepts/machines)
-- [Disks](https://docs.virtax.dev/concepts/disks)
-- [Networks](https://docs.virtax.dev/concepts/networks)
-- [Points, hibernation and moving](https://docs.virtax.dev/concepts/points)
-- [Reaching machines from the outside](https://docs.virtax.dev/concepts/reaching-machines)
-- [Running a cluster](https://docs.virtax.dev/setup/workers)
-- [vx](https://docs.virtax.dev/reference/vx), the [TypeScript SDK](https://docs.virtax.dev/reference/typescript-sdk) and the [Python SDK](https://docs.virtax.dev/reference/python-sdk)
-- [Install a cluster](https://docs.virtax.dev/setup/install)
-- [Monitoring](https://docs.virtax.dev/setup/monitoring)
-- [How it works inside](https://docs.virtax.dev/internals/cluster-state)
-
-## What we are working on next
-
-**Making Virtax easier to self-host**
-
-- Installer support for cloud providers, starting with GCP and AWS
-- More storage integrations: our own simple distributed block storage with RDMA support (source coming soon)
-- IPv6 for machines
-- More host distributions: Secure Boot, and kernels built with clang
-
-**Making Virtax easier to extend**
-
-- Simpler configuration for custom Linux kernels and inits on OCI machines
-- More examples of how the SDK and the host and guest services work
-- More integration points: eBPF programs, plugins for placement, custom API endpoints, metering, and many other places
-- Virtax Apps: install them in a cluster and let your team use higher abstractions on top of the same compute layer, such as managed databases, managed Kubernetes and AI sandboxes
-
-**Making Virtax safer**
-
-- Hardening: a sandbox around each machine's VMM and an identity for every node
-- RBAC and identity management
-
-**Making Virtax run on more hardware**
-
-- GPU virtualization with live migration support
-
-**Making Virtax faster**
-
-- Performance work is always ongoing: faster wakes and moves, and larger clusters
-
-**Making Virtax available to everyone**
-
-- Windows support for the `vx` CLI
-
-## Community
-
-Questions, ideas, or something you built on Virtax: join us in #virtax on the [boxd Discord](https://discord.gg/ka46ermEUB). Bugs and feature requests go to [GitHub issues](https://github.com/boxd-sh/virtax/issues).
-
-## License
-
-**Build on Virtax.** Use it for anything: at home, for research, at a non-profit, or as the base of your own product. It is free until you make significant money with it, meaning your company has 25 or more people or $10M or more in revenue. Then you buy a commercial license, and that pays for the work on Virtax.
-
-**Your code is yours.** What you build against the SDKs, CLI and API is yours, under any license you choose. The SDKs, CLI and API themselves are open source (Apache-2.0).
-
-### Can I...
-
-<table>
-  <tr><td>run it at home, in a homelab or for research?</td><td>Yes</td></tr>
-  <tr><td>run it at a non-profit, school or government institution?</td><td>Yes</td></tr>
-  <tr><td>run it in production at a company under 25 people and $10M revenue?</td><td>Yes</td></tr>
-  <tr><td>build and sell my own product on top of it?</td><td>Yes. Your code is yours.</td></tr>
-  <tr><td>try it out at a larger company?</td><td>Yes, for 30 days, not in production</td></tr>
-  <tr><td>run it at a larger company, also for internal use?</td><td>With a <a href="https://virtax.dev/register">commercial license</a></td></tr>
-  <tr><td>fork it and change it?</td><td>Yes. The fork keeps this license.</td></tr>
-</table>
-
-People and revenue count for your whole group of companies together, and people include employees and contractors.
-
-### Our commitments
-
-- Your cluster runs without a license key, and never stops for lack of one.
-- Once a release is out, its license stays, as long as you keep to its terms. A license change only applies to later releases.
-- License changes are announced at least 6 months in advance.
-- If your company grows past 25 people or $10M revenue, you have 6 months to get a commercial license.
-- If Boxd publishes no new release, or sells no commercial license, for 9 months in a row, the core of the last release also becomes Apache-2.0. The kernel modules and eBPF programs stay GPL-2.0-only.
-
-### The licenses in detail
-
-- **SDKs, CLI and APIs:** [Apache-2.0](LICENSES/Apache-2.0.txt), open source.
-- **Virtax core:** source-available under the [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0), with the [Virtax Small Company Exception](LICENSES/LicenseRef-Virtax-Small-Company-Exception.md).
-- **Kernel modules and eBPF programs:** [GPL-2.0-only](LICENSES/GPL-2.0-only.txt).
-
-This is a summary. The license texts in [LICENSES](LICENSES/) are what apply, and [LICENSE](LICENSE) says which part of the repository is under which.
-
+Required Notice: Copyright (c) 2026 Azin Tech Operating Company B.V.

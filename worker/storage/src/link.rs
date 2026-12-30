@@ -200,6 +200,7 @@ impl Said {
             | Told::Deleting(_)
             | Told::Unwritten { .. }
             | Told::Rewound { .. }
+            | Told::PassedOver { .. }
             | Told::Unchained { .. } => {}
         }
     }
@@ -677,6 +678,8 @@ impl Link {
             keeps_pins: true,
             lets_go: true,
             rewinds: true,
+            rewinds_to_any: true,
+            rewinds_like: true,
         };
         let mut state = self.state();
         state.said.sizes = Some(told.clone());

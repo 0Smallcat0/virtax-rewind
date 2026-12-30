@@ -7,7 +7,7 @@ use anyhow::{Context, ensure};
 use clap::{Parser, ValueEnum};
 use virtax_vmm::vm::rewind::fuzz::{Crash, Ended, Guest, Rig, Took, Way};
 
-use crate::engine::{Corpus, News, Rng, Seen, Shape};
+use crate::engine::{Corpus, Rng, Seen, Shape};
 use crate::exits::{Exits, Sum, is_fault};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -30,6 +30,8 @@ enum Reset {
     CompareStart,
     /// Run each file of `--seeds` once, from the point, and say how it ended.
     Replay,
+    /// The same, each file in a machine started for it.
+    ReplayStart,
 }
 
 #[derive(Parser)]
@@ -58,9 +60,6 @@ struct Flags {
     /// Stop at the first crash that an input causes by itself.
     #[arg(long)]
     until_crash: bool,
-    /// Draw the count and the clock on standard error, for whoever watches.
-    #[arg(long)]
-    show: Option<String>,
     /// Ignore the counters: change only the seeds.
     #[arg(long)]
     blind: bool,
@@ -80,9 +79,17 @@ struct Flags {
     /// An input keeps the length of the one it is made from.
     #[arg(long)]
     same_length: bool,
-    /// How long an input may run.
+    /// How long an input may run in a guest that was rewound; in a machine
+    /// started for it five times that.
     #[arg(long, default_value_t = 200)]
     patience_ms: u64,
+    /// Over how many inputs at most the pages the guest writes are gathered,
+    /// before they are asked for and kept.
+    #[arg(long, default_value_t = 1024)]
+    gather: u32,
+    /// Say how far it is twice a second, for one who watches.
+    #[arg(long)]
+    say: bool,
     /// Where the corpus, the crashes and the times go.
     #[arg(long)]
     out: PathBuf,
@@ -134,24 +141,51 @@ struct Found {
     execution: u64,
     after: Duration,
     /// Whether the input crashes the target from the point as well, at the
-    /// same place. Always so when the guest came back to it before.
+    /// same place. Taken as so when the guest came back to it before.
     real: bool,
-    times: u64,
+    input: Vec<u8>,
 }
 
-/// The time spent in each part of an execution, over all of them.
+/// The time spent in each part of an execution, over all of them. Each part
+/// has a clock of its own, so that what none of them saw can be told.
 #[derive(Default)]
 struct Spent {
+    choose: Duration,
     back: Duration,
     run: Duration,
     read: Duration,
     clear: Duration,
+    /// To look at what the input reached and to write it down; and, when the
+    /// guest never goes back, to try a crash again from the point.
+    judge: Duration,
+    /// The part of `run` that went by waiting for inputs that hung.
+    hung: Duration,
     /// The most that an input took which came to its end.
     longest: Duration,
 }
 
-/// How often the count is drawn.
-const SHOW: Duration = Duration::from_millis(50);
+/// How far a campaign is.
+#[derive(Clone, Copy)]
+struct Far {
+    executions: u64,
+    took: Duration,
+    hangs: u64,
+    hung: Duration,
+}
+
+impl Far {
+    fn per_second(self) -> f64 {
+        self.executions as f64 / self.took.as_secs_f64()
+    }
+
+    /// The same without the inputs that hung and the time they were waited
+    /// for: how long that is was chosen, and longer for a started machine.
+    fn ended_per_second(self) -> f64 {
+        let took = self.took.saturating_sub(self.hung).as_secs_f64();
+        (self.executions - self.hangs) as f64 / took
+    }
+}
+
 /// A rate is told of these first seconds as well as of the whole campaign:
 /// the longer it goes on, the more its inputs make the target do.
 const FIRST: Duration = Duration::from_secs(10);
@@ -166,21 +200,28 @@ struct Campaign {
     hung: Seen,
     corpus: Corpus,
     crashes: BTreeMap<Place, Found>,
+    /// How many inputs crashed a target only because of those before them.
+    false_crashes: u64,
     hangs: u64,
     executions: u64,
     began: Instant,
     rows: std::io::BufWriter<std::fs::File>,
     spent: Spent,
-    /// How many executions there were after `FIRST`, and when that was.
-    first: Option<(u64, Duration)>,
+    /// How far it was after `FIRST`.
+    first: Option<Far>,
     /// How far it was, once a second.
-    /// When the count was last drawn.
-    shown: Duration,
     progress: std::io::BufWriter<std::fs::File>,
     seconds: u64,
+    /// What every input so far did, in one number, and that number after every
+    /// thousandth: two campaigns of one seed that agree in it ran the same
+    /// inputs, and each had the same counters and the same end in both.
+    trail: u64,
+    trails: std::io::BufWriter<std::fs::File>,
+    /// When it last said how far it is (`--say`).
+    said: Duration,
     pages: u64,
     copied: u64,
-    /// How often the guest was rewound for an input.
+    /// How often the guest was rewound, for an input or to try one again.
     rewinds: u64,
 }
 
@@ -215,6 +256,7 @@ pub fn main() -> anyhow::Result<()> {
     };
     let rig = Rig::new(
         guest,
+        flags.gather,
         &before,
         Duration::from_millis(flags.patience_ms),
         runtime.handle().clone(),
@@ -226,6 +268,8 @@ pub fn main() -> anyhow::Result<()> {
     )?;
     let mut progress = std::fs::File::create(flags.out.join("progress.csv"))?;
     writeln!(progress, "seconds,executions,edges,corpus")?;
+    let mut trails = std::fs::File::create(flags.out.join("trail.csv"))?;
+    writeln!(trails, "executions,trail")?;
     let most = rig.most();
     let shape = match (flags.frames, flags.same_length) {
         (true, _) => Shape::Frames,
@@ -239,21 +283,25 @@ pub fn main() -> anyhow::Result<()> {
         hung: Seen::default(),
         corpus: Corpus::new(seeds, words, most, shape),
         crashes: BTreeMap::new(),
+        false_crashes: 0,
         hangs: 0,
         executions: 0,
         began: Instant::now(),
         rows,
         spent: Spent::default(),
         first: None,
-        shown: Duration::ZERO,
         progress: std::io::BufWriter::new(progress),
         seconds: 0,
+        trail: 0,
+        trails: std::io::BufWriter::new(trails),
+        said: Duration::ZERO,
         pages: 0,
         copied: 0,
         rewinds: 0,
     };
     match campaign.flags.reset {
-        Reset::Replay => campaign.replay()?,
+        Reset::Replay => campaign.replay(Way::Rewind)?,
+        Reset::ReplayStart => campaign.replay(Way::Start)?,
         Reset::Compare => campaign.compare(Way::Rewind)?,
         Reset::CompareLazy => campaign.compare(Way::Lazy)?,
         Reset::CompareStart => campaign.compare(Way::Start)?,
@@ -264,6 +312,7 @@ pub fn main() -> anyhow::Result<()> {
     }
     campaign.rows.flush()?;
     campaign.progress.flush()?;
+    campaign.trails.flush()?;
     campaign.rig.close()
 }
 
@@ -289,10 +338,24 @@ impl Campaign {
         let exits = self.flags.exits.then(Exits::watch).transpose()?;
         self.began = Instant::now();
         while !self.over() {
+            let choosing = Instant::now();
             let input = self.input(&mut rng, seeds);
-            let (ended, took) = self.rig.run(way, &input)?;
+            self.spent.choose += choosing.elapsed();
+            let ran = self.rig.run(way, &input);
+            if let Err(error) = &ran {
+                self.keep_file("lost", &input)?;
+                println!(
+                    "lost execution={} hangs={} seconds={:.3} {error:#}",
+                    self.executions,
+                    self.hangs,
+                    self.began.elapsed().as_secs_f64()
+                );
+            }
+            let (ended, took) = ran?;
+            let judging = Instant::now();
             self.executions += 1;
             self.count(&took, &ended)?;
+            self.follow(&ended)?;
             let seen = match ended {
                 Ended::Hang => &mut self.hung,
                 Ended::Done | Ended::Crash(_) => &mut self.seen,
@@ -300,18 +363,18 @@ impl Campaign {
             let news = seen.add(self.rig.coverage());
             match ended {
                 Ended::Done => {
-                    if news != News::Nothing && !self.flags.blind {
+                    if news && !self.flags.blind {
                         self.corpus.inputs.push(input);
                     }
                 }
                 Ended::Hang => {
-                    self.hangs += 1;
-                    if news != News::Nothing {
+                    if news {
                         self.keep_file("hang", &input)?;
                     }
                 }
-                Ended::Crash(crash) => self.crashed(way, crash, &input)?,
+                Ended::Crash(crash) => self.crashed(way, crash, input)?,
             }
+            self.spent.judge += judging.elapsed();
         }
         let took = self.began.elapsed();
         let left = exits.map(|exits| exits.by_reason()).transpose()?;
@@ -319,32 +382,73 @@ impl Campaign {
             Way::Keep => self.hidden()?,
             Way::Rewind | Way::Lazy | Way::Start => 0,
         };
-        self.report(took, hidden, left)
+        let again = self.again()?;
+        self.report(took, hidden, again, left)
     }
 
-    fn crashed(&mut self, way: Way, crash: Crash, input: &[u8]) -> anyhow::Result<()> {
+    /// How many of the crashes come again, each input in a machine started for
+    /// it that has run no other. The clock of the campaign has stopped.
+    fn again(&mut self) -> anyhow::Result<usize> {
+        let mut came_again = 0;
+        for (place, found) in self.crashes.iter().filter(|(_, found)| found.real) {
+            let (ended, _) = self.rig.run(Way::Start, &found.input)?;
+            let same = matches!(ended, Ended::Crash(crash) if self::place(&crash) == *place);
+            println!("again execution={} same={same}", found.execution);
+            came_again += usize::from(same);
+        }
+        Ok(came_again)
+    }
+
+    fn follow(&mut self, ended: &Ended) -> anyhow::Result<()> {
+        let end = match ended {
+            Ended::Done => 0,
+            Ended::Hang => 1,
+            Ended::Crash(crash) => crash.rip,
+        };
+        // How far an input got that did not come to its end is the clock's doing.
+        let counters = match ended {
+            Ended::Hang => &[],
+            Ended::Done | Ended::Crash(_) => self.rig.coverage(),
+        };
+        let mix = |trail: u64, word: u64| {
+            (trail.rotate_left(5) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        };
+        self.trail = mix(self.trail, end);
+        for word in counters.chunks(8) {
+            let mut bytes = [0; 8];
+            bytes[..word.len()].copy_from_slice(word);
+            self.trail = mix(self.trail, u64::from_le_bytes(bytes));
+        }
+        if self.executions.is_multiple_of(1_000) {
+            writeln!(self.trails, "{},{:016x}", self.executions, self.trail)?;
+        }
+        Ok(())
+    }
+
+    fn crashed(&mut self, way: Way, crash: Crash, input: Vec<u8>) -> anyhow::Result<()> {
         let place = place(&crash);
-        if let Some(found) = self.crashes.get_mut(&place) {
-            found.times += 1;
+        if self.crashes.get(&place).is_some_and(|found| found.real) {
             return Ok(());
         }
         let after = self.began.elapsed();
         let real = match way {
             Way::Rewind | Way::Lazy | Way::Start => true,
             Way::Keep => {
-                let (ended, _) = self.rig.run(Way::Rewind, input)?;
+                let (ended, _) = self.rig.run(Way::Rewind, &input)?;
+                self.rewinds += 1;
+                // It would go on with what this input left, not as it begins
+                // after a crash.
+                self.rig.begin_again();
                 matches!(ended, Ended::Crash(again) if self::place(&again) == place)
             }
         };
-        let found = Found {
-            execution: self.executions,
-            after,
-            real,
-            times: 1,
-        };
+        self.false_crashes += u64::from(!real);
+        if !real && self.crashes.contains_key(&place) {
+            return Ok(());
+        }
         println!(
             "crash real={real} execution={} seconds={:.3} vector={} error={:#x} rip={:#x} address={:#x} trace={:x?} words={:?} input={}",
-            found.execution,
+            self.executions,
             after.as_secs_f64(),
             crash.vector,
             crash.error,
@@ -358,12 +462,15 @@ impl Campaign {
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>()
         );
-        self.show(after)?;
-        if self.flags.show.is_some() {
-            eprint!("\r\nthe guest crashed:\r\n{}\r\n", crash.words);
-        }
+        self.keep_file(if real { "crash" } else { "false" }, &input)?;
+        let found = Found {
+            execution: self.executions,
+            after,
+            real,
+            input,
+        };
         self.crashes.insert(place, found);
-        self.keep_file(if real { "crash" } else { "false" }, input)
+        Ok(())
     }
 
     /// How many inputs of the corpus, each of which ran without a crash,
@@ -378,20 +485,6 @@ impl Campaign {
         Ok(hidden)
     }
 
-    fn show(&mut self, elapsed: Duration) -> anyhow::Result<()> {
-        let Some(title) = &self.flags.show else {
-            return Ok(());
-        };
-        self.shown = elapsed;
-        let (ran, count) = (elapsed.as_secs_f64(), self.executions);
-        let rate = count as f64 / ran;
-        write!(
-            std::io::stderr(),
-            "\x1b[H{title}\x1b[K\r\n\r\ninputs     {count:>8}\r\nclock      {ran:>8.2} s\r\na second   {rate:>8.0}\r\n"
-        )?;
-        Ok(())
-    }
-
     fn keep_file(&self, kind: &str, input: &[u8]) -> anyhow::Result<()> {
         let name = format!("{kind}-{}", self.executions);
         std::fs::write(self.flags.out.join(name), input)?;
@@ -403,15 +496,15 @@ impl Campaign {
         self.spent.run += took.run;
         self.spent.read += took.read;
         self.spent.clear += took.clear;
-        if *ended != Ended::Hang {
+        if *ended == Ended::Hang {
+            self.hangs += 1;
+            self.spent.hung += took.run;
+        } else {
             self.spent.longest = self.spent.longest.max(took.run);
         }
         let elapsed = self.began.elapsed();
-        if self.flags.show.is_some() && elapsed.saturating_sub(self.shown) >= SHOW {
-            self.show(elapsed)?;
-        }
         if elapsed >= FIRST && self.first.is_none() {
-            self.first = Some((self.executions, elapsed));
+            self.first = Some(self.far(elapsed));
         }
         if elapsed.as_secs() >= self.seconds {
             self.seconds = elapsed.as_secs() + 1;
@@ -423,6 +516,16 @@ impl Campaign {
                 self.seen.edges(),
                 self.corpus.inputs.len()
             )?;
+        }
+        if self.flags.say && elapsed >= self.said + Duration::from_millis(500) {
+            self.said = elapsed;
+            println!(
+                "{:7.1} s  {:7} inputs  {:4.0} a second  {:4} edges",
+                elapsed.as_secs_f64(),
+                self.executions,
+                self.executions as f64 / elapsed.as_secs_f64(),
+                self.seen.edges()
+            );
         }
         let none = Default::default();
         let parts = took.rewind.as_ref().unwrap_or(&none);
@@ -451,23 +554,35 @@ impl Campaign {
         Ok(())
     }
 
-    /// The parts of the mean input add up to the whole campaign over the number
-    /// of its inputs: `back`, `run` (`faults` and `guest` of it), `read`,
-    /// `clear`, and `choose`, which is all there is beside them.
+    fn far(&self, took: Duration) -> Far {
+        Far {
+            executions: self.executions,
+            took,
+            hangs: self.hangs,
+            hung: self.spent.hung,
+        }
+    }
+
+    /// The parts of the mean input: `choose`, `back`, `run` (`faults` and
+    /// `guest` of it), `read`, `clear` and `judge`. The campaign by the number
+    /// of its inputs has a clock of its own; `rest` is what it saw beside them.
     fn report(
         &self,
         took: Duration,
         hidden: usize,
+        again: usize,
         left: Option<BTreeMap<u32, Sum>>,
     ) -> anyhow::Result<()> {
-        let first = self.crashes.values().filter(|found| found.real);
-        let first = first.min_by_key(|found| found.execution);
+        let real = self.crashes.values().filter(|found| found.real);
+        let crashes = real.clone().count();
+        let first = real.min_by_key(|found| found.execution);
         let false_ones = self.crashes.values().filter(|found| !found.real);
         let each = |sum: f64| sum / self.executions.max(1) as f64;
         let mean = |sum: Duration| each(sum.as_secs_f64() * 1e6);
         let spent = &self.spent;
-        let parts = spent.back + spent.run + spent.read + spent.clear;
-        let (first_executions, first_took) = self.first.unwrap_or((self.executions, took));
+        let parts = spent.choose + spent.back + spent.run + spent.read + spent.clear + spent.judge;
+        let whole = self.far(took);
+        let begin = self.first.unwrap_or(whole);
         let mut faults = Sum::default();
         let mut exits = 0;
         for (why, sum) in left.iter().flatten() {
@@ -487,7 +602,7 @@ impl Campaign {
             None => "none".to_owned(),
         };
         println!(
-            "campaign reset={} blind={} seed={} executions={} seconds={:.3} per_second={:.0} found_execution={} found_seconds={} first_seconds={:.1} first_per_second={:.0} false_places={} false_crashes={} hidden={hidden} hangs={} rewinds={} edges={} of={} corpus={} back_us={:.1} run_us={:.1} faults_us={} guest_us={} read_us={:.1} clear_us={:.1} choose_us={:.1} faults={} exits={} longest_us={:.0} pages={:.1} copied={:.1}",
+            "campaign reset={} blind={} seed={} executions={} seconds={:.3} per_second={:.0} found_execution={} found_seconds={} first_seconds={:.1} first_per_second={:.0} false_places={} false_crashes={} hidden={hidden} hangs={} hung_seconds={:.3} ended_per_second={:.0} first_ended_per_second={:.0} crashes={crashes} came_again={again} rewinds={} edges={} of={} corpus={} back_us={:.1} run_us={:.1} faults_us={} guest_us={} read_us={:.1} clear_us={:.1} choose_us={:.1} judge_us={:.1} rest_us={:.1} faults={} exits={} longest_us={:.0} pages={:.1} copied={:.1}",
             self.flags
                 .reset
                 .to_possible_value()
@@ -497,17 +612,20 @@ impl Campaign {
             self.flags.seed,
             self.executions,
             took.as_secs_f64(),
-            self.executions as f64 / took.as_secs_f64(),
+            whole.per_second(),
             first.map_or_else(|| "none".into(), |found| found.execution.to_string()),
             first.map_or_else(
                 || "none".into(),
                 |found| format!("{:.3}", found.after.as_secs_f64())
             ),
-            first_took.as_secs_f64(),
-            first_executions as f64 / first_took.as_secs_f64(),
-            false_ones.clone().count(),
-            false_ones.map(|found| found.times).sum::<u64>(),
+            begin.took.as_secs_f64(),
+            begin.per_second(),
+            false_ones.count(),
+            self.false_crashes,
             self.hangs,
+            spent.hung.as_secs_f64(),
+            whole.ended_per_second(),
+            begin.ended_per_second(),
             self.rewinds,
             self.seen.edges(),
             self.rig.coverage().len(),
@@ -518,7 +636,9 @@ impl Campaign {
             counted(mean(spent.run) - each(faults.ns as f64 / 1e3)),
             mean(spent.read),
             mean(spent.clear),
-            mean(took.saturating_sub(parts)),
+            mean(spent.choose),
+            mean(spent.judge),
+            each((took.as_secs_f64() - parts.as_secs_f64()) * 1e6),
             counted(each(faults.times as f64)),
             counted(each(exits as f64)),
             spent.longest.as_secs_f64() * 1e6,
@@ -537,10 +657,10 @@ impl Campaign {
         Ok(())
     }
 
-    fn replay(&mut self) -> anyhow::Result<()> {
+    fn replay(&mut self, way: Way) -> anyhow::Result<()> {
         let directory = self.flags.seeds.as_deref();
         for path in paths(directory.context("--reset replay needs --seeds")?)? {
-            let (ended, _) = self.rig.run(Way::Rewind, &std::fs::read(&path)?)?;
+            let (ended, _) = self.rig.run(way, &std::fs::read(&path)?)?;
             let name = path.file_name().unwrap_or_default().display();
             match ended {
                 Ended::Done => println!("replay file={name} ended=done"),
@@ -557,22 +677,23 @@ impl Campaign {
     fn compare(&mut self, way: Way) -> anyhow::Result<()> {
         let mut rng = Rng::new(self.flags.seed);
         let seeds = self.corpus.inputs.len();
-        let mut different = 0;
+        let (mut different, mut kept) = (0, 0u64);
         while !self.over() {
             let input = self.input(&mut rng, seeds);
-            let difference = self.rig.differ(way, &input)?;
+            let compared = self.rig.differ(way, &input)?;
             self.executions += 1;
-            if let Some(difference) = difference {
+            kept += u64::from(compared.kept);
+            if let Some(difference) = compared.difference {
                 different += 1;
                 println!("execution {}: {difference}", self.executions);
                 self.keep_file("differs", &input)?;
             }
-            if self.seen.add(self.rig.coverage()) != News::Nothing {
+            if self.seen.add(self.rig.coverage()) {
                 self.corpus.inputs.push(input);
             }
         }
         println!(
-            "compared way={way:?} executions={} edges={} different={different}",
+            "compared way={way:?} executions={} without_rewind={kept} edges={} different={different}",
             self.executions,
             self.seen.edges()
         );

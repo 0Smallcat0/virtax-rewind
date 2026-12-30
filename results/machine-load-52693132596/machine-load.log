@@ -1,0 +1,102 @@
+│ Waiting for the disk dsk_8039af23127c0bfff788…
+The disk dsk_8039af23127c0bfff788 is ready.
+│ Waiting for the machine mch_eae9957c733ccd63055a to be running…
+          ID: mch_eae9957c733ccd63055a
+        Name: shop
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 1 GiB of at most 1 GiB
+     Devices: boot  block  dsk_8039af23127c0bfff788
+              eth0  net  net_74a859be6b605b5a7a62  10.64.0.2  out: everything
+     Command: docker-entrypoint.sh sh -c cat >/shop.sh <<"END"\x0a#!/bin/sh\x0awhile read -r line && [ "${#line}" -gt 1 ]; do :; done\x0aif said=$(psql -U postgres -Atc "select count(*), sum(number) from orders" 2>&1); then\x0a    printf "HTTP/1.0 200 OK\r\n\r\n%s\n" "$said"\x0aelse\x0a    printf "HTTP/1.0 500 Broken\r\n\r\n%s\n" "$said"\x0afi\x0aEND\x0acat >/gives.sh <<"END"\x0a#!/bin/sh\x0aexec cat /dev/zero\x0aEND\x0acat >/takes.sh <<"END"\x0a#!/bin/sh\x0aexec cat >/dev/null\x0aEND\x0acat >/work.sh <<"END"\x0a#!/bin/sh\x0awhile :; do dd if=/dev/urandom of=/load bs=1M count=64 conv=notrunc oflag=direct; done &\x0awhile :; do dd if=/dev/urandom of=/dev/shm/held bs=1M count=64 conv=notrunc; done &\x0aexec pgbench -U postgres -n -c 4 -j 2 -T 600 postgres\x0aEND\x0achmod +x /*.sh\x0adocker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d -c bgwriter_lru_maxpages=0 -c wal_level=minimal -c max_wal_senders=0 &\x0anc -lk -p 9090 -e /gives.sh &\x0anc -lk -p 9091 -e /takes.sh &\x0aexec nc -lk -p 8080 -e /shop.sh
+     Workdir: /
+ Stop signal: INT
+   Variables: DOCKER_PG_LLVM_DEPS=llvm22-dev \x09\x09clang22
+              GOSU_VERSION=1.20
+              LANG=en_US.utf8
+              PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+              PGDATA=/var/lib/postgresql/19/docker
+              PG_MAJOR=19
+              PG_SHA256=a89fd70efbad6a08c7dbed8d4872e3af30170d9e5ca9dc7906523be95b4e692d
+              PG_VERSION=19.0
+              POSTGRES_PASSWORD=demo
+
+done in 0.46 s (drop tables 0.00 s, create tables 0.01 s, client-side generate 0.28 s, vacuum 0.09 s, primary keys 0.08 s).
+ae52387ec0a420bbdebce18322bc25042ae3fc59c73d5a9791d0c50ed1c610ba  -
+4a8d8f10426a766d4a324c47fb89754aa26604b481baf904ba2e04898c49c338  -
+3f52a343-3fca-4f51-899e-5bb7afe9078e
+7
+1000|500500
+0
+the disks are at rest: 2561 lines of hashes, 771025fc8fd7a3ba0ca4d8fafdc51b76473474f6f2fb98dc92e69a4a83b7a7dc  -
+│ Waiting for the point pnt_7df2eb3195e5fc0b8053…
+The point pnt_7df2eb3195e5fc0b8053 is ready.
+round 1 after 98 s: every block of the disks is the point's
+rm: can't remove '/var/lib/postgresql/19/docker/global': Directory not empty
+round 100 after 519 s: every block of the disks is the point's
+rm: can't remove '/var/lib/postgresql/19/docker/global': Directory not empty
+round 200 after 939 s: every block of the disks is the point's
+rm: can't remove '/var/lib/postgresql/19/docker/global': Directory not empty
+round 300 after 1364 s: every block of the disks is the point's
+rm: can't remove '/var/lib/postgresql/19/docker/base/5': Directory not empty
+rm: can't remove '/var/lib/postgresql/19/docker/global': Directory not empty
+round 400 after 1798 s: every block of the disks is the point's
+rm: can't remove '/var/lib/postgresql/19/docker/global': Directory not empty
+round 500 after 2227 s: every block of the disks is the point's
+round 600 after 2656 s: every block of the disks is the point's
+round 700 after 3080 s: every block of the disks is the point's
+round 800 after 3504 s: every block of the disks is the point's
+round 900 after 3931 s: every block of the disks is the point's
+rm: can't remove '/var/lib/postgresql/19/docker/global': Directory not empty
+round 1000 after 4358 s: every block of the disks is the point's
+1000 rewinds in the middle of work, none missed
+sectors_written least 2048.0, median 14368.0, 95th percentile 141408.0, most 206448.0
+mib_taken least 490.0, median 4410.5, 95th percentile 10595.0, most 147178.0
+mib_given least 449.0, median 3300.5, 95th percentile 7030.0, most 162592.0
+answers_ms least 311.9, median 704.5, 95th percentile 908.5, most 1086.5
+held_still_us least 20025.0, median 25454.0, 95th percentile 32937.0, most 400256.0
+disks_us least 282.0, median 459.0, 95th percentile 1075.0, most 36300.0
+memory_us least 15988.0, median 19025.5, 95th percentile 26308.0, most 393519.0
+== its file system, checked by another machine
+│ Waiting for the point pnt_42a376130bc4a2cf41c1…
+The point pnt_42a376130bc4a2cf41c1 is ready.
+│ Waiting for the disk dsk_0ef83f9ecc1784c5eaef…
+The disk dsk_0ef83f9ecc1784c5eaef is ready.
+│ Waiting for the disk dsk_4a4a2c3157382873eff0…
+The disk dsk_4a4a2c3157382873eff0 is ready.
+│ Waiting for the machine mch_a7e6e90742c5ea6abc14 to be running…
+          ID: mch_a7e6e90742c5ea6abc14
+        Name: checker
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 1 GiB of at most 1 GiB
+     Devices: boot  block  dsk_4a4a2c3157382873eff0
+              checked  block  dsk_0ef83f9ecc1784c5eaef
+              eth0  net  net_74a859be6b605b5a7a62  10.64.0.3  out: everything
+     Command: sleep infinity
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+NAME  MAJ:MIN RM SIZE RO TYPE MOUNTPOINTS
+vda   253:0    0  10G  0 disk /
+vdb   253:16   0  10G  0 disk 
+pmem0 259:0    0  84M  0 disk /virtax
+/mnt/load
+e2fsck 1.46.5 (30-Dec-2021)
+Pass 1: Checking inodes, blocks, and sizes
+Pass 2: Checking directory structure
+Pass 3: Checking directory connectivity
+Pass 4: Checking reference counts
+Pass 5: Checking group summary information
+/dev/vdb: 4853/655360 files (0.1% non-contiguous), 171564/2621440 blocks
+clean once its journal is played
+the VMM 9321 is this tree's
+the VMM 9332 is this tree's
+the VMM 9416 is this tree's
+the VMM 26074 is this tree's
+PROVED machine-load

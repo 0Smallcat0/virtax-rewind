@@ -5,7 +5,7 @@ on:
       proof:
         type: choice
         required: true
-        options: [a, b, c, d, linux, rate, build, tests, suite, fuzz, machine, machine-rewind, machine-load, machine-held, machine-cut, machine-demo, machine-rate, machine-mutant, film-takes, film]
+        options: [a, b, c, d, linux, jumps, rate, build, tests, suite, fuzz, sdk, machine, machine-rewind, machine-points, machine-tree, machine-across, machine-kept, machine-after, machine-soak, machine-load, machine-held, machine-cut, machine-demo, machine-rate, machine-tcp, machine-tcp-cases, machine-again, machine-more, machine-mutant, film-takes, film]
       mutant:
         type: string
         description: Optional checksum of the independent no-release mutation, or for machine-mutant a step of rewind-ci/mutate.py
@@ -14,7 +14,7 @@ on:
         description: Words that choose tests of the module's suite or parts of the fuzzer's proof; for tests, the packages
       filters:
         type: string
-        description: A JSON list of filters, each for a job of its own
+        description: Several filters as a JSON list, each for a job of its own; for one, use filter
         default: '[""]'
       rounds:
         type: string
@@ -36,9 +36,6 @@ on:
         description: How the programs of a machine proof are linked; fat is as a release is built
         default: "off"
         options: ["off", fat]
-      code:
-        type: string
-        description: The branch or commit whose programs a machine proof runs, if not this one
       film:
         type: string
         description: For film, what film/render.sh is given
@@ -50,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        filter: ${{ fromJSON(inputs.filters) }}
+        filter: ${{ fromJSON(startsWith(inputs.filters, '[') && inputs.filters || format('[{0}]', toJSON(inputs.filters))) }}
     runs-on: ${{ inputs.host }}
     timeout-minutes: ${{ inputs.proof == 'fuzz' && 355 || 60 }}
     env:
@@ -105,7 +102,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.code }}
           persist-credentials: false
       - name: Take one step out
         if: inputs.proof == 'machine-mutant'
@@ -136,7 +132,7 @@ jobs:
   machine:
     needs: programs
     runs-on: ${{ inputs.host }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       PROOF: ${{ inputs.proof }}
       ROUNDS: ${{ inputs.rounds }}

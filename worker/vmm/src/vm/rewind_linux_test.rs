@@ -385,11 +385,14 @@ impl Linux {
     }
 
     fn end(self) -> anyhow::Result<()> {
-        let point = self.layer(0);
+        let points = u32::try_from(self.session.points.len())?;
+        let points: Vec<_> = (0..points).map(|n| self.layer(n)).collect();
         drop(self.session);
         // The region's own layer goes with it.
         self.control.remove(&self.region)??;
-        self.control.forget(&point)??;
+        for point in points {
+            self.control.forget(&point)??;
+        }
         Ok(())
     }
 
@@ -535,7 +538,7 @@ impl Linux {
     /// The guest's clocks run on from the point's: never behind it, and no
     /// further ahead than the guest ran.
     fn clocks(&self, then: &Mail, now: &Mail, ran: Duration, round: usize) {
-        let khz = self.session.point.as_ref().unwrap().0.state.processors[0].tsc_khz;
+        let khz = self.session.last().unwrap().state.processors[0].tsc_khz;
         let most = ran + PATIENCE;
         for (clock, then, now) in [
             ("CLOCK_MONOTONIC", then.monotonic, now.monotonic),
@@ -866,7 +869,7 @@ async fn rewind_linux() -> anyhow::Result<()> {
     tokio::time::timeout(HANG, talk.rest(0)).await??;
     linux.hung(at, &then, 0);
     {
-        let state = &linux.session.point.as_ref().unwrap().0.state;
+        let state = &linux.session.last().unwrap().state;
         assert!(
             !shows_hyper_v(state),
             "the guest can read the Hyper-V clocks"
@@ -1062,6 +1065,143 @@ async fn rewind_linux() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What the machine was at a point, read as it was taken.
+struct Taken {
+    memory: Vec<u8>,
+    disk: Vec<u8>,
+    mail: Mail,
+}
+
+impl Taken {
+    /// Takes the next point of the machine as it runs. Its memory is read
+    /// through another region over the same layers, not through the machine.
+    fn next(linux: &mut Linux, at: u64, taken: &[Self]) -> anyhow::Result<Self> {
+        let number = u32::try_from(taken.len())?;
+        let own = linux.layer(number + 1);
+        let mut disk = vec![0; DISK as usize];
+        linux.session.capture_with(own, |vm| {
+            Linux::work(vm, &mut disk);
+            Ok(())
+        })?;
+        let under: Vec<_> = (0..=number).map(|n| linux.layer(n)).collect();
+        let reference = linux
+            .control
+            .create(Bytes(SIZE), &under, &linux.layer(99))??;
+        let mut memory = vec![0; SIZE as usize];
+        read(&linux.control, &reference.name, 0, &mut memory);
+        linux.control.remove(&reference.name)??;
+        let mail = Mail::of(&memory[at as usize..][..PAGE as usize]);
+        println!("point {number}: {mail:?}");
+        Ok(Self { memory, disk, mail })
+    }
+}
+
+/// One machine goes to any of its points, an earlier or a later one than it
+/// came from, and is that point's in every page, sector and register each
+/// time. The points after the first are taken after jumps, so the layers of
+/// each hold a way back as well as what the guest did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires x86 KVM, the host module and a Linux guest"]
+async fn jumps_between_points() -> anyhow::Result<()> {
+    const POINTS: usize = 5;
+    /// Jumps between two points taken.
+    const APART: usize = 10;
+    let jumps = rounds("VIRTAX_TRY_ROUNDS", 2_000);
+    let mut linux = Linux::boot("")?;
+    linux.stops = watch_host();
+    let at = linux.up();
+    let start = Instant::now();
+    while linux.mail(at).count < 50 || linux.mail(at).writer < 3 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "the guest is slow"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut taken = vec![Taken::next(&mut linux, at, &[])?];
+    // The point the guest runs on from.
+    let mut from = 0;
+    let mut baseline = resources();
+    let mut now_on_disk = vec![0; DISK as usize];
+    let mut random = KEY;
+    let (mut earlier, mut later) = (0, 0);
+    let mut late = Vec::new();
+    for jump in 1..=jumps {
+        std::thread::sleep(pause(&mut random));
+        // Three of four have a write on the disk to drop.
+        if jump % 4 != 0 {
+            linux.wrote(at, &taken[from].mail);
+        }
+        if taken.len() < POINTS && jump > APART && jump % APART == 1 {
+            let point = Taken::next(&mut linux, at, &taken)?;
+            for (index, before) in taken.iter().enumerate() {
+                assert!(before.memory != point.memory, "the point {index} again");
+            }
+            assert!(taken[from].disk != point.disk, "the same disk again");
+            from = taken.len();
+            linux.gets_on(at, &point.mail, jump);
+            taken.push(point);
+            baseline = resources();
+        }
+        let to = usize::try_from((random >> 33) % taken.len() as u64)?;
+        let mode = match random >> 63 {
+            0 => Mode::Exact,
+            _ => Mode::Fresh,
+        };
+        let point = &taken[to];
+        let (control, region) = (&linux.control, &linux.region);
+        let times = linux.session.checked_to(to, mode, |vm, saved| {
+            // The state first: the ACPI timer runs on while the memory is read.
+            let state = vm.save()?;
+            let mut wrong = differing(control, region, &vm.maker.guest, &point.memory);
+            let count = wrong.len();
+            wrong.truncate(16);
+            assert!(
+                wrong.is_empty(),
+                "{count} pages differ in jump {jump} from {from} to {to}:\n{}",
+                wrong.join("\n")
+            );
+            compare(&saved.state, state, jump);
+            Linux::work(vm, &mut now_on_disk);
+            let mut sectors = point.disk.chunks(512).zip(now_on_disk.chunks(512));
+            if let Some(first) = sectors.position(|(then, now)| then != now) {
+                let more = sectors.filter(|(then, now)| then != now).count();
+                panic!(
+                    "the disk differs in jump {jump} from {from} to {to}: \
+                     sector {first} and {more} more"
+                );
+            }
+            Ok(())
+        })?;
+        let (after, now) = linux.gets_on(at, &point.mail, jump);
+        linux.clocks(&point.mail, &now, after, jump);
+        if after > PATIENCE {
+            late.push((jump, after));
+        }
+        assert!(times.pages > 0, "the guest wrote nothing");
+        earlier += usize::from(to < from);
+        later += usize::from(to > from);
+        println!(
+            "jump_ns {jump} {from} {to} {} {} {} {} {} {} {}",
+            times.pages,
+            times.pause.as_nanos(),
+            times.memory.as_nanos(),
+            times.devices.as_nanos(),
+            times.processors.as_nanos(),
+            times.resume.as_nanos(),
+            after.as_nanos(),
+        );
+        from = to;
+    }
+    println!("jumps {jumps}: {earlier} to an earlier point, {later} to a later one");
+    assert_eq!(resources(), baseline, "fd/thread counts");
+    assert_eq!(taken.len(), POINTS, "too few jumps for every point");
+    assert!(earlier * 5 > jumps && later * 5 > jumps, "jumps go one way");
+    linux.end()?;
+    assert!(late.is_empty(), "late after a jump: {late:?}");
+    Ok(())
+}
+
 /// Has the guest at `at` of `guest` write `pages` pages and read its disk:
 /// how long after `start` it had written, and had read.
 fn worked(guest: &GuestMemoryMmap, at: u64, pages: u64, start: Instant) -> [Duration; 2] {
@@ -1134,7 +1274,7 @@ async fn rewinds_against_starts() -> anyhow::Result<()> {
                 let (side, built) = [("start", false), ("prepared", true)][round % 2];
                 let own = linux.layer(next);
                 let name = MemoryName::try_from(own.to_string().as_str())?;
-                let state = &linux.session.point.as_ref().unwrap().0.state;
+                let state = &linux.session.last().unwrap().state;
                 let begun = Instant::now();
                 let region = linux
                     .control

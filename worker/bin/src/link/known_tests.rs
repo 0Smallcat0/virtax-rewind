@@ -152,6 +152,8 @@ fn sizes(fresh: bool) -> wire::talk_answer::Said {
         keeps_pins: false,
         lets_go: false,
         rewinds: false,
+        rewinds_to_any: false,
+        rewinds_like: false,
     }))
 }
 

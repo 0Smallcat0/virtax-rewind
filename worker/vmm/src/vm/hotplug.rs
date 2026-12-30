@@ -37,6 +37,14 @@ struct Pending {
 #[cfg(target_arch = "x86_64")]
 pub(super) struct Noted(Pending);
 
+#[cfg(target_arch = "x86_64")]
+impl Noted {
+    /// What a machine that was told nothing has.
+    pub(super) fn nothing() -> Self {
+        Self(Pending::default())
+    }
+}
+
 pub struct Hotplug {
     pending: Mutex<Pending>,
     ejecting: Condvar,

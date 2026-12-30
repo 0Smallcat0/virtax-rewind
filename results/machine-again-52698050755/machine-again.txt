@@ -1,0 +1,10 @@
+first rewind after 400 MiB, 60 times: held still, ms: median 98.9, 95th percentile 113.0, longest 133.1
+first rewind after 400 MiB, 60 times: of that, the disk, ms: median 0.6, 95th percentile 8.5, longest 14.6
+first rewind after 400 MiB, 60 times: of that, the memory, ms: median 94.0, 95th percentile 109.6, longest 126.2
+second rewind after 400 MiB, 30 times: held still, ms: median 5.7, 95th percentile 9.7, longest 11.9
+second rewind after 400 MiB, 30 times: of that, the disk, ms: median 0.6, 95th percentile 1.8, longest 2.7
+second rewind after 400 MiB, 30 times: of that, the memory, ms: median 2.0, 95th percentile 3.6, longest 4.1
+third rewind after 400 MiB, 30 times: held still, ms: median 4.9, 95th percentile 8.0, longest 9.7
+third rewind after 400 MiB, 30 times: of that, the disk, ms: median 0.5, 95th percentile 0.8, longest 0.9
+third rewind after 400 MiB, 30 times: of that, the memory, ms: median 2.0, 95th percentile 2.3, longest 4.9
+one block written and synced right after the first, 30 times, with the exec, ms: median 97.5, 95th percentile 107.0, longest 114.0

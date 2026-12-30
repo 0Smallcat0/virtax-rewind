@@ -48,6 +48,7 @@ if wanted first; then
     cargo test --locked "${fast[@]}" -p virtax-vmm --bin virtax-fuzz
     fuzz compare --guest "$build/planted" --reset compare --executions 1000
     fuzz compare-lazy --guest "$build/planted" --reset compare-lazy --executions 3000
+    grep -q '^compared .* without_rewind=[1-9]' "$out/compare-lazy.log" || failed="$failed kept"
     fuzz first-rewind --guest "$build/planted" --seconds 90 --until-crash
     fuzz first-exits --guest "$build/planted" --seconds 10 --exits
     grep -q '^exits why=' "$out/first-exits.log" || failed="$failed exits"
@@ -57,6 +58,29 @@ if wanted first; then
         fuzz "first-keep-$guest" --guest "$build/$guest" --reset keep --seconds 10
         fuzz "first-lazy-$guest" --guest "$build/$guest" --reset lazy --seconds 10
     done
+    # Without the count of the pages there, those written and not yet kept stay
+    # as they are; the comparison has to see that.
+    kept=worker/vmm/src/vm/kept.rs
+    sed -i 's/held == Some(self.pages.len() as u64)/held.is_some()/' "$kept"
+    if git diff --quiet -- "$kept"; then
+        echo "no-count changes nothing"
+        failed="$failed no-count"
+    else
+        sound=$fuzzer
+        fuzzer=$(built)
+        if sudo timeout 600 "$fuzzer" --out "$out/no-count" --guest "$build/planted" --reset compare --executions 100 >"$out/no-count.log" 2>&1 ||
+            ! grep -m1 -E '^execution [0-9]+: ' "$out/no-count.log"; then
+            tail -5 "$out/no-count.log" | cut -c1-600
+            echo "SURVIVED no-count"
+            failed="$failed no-count"
+        else
+            echo "KILLED no-count"
+            sudo chown -R "$USER" "$out/no-count"
+        fi
+        git restore -- "$kept"
+        fuzzer=$sound
+        [[ "$(built)" == "$sound" ]]
+    fi
 fi
 
 # The planted bug, each way with the same seeds. A rewind and a start give the
@@ -79,6 +103,8 @@ if wanted seeds; then
         if (v["found_execution"] != "none") print v["found_execution"], v["seed"] }' "$out"/planted-rewind-*.log | sort -n | awk 'NR == 1 { print $2 }')
     if [[ -n "$seed" ]]; then
         fuzz "planted-start-end-$seed" --guest "$build/planted" --seed "$seed" --rows 1000 --reset start --seconds 1300 --until-crash
+    else
+        failed="$failed planted"
     fi
 fi
 
@@ -90,7 +116,11 @@ awk '/^campaign/ {
     if (!n++) print head
     print row
 }' "$out"/*.log >"$out/campaigns.csv"
-# Rewinds of both kinds and starts must agree on when a seed finds the bug.
+# A campaign that ran until it finds the bug has to find it, and rewinds of both
+# kinds and starts must agree on when a seed does.
+awk -F, 'NR > 1 && $1 ~ /^(first-(rewind|lazy)|(planted|ring)-(rewind|lazy|start-end)-[0-9]+)$/ && $8 == "none" {
+    print $1 ": found nothing"; bad = 1
+} END { exit bad }' "$out/campaigns.csv" || failed="$failed found"
 awk -F, 'NR > 1 && $2 != "keep" && $3 == "false" && $8 != "none" {
     split($1, a, "-"); key = a[1] " seed " $4
     if (key in at && at[key] != $8) { print key ": found at " at[key] " and " $8; bad = 1 }

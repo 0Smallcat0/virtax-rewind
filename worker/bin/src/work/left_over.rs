@@ -562,6 +562,7 @@ impl<C: Cluster, P: Processes> Shared<C, P> {
             .flat_map(|received| received.regions.iter().map(|region| region.name.clone()))
             .collect();
         drop(receiving);
+        ours.extend(lock(&self.crossing).iter().cloned());
         ours.extend(
             lock(&self.held)
                 .0

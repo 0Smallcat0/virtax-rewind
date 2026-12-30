@@ -3,9 +3,24 @@ use virtax_machine::VolumeName;
 
 use crate::engine::{
     AnyLayer, Chain, LayerName, LiveLeft, NewestCheckpoint, NoSuchDiskLayer, NoSuchLayer,
-    NoSuchPoint, NoSuchVolume, NodeName, PointId, PoolFull, PoolName, SeenFile, Segment, Tail,
-    Told, Use, Volume,
+    NoSuchPoint, NoSuchVolume, NodeName, PointId, PoolFull, PoolName, RewindTo, SeenFile, Segment,
+    Tail, Told, Use, Volume,
 };
+
+/// The layer `to` names, as the wire says it: empty for none.
+pub(crate) fn layer_of(to: &RewindTo) -> String {
+    match to {
+        RewindTo::Layer(layer) => layer.as_str().to_owned(),
+        RewindTo::Begun | RewindTo::Nothing | RewindTo::Like(_) => String::new(),
+    }
+}
+
+pub(crate) fn like_of(to: &RewindTo) -> Vec<String> {
+    match to {
+        RewindTo::Like(like) => like.iter().map(|layer| layer.as_str().to_owned()).collect(),
+        RewindTo::Begun | RewindTo::Layer(_) | RewindTo::Nothing => Vec::new(),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the worker sent a message that cannot be read: {0}")]
@@ -352,9 +367,35 @@ pub fn told(told: &Told) -> crate::Told {
                         .collect(),
                 })
             }
-            Told::Rewound { volume, live } => crate::told::Told::Rewound(crate::TellRewound {
+            Told::PassedOver {
+                volume,
+                live,
+                passed,
+                asked,
+            } => crate::told::Told::PassedOver(crate::TellPassedOver {
                 volume: volume.as_str().to_owned(),
                 live: live.as_str().to_owned(),
+                layers: (passed.layers.iter())
+                    .map(|(layer, read_from)| crate::PassedLayer {
+                        layer: layer.as_str().to_owned(),
+                        read_from: (read_from.iter())
+                            .map(|from| from.as_str().to_owned())
+                            .collect(),
+                    })
+                    .collect(),
+                more_later: passed.more_later,
+                asked: asked.clone(),
+            }),
+            Told::Rewound {
+                volume,
+                live,
+                to,
+                asked,
+            } => crate::told::Told::Rewound(crate::TellRewound {
+                volume: volume.as_str().to_owned(),
+                live: live.as_str().to_owned(),
+                to: layer_of(to),
+                asked: asked.clone(),
             }),
             Told::Unwritten { volume, live, top } => {
                 crate::told::Told::Unwritten(crate::TellUnwritten {
@@ -503,6 +544,11 @@ pub enum Order {
         volume: VolumeName,
         layers: Vec<LayerName>,
     },
+    /// Say which layers of the volume a rewind passed over.
+    PassedOver {
+        volume: VolumeName,
+        asked: String,
+    },
     /// Freeze the volume's live layer into `live`; with `if_written`, only
     /// if it was written since it was made, else told unwritten.
     Freeze {
@@ -510,10 +556,16 @@ pub enum Order {
         live: LayerName,
         if_written: bool,
     },
-    /// Take the volume back to where its live layer `live` was begun.
+    /// Take the volume, whose live layer is `live`, back to `to`.
     Rewind {
         volume: VolumeName,
         live: LayerName,
+        to: RewindTo,
+        /// Only read what it needs, which a volume that goes to another's
+        /// point does while its machine still runs.
+        ahead: bool,
+        /// Which asking this is, told back with the answer.
+        asked: String,
     },
     Save(MemoryLayerName),
     Bring(Vec<MemoryLayerName>),
@@ -593,6 +645,10 @@ pub fn order(ordered: crate::Ordered) -> Result<Order, Unreadable> {
                 .map(layer_name)
                 .collect::<Result<_, _>>()?,
         }),
+        Some(crate::ordered::Order::PassedOver(passed)) => Ok(Order::PassedOver {
+            volume: volume_name(passed.volume)?,
+            asked: passed.asked,
+        }),
         Some(crate::ordered::Order::Freeze(freeze)) => Ok(Order::Freeze {
             volume: volume_name(freeze.volume)?,
             live: layer_name(freeze.live)?,
@@ -601,6 +657,20 @@ pub fn order(ordered: crate::Ordered) -> Result<Order, Unreadable> {
         Some(crate::ordered::Order::Rewind(rewind)) => Ok(Order::Rewind {
             volume: volume_name(rewind.volume)?,
             live: layer_name(rewind.live)?,
+            to: match (rewind.to_nothing, rewind.to.is_empty()) {
+                _ if !rewind.like.is_empty() => RewindTo::Like(
+                    rewind
+                        .like
+                        .into_iter()
+                        .map(layer_name)
+                        .collect::<Result<_, _>>()?,
+                ),
+                (true, _) => RewindTo::Nothing,
+                (false, true) => RewindTo::Begun,
+                (false, false) => RewindTo::Layer(layer_name(rewind.to)?),
+            },
+            ahead: rewind.ahead,
+            asked: rewind.asked,
         }),
         Some(crate::ordered::Order::Save(save)) => memory_layer_name(save.layer).map(Order::Save),
         Some(crate::ordered::Order::Bring(bring)) => bring
@@ -802,32 +872,100 @@ mod tests {
 
     #[test]
     fn a_rewind_and_its_answer_cross_the_wire_whole() {
-        let rewind = crate::Ordered {
-            order: Some(crate::ordered::Order::Rewind(crate::OrderRewind {
-                volume: String::from("v"),
-                live: String::from("v-2"),
-            })),
-            trace: None,
-        };
-        assert_eq!(
-            order(rewind),
-            Ok(Order::Rewind {
-                volume: VolumeName::from("v"),
-                live: LayerName::from("v-2"),
-            })
-        );
+        let other = || RewindTo::Like(["i", "w-0"].map(LayerName::from).to_vec());
+        for (to, name, nothing, like, ahead) in [
+            (RewindTo::Begun, "", false, &[][..], false),
+            (
+                RewindTo::Layer(LayerName::from("v-0")),
+                "v-0",
+                false,
+                &[],
+                false,
+            ),
+            (RewindTo::Nothing, "", true, &[], false),
+            (other(), "", false, &["i", "w-0"], true),
+            (other(), "", false, &["i", "w-0"], false),
+        ] {
+            let rewind = crate::Ordered {
+                order: Some(crate::ordered::Order::Rewind(crate::OrderRewind {
+                    volume: String::from("v"),
+                    live: String::from("v-2"),
+                    to: String::from(name),
+                    to_nothing: nothing,
+                    asked: String::from("a-1"),
+                    like: like.iter().map(|layer| String::from(*layer)).collect(),
+                    ahead,
+                })),
+                trace: None,
+            };
+            assert_eq!(
+                order(rewind),
+                Ok(Order::Rewind {
+                    volume: VolumeName::from("v"),
+                    live: LayerName::from("v-2"),
+                    to,
+                    ahead,
+                    asked: String::from("a-1"),
+                })
+            );
+        }
         let crate::told::Told::Rewound(rewound) = told(&Told::Rewound {
             volume: VolumeName::from("v"),
             live: LayerName::from("v-2"),
+            to: RewindTo::Layer(LayerName::from("v-0")),
+            asked: String::from("a-1"),
         })
         .told
         .expect("a tell") else {
             panic!("told rewound");
         };
         assert_eq!(
-            (rewound.volume.as_str(), rewound.live.as_str()),
-            ("v", "v-2")
+            (
+                rewound.volume.as_str(),
+                rewound.live.as_str(),
+                rewound.to.as_str(),
+                rewound.asked.as_str()
+            ),
+            ("v", "v-2", "v-0", "a-1")
         );
+    }
+
+    /// What a rewind passed over is asked for and told whole.
+    #[test]
+    fn what_was_passed_over_crosses_the_wire_whole() {
+        let ask = crate::Ordered {
+            order: Some(crate::ordered::Order::PassedOver(crate::OrderPassedOver {
+                volume: String::from("v"),
+                asked: String::from("v-ask"),
+            })),
+            trace: None,
+        };
+        assert_eq!(
+            order(ask),
+            Ok(Order::PassedOver {
+                volume: VolumeName::from("v"),
+                asked: String::from("v-ask"),
+            })
+        );
+        let layer = LayerName::from;
+        let crate::told::Told::PassedOver(passed) = told(&Told::PassedOver {
+            volume: VolumeName::from("v"),
+            live: layer("v-4"),
+            passed: crate::engine::PassedOver {
+                layers: vec![(layer("v-2"), vec![layer("v-2"), layer("v-3")])],
+                more_later: true,
+            },
+            asked: String::from("v-ask"),
+        })
+        .told
+        .expect("a word") else {
+            panic!("told passed over");
+        };
+        assert_eq!((&*passed.volume, &*passed.live), ("v", "v-4"));
+        assert_eq!(passed.layers[0].layer, "v-2");
+        assert_eq!(passed.layers[0].read_from, vec!["v-2", "v-3"]);
+        assert!(passed.more_later);
+        assert_eq!(passed.asked, "v-ask");
     }
 
     /// An unchain names its volume and the layers out of its chain, ordered

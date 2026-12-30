@@ -1,0 +1,18 @@
+
+running 1 test
+point_ns 171733 sha256 19885a613dbe54231d3cc2dac52fa7af3bb13a49e75ff4877c02ca9c642afe6e
+
+thread 'release_returns_every_page_to_one_point' (7990) panicked at worker/vmm/tests/frozen.rs:231:9:
+assertion `left == right` failed: control hash at round 1
+  left: Array([153, 95, 110, 60, 31, 192, 79, 250, 98, 104, 41, 23, 134, 67, 146, 71, 124, 199, 100, 132, 155, 15, 74, 109, 163, 213, 205, 221, 113, 3, 180, 85])
+ right: Array([25, 136, 90, 97, 61, 190, 84, 35, 29, 60, 194, 218, 197, 47, 167, 175, 59, 177, 58, 73, 231, 95, 244, 135, 124, 2, 202, 156, 100, 42, 254, 110])
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test release_returns_every_page_to_one_point ... FAILED
+
+failures:
+
+failures:
+    release_returns_every_page_to_one_point
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.04s
+

@@ -44,6 +44,17 @@ pub enum Ending {
     Crash(String),
 }
 
+/// Marks why a machine does not go back to a point now, of what may pass: it may
+/// go there once it is asked again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotAtRest;
+
+impl std::fmt::Display for NotAtRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the machine cannot be held as it is now")
+    }
+}
+
 /// How a machine's vmm ended by a fault, in words a person can act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault<'a> {
@@ -1880,6 +1891,24 @@ impl Vm {
         self.processors.resume();
         self.running.set(true);
         Ok(())
+    }
+
+    /// Sends each of `frames` as from the machine, on its tap. One that cannot
+    /// be sent is left out: what it says, its receiver learns as it next asks.
+    pub fn send_on_taps(&self, frames: &[crate::proto::TapFrame]) {
+        let mut unsent = 0;
+        let mut last = None;
+        for frame in frames {
+            // The machine runs, and reaches its devices between two of them.
+            let sent = lock(&self.root).send_on_tap(&frame.tap, &frame.frame);
+            if let Err(error) = sent {
+                unsent += 1;
+                last = Some(error);
+            }
+        }
+        if let Some(error) = last {
+            tracing::warn!(unsent, of = frames.len(), %error, "frames are not sent for the machine");
+        }
     }
 
     /// Runs `with` on the machine and each of its processors, held: only

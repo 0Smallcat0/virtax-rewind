@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::EngineError;
 use super::cluster::{AnyLayer, LayerName, PoolName, Segment, Told};
-use super::extents::{ExtentMap, Piece, Place};
+use super::extents::{Below, ExtentMap, Piece, Place};
 use super::format::{
     BLOCK, BLOCK_U64, Descriptor, EXTENT_BYTES, Entry, EntryKind, Extent, MAX_ENTRIES, MapHeader,
     Pushed, SegmentKind, data_crc, decode_extents, encode_map, tag,
@@ -86,6 +86,14 @@ pub struct Layer {
     kept_given_back_for_room: std::sync::atomic::AtomicU64,
     last_read: std::sync::atomic::AtomicU64,
     written: std::sync::atomic::AtomicU64,
+    /// An end of the log with the record in it that says what is under this
+    /// layer, if that is not the next one: 0 while it is.
+    went_back: std::sync::atomic::AtomicU64,
+    /// The log's end with the record of a rewind in it, from that rewind on
+    /// until a checkpoint past it has the segments it hides given back; else
+    /// 0. A rewind in between moves it on only while all that is hidden is
+    /// `HIDDEN_MOST` segments or fewer (see `hidden_by_rewind`).
+    hidden_until: std::sync::atomic::AtomicU64,
     spent: [std::sync::atomic::AtomicU64; 4],
     throttled: std::sync::atomic::AtomicBool,
     /// Whether the push waits for the pool to grant the log a segment.
@@ -302,7 +310,9 @@ impl Drop for Drained {
 enum Owned {
     Data { sector: u64, data: Vec<u8> },
     Zero { sector: u64, sectors: u64 },
-    Under { sector: u64, sectors: u64 },
+    Back { to: Below },
+    Aside { sector: u64, data: Vec<u8> },
+    AsideZero { sector: u64, sectors: u64 },
 }
 
 impl Owned {
@@ -313,7 +323,12 @@ impl Owned {
                 data: data.to_vec(),
             },
             Write::Zero { sector, sectors } => Self::Zero { sector, sectors },
-            Write::Under { sector, sectors } => Self::Under { sector, sectors },
+            Write::Back { to } => Self::Back { to },
+            Write::Aside { sector, data } => Self::Aside {
+                sector,
+                data: data.to_vec(),
+            },
+            Write::AsideZero { sector, sectors } => Self::AsideZero { sector, sectors },
         }
     }
 
@@ -327,7 +342,12 @@ impl Owned {
                 sector: *sector,
                 sectors: *sectors,
             },
-            Self::Under { sector, sectors } => Write::Under {
+            Self::Back { to } => Write::Back { to: *to },
+            Self::Aside { sector, data } => Write::Aside {
+                sector: *sector,
+                data,
+            },
+            Self::AsideZero { sector, sectors } => Write::AsideZero {
                 sector: *sector,
                 sectors: *sectors,
             },
@@ -393,6 +413,7 @@ fn now_ms() -> u64 {
 #[derive(Debug, Clone)]
 pub struct Checkpoint {
     pub extents: Vec<Extent>,
+    pub below: Below,
     pub at: u64,
     pub seq: u64,
     pub slot: u8,
@@ -451,6 +472,7 @@ struct Refs {
 /// `safe`, so every place it names is there.
 struct Snapshot {
     extents: Vec<Extent>,
+    below: Below,
     end: u64,
     seq: u64,
     safe: u64,
@@ -707,12 +729,64 @@ pub enum Write<'a> {
         sector: u64,
         sectors: u64,
     },
-    /// The sectors read from the layers under this one again: what a rewind
-    /// writes, as one record, whatever was written to them before it.
-    Under {
+    /// Every sector read from `to` again, whatever was written before: what
+    /// a rewind writes, as one record. What was set aside right before it, in
+    /// the same append, is read over `to` from then on.
+    Back {
+        to: Below,
+    },
+    /// Data that nobody reads until the `Back` of its append is written.
+    Aside {
+        sector: u64,
+        data: &'a [u8],
+    },
+    /// Zeros set aside in the same way.
+    AsideZero {
         sector: u64,
         sectors: u64,
     },
+}
+
+impl<'a> Write<'a> {
+    /// What the write puts in the log beside its entry.
+    fn payload(&self) -> Option<&'a [u8]> {
+        match *self {
+            Self::Data { data, .. } | Self::Aside { data, .. } => Some(data),
+            Self::Zero { .. } | Self::Back { .. } | Self::AsideZero { .. } => None,
+        }
+    }
+
+    fn payload_len(&self) -> usize {
+        self.payload().map_or(0, <[u8]>::len)
+    }
+}
+
+/// What was set aside in the log and not taken by a rewind's record yet, each
+/// as its first sector, its sectors and where it lies.
+type Aside = Vec<(u64, u64, Place)>;
+
+/// Lays the last `most` of what was set aside into `map`, and leaves none.
+fn take_aside(map: &mut ExtentMap, aside: &mut Aside, most: u32) {
+    let from = aside.len().saturating_sub(most as usize);
+    for (sector, sectors, place) in aside.drain(..).skip(from) {
+        map.set(sector, sectors, place);
+    }
+}
+
+/// `data` from `sector` on in pieces of at most `step` bytes.
+fn parts(sector: u64, data: &[u8], step: usize) -> impl Iterator<Item = (u64, &[u8])> {
+    data.chunks(step)
+        .enumerate()
+        .map(move |(index, part)| (sector + (index * step / 512) as u64, part))
+}
+
+/// `sectors` from `sector` on in stretches an entry has room to say.
+fn stretches(sector: u64, sectors: u64) -> impl Iterator<Item = (u64, u64)> {
+    const MOST: u64 = u32::MAX as u64 / 8 * 8;
+    (0..sectors.div_ceil(MOST)).map(move |index| {
+        let done = index * MOST;
+        (sector + done, (sectors - done).min(MOST))
+    })
 }
 
 struct Batcher<'a> {
@@ -763,6 +837,10 @@ impl Layer {
         // holds already is no write of this run.
         let opened_at = log.end;
         map.count_in(store.segment_size());
+        // A record of a rewind may be anywhere in the log found here, also
+        // where the map says nothing of it, as one that went back to the next
+        // layer after it had gone further.
+        let went_back = log.end;
         Arc::new(Self {
             tag: tag(name.as_str()),
             name,
@@ -779,6 +857,8 @@ impl Layer {
             kept_given_back_for_room: std::sync::atomic::AtomicU64::new(0),
             last_read: std::sync::atomic::AtomicU64::new(now_ms()),
             written: std::sync::atomic::AtomicU64::new(0),
+            went_back: std::sync::atomic::AtomicU64::new(went_back),
+            hidden_until: std::sync::atomic::AtomicU64::new(0),
             spent: Default::default(),
             throttled: std::sync::atomic::AtomicBool::new(false),
             starved: std::sync::atomic::AtomicBool::new(false),
@@ -1240,13 +1320,7 @@ impl Layer {
 
     /// The bytes the log takes for `writes`: theirs and their batches'.
     fn needs(&self, writes: &[Write<'_>]) -> u64 {
-        let data: u64 = writes
-            .iter()
-            .map(|write| match write {
-                Write::Data { data, .. } => data.len() as u64,
-                Write::Zero { .. } | Write::Under { .. } => 0,
-            })
-            .sum();
+        let data: u64 = writes.iter().map(|write| write.payload_len() as u64).sum();
         data + self.batches(writes).len() as u64 * 2 * BLOCK_U64
     }
 
@@ -1471,6 +1545,12 @@ impl Layer {
     }
 
     fn over_bound_at(&self, log: &Log) -> bool {
+        self.over_bound_but(log, self.hidden_until()).0
+    }
+
+    /// Whether the log is over its bound when what rewinds hid before `until`
+    /// is left out, and how many segments that is.
+    fn over_bound_but(&self, log: &Log, until: u64) -> (bool, u64) {
         let segment = self.store.segment_size();
         let starved = self.starved.load(std::sync::atomic::Ordering::Acquire);
         let unplaced = match (&log.failure, starved) {
@@ -1500,10 +1580,70 @@ impl Layer {
             )
         };
         let bound = bound_segments(reached, segment, LOG_BOUND_PERCENT);
-        let kept = newest.map_or(0, |(at, reached)| {
+        let kept = newest.map_or_else(BTreeSet::new, |(at, reached)| {
             self.kept_unreached(self.store.ordinal(at), &live, &reached)
         });
-        THROTTLE && held.saturating_sub(kept) > bound + checkpoints
+        let hidden = self.hidden_by_rewind(log, until, unplaced > 0, &live, &kept);
+        let counted = held.saturating_sub(kept.len() as u64 + hidden);
+        (THROTTLE && counted > bound + checkpoints, hidden)
+    }
+
+    /// The segments of the log before `until` that a rewind hid whole and that
+    /// no checkpoint has had given back yet, but those among `kept`;
+    /// `unplaced` says whether the unpushed tail's segments with no place are
+    /// counted as held. They do not count toward the log's bound: the map
+    /// reaches next to nothing right after a rewind, and the machine's writes
+    /// would wait, and with them its next rewind, until the pool has all that
+    /// nobody reads any more. What one rewind hid is left out until it is
+    /// given back, and what later ones hid with it up to `HIDDEN_MOST`
+    /// segments, so that a machine that writes and goes back on end stays
+    /// bounded too.
+    fn hidden_by_rewind(
+        &self,
+        log: &Log,
+        until: u64,
+        unplaced: bool,
+        live: &BTreeSet<u32>,
+        kept: &BTreeSet<u32>,
+    ) -> u64 {
+        if until == 0 {
+            return 0;
+        }
+        let placed: BTreeSet<u32> = self.store.placed().into_iter().collect();
+        let tail = (unplaced && log.pushed < log.end).then(|| self.store.ordinal(log.pushed));
+        (0..self.store.ordinal(until - 1))
+            .filter(|ordinal| {
+                !live.contains(ordinal)
+                    && !kept.contains(ordinal)
+                    && (placed.contains(ordinal) || tail.is_some_and(|tail| *ordinal >= tail))
+            })
+            .count() as u64
+    }
+
+    fn hidden_until(&self) -> u64 {
+        self.hidden_until.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// What a rewind hid counts again once a checkpoint past its record is
+    /// written, behind which it has been given back.
+    fn hidden_given_back(&self) {
+        let until = self.hidden_until();
+        let newest = self
+            .checkpoints()
+            .refs
+            .iter()
+            .flatten()
+            .map(|refs| refs.at)
+            .max();
+        if until > 0 && newest.is_some_and(|at| at >= until) {
+            // Unless a rewind has moved it on meanwhile.
+            let _ = self.hidden_until.compare_exchange(
+                until,
+                0,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            );
+        }
     }
 
     /// The segments of the log before the newest checkpoint, at `before`,
@@ -1512,9 +1652,14 @@ impl Layer {
     /// bound, so that keeping them never makes the guest's writes wait.
     /// The newest checkpoint's own segments (`reached`) are never given
     /// back, and are not counted here either.
-    fn kept_unreached(&self, before: u32, live: &BTreeSet<u32>, reached: &BTreeSet<u32>) -> u64 {
+    fn kept_unreached(
+        &self,
+        before: u32,
+        live: &BTreeSet<u32>,
+        reached: &BTreeSet<u32>,
+    ) -> BTreeSet<u32> {
         let Some(from) = self.kept_from(before) else {
-            return 0;
+            return BTreeSet::new();
         };
         let given_back = self.given_back().clone();
         (from..before)
@@ -1525,7 +1670,7 @@ impl Layer {
                     && (self.store.has_ordinal(*ordinal).unwrap_or(true)
                         || self.store.place(*ordinal).is_some())
             })
-            .count() as u64
+            .collect()
     }
 
     /// The segments of the log between `pushed` and `end` that have no place
@@ -1649,6 +1794,7 @@ impl Layer {
                     .unwrap_or_default()
             };
             self.kept_unreached(self.store.ordinal(at), &reaching, &reached)
+                .len() as u64
         });
         let unreached = {
             let before = self.store.ordinal(pushed);
@@ -1738,23 +1884,61 @@ impl Layer {
         self.log().phase
     }
 
-    pub fn pieces(&self, sector: u64, sectors: u64, out: &mut Vec<Piece>) {
-        match self.map.read() {
-            Ok(map) => map.pieces(sector, sectors, out),
-            Err(poisoned) => poisoned.into_inner().pieces(sector, sectors, out),
-        }
+    /// What the layer holds of the sectors, and what the rest is read from.
+    pub fn pieces(&self, sector: u64, sectors: u64, out: &mut Vec<Piece>) -> Below {
+        let map = self
+            .map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.pieces(sector, sectors, out);
+        map.below()
     }
 
     pub fn extents(&self) -> usize {
         self.map.read().map(|map| map.len()).unwrap_or(0)
     }
 
-    /// Whether the layer's map has no extent at all: no sector written,
-    /// zeroed or discarded. A map whose lock was poisoned (a thread panicked
+    /// Every run the layer holds.
+    pub(super) fn held(&self) -> Vec<super::format::Extent> {
+        self.map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extents()
+    }
+
+    /// What a sector the layer does not hold is read from.
+    pub fn below(&self) -> Below {
+        self.map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .below()
+    }
+
+    /// The record of a rewind is in the log, somewhere before its end.
+    pub(super) fn has_gone_back(&self) {
+        let end = self.log().end;
+        self.went_back
+            .store(end, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether what [`Layer::below`] says is in the pool too, so that no
+    /// opening of this layer finds what was under it before.
+    pub(super) fn below_is_kept(&self) -> bool {
+        let log = self.log();
+        log.phase == Phase::Whole
+            || log.phase == Phase::Live
+                && log.pushed >= self.went_back.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the layer's map has no extent at all (no sector written,
+    /// zeroed or discarded) and lies over the next layer, so that a read is
+    /// the same without it. A map whose lock was poisoned (a thread panicked
     /// while it changed it) is not known to hold nothing, and is answered
     /// as holding something.
     pub fn holds_nothing(&self) -> bool {
-        self.map.read().is_ok_and(|map| map.len() == 0)
+        self.map
+            .read()
+            .is_ok_and(|map| map.len() == 0 && map.below() == Below::Next)
     }
 
     /// Appends a guest's writes. When another thread holds the log, small
@@ -1781,13 +1965,7 @@ impl Layer {
     }
 
     fn append_or_taken(&self, writes: &[Write<'_>]) -> Appending {
-        let bytes: usize = writes
-            .iter()
-            .map(|write| match write {
-                Write::Data { data, .. } => data.len(),
-                Write::Zero { .. } | Write::Under { .. } => 0,
-            })
-            .sum();
+        let bytes: usize = writes.iter().map(Write::payload_len).sum();
         if bytes > QUEUED_MOST {
             return self.append_leading(self.log(), writes, None);
         }
@@ -1867,7 +2045,14 @@ impl Layer {
         // A write whose session has ended while it waited behind the bound
         // waits no more, and is not appended, as one that waited for room.
         let mut ended_behind_bound = false;
-        while self.throttled.load(std::sync::atomic::Ordering::Acquire)
+        // A rewind's record does not wait behind the bound: the machine is held
+        // still for it, and it hides most of what the log is over it with. It
+        // still waits for room, as every write does.
+        let goes_back = writes
+            .iter()
+            .any(|write| matches!(write, Write::Back { .. }));
+        while !goes_back
+            && self.throttled.load(std::sync::atomic::Ordering::Acquire)
             && log.phase == Phase::Live
             && !log.dropped
         {
@@ -1951,6 +2136,17 @@ impl Layer {
             if others_wait && appended.is_ok() {
                 self.rebase_making(log.end, "the guest wrote while a write waits");
             }
+            if goes_back && appended.is_ok() {
+                if self.hidden_until() == 0 || self.over_bound_but(&log, log.end).1 <= HIDDEN_MOST {
+                    self.hidden_until
+                        .store(log.end, std::sync::atomic::Ordering::Release);
+                }
+                // Of what made writes wait, the rewind hid the most.
+                self.throttled.store(
+                    self.over_bound_at(&log),
+                    std::sync::atomic::Ordering::Release,
+                );
+            }
             self.written.fetch_add(
                 log.end.saturating_sub(before),
                 std::sync::atomic::Ordering::Relaxed,
@@ -1971,12 +2167,15 @@ impl Layer {
     }
 
     fn append_locked(&self, log: &mut Log, writes: &[Write<'_>]) -> Result<(), AppendError> {
+        // Of this append alone: what one that failed set aside is taken by no
+        // record of a later one.
+        let mut aside = Aside::new();
         for batch in self
             .batches(writes)
             .iter()
             .filter(|batch| !batch.is_empty())
         {
-            self.append_batch(log, batch)?;
+            self.append_batch(log, batch, &mut aside)?;
         }
         self.tail_seen
             .store(self.unplaced_in(log), std::sync::atomic::Ordering::Release);
@@ -1992,32 +2191,28 @@ impl Layer {
             payload: 0,
             max_payload,
         };
+        let step = (max_payload / 512 * 512) as usize;
         for write in writes {
             match *write {
                 Write::Data { sector, data } => {
-                    let step = (max_payload / 512 * 512) as usize;
-                    for (index, part) in data.chunks(step).enumerate() {
-                        let sector = sector + (index * step / 512) as u64;
-                        batcher.push(Write::Data { sector, data: part }, part.len() as u64);
+                    for (sector, data) in parts(sector, data, step) {
+                        batcher.push(Write::Data { sector, data }, data.len() as u64);
                     }
                 }
-                Write::Zero { sector, sectors } | Write::Under { sector, sectors } => {
-                    let mut done = 0;
-                    while done < sectors {
-                        let step = (sectors - done).min(u64::from(u32::MAX) / 8 * 8);
-                        let sector = sector + done;
-                        let part = match write {
-                            Write::Under { .. } => Write::Under {
-                                sector,
-                                sectors: step,
-                            },
-                            _ => Write::Zero {
-                                sector,
-                                sectors: step,
-                            },
-                        };
-                        batcher.push(part, 0);
-                        done += step;
+                Write::Aside { sector, data } => {
+                    for (sector, data) in parts(sector, data, step) {
+                        batcher.push(Write::Aside { sector, data }, data.len() as u64);
+                    }
+                }
+                Write::Back { .. } => batcher.push(*write, 0),
+                Write::Zero { sector, sectors } => {
+                    for (sector, sectors) in stretches(sector, sectors) {
+                        batcher.push(Write::Zero { sector, sectors }, 0);
+                    }
+                }
+                Write::AsideZero { sector, sectors } => {
+                    for (sector, sectors) in stretches(sector, sectors) {
+                        batcher.push(Write::AsideZero { sector, sectors }, 0);
                     }
                 }
             }
@@ -2166,13 +2361,7 @@ impl Layer {
             .iter()
             .filter(|batch| !batch.is_empty())
         {
-            let data: usize = batch
-                .iter()
-                .map(|write| match write {
-                    Write::Data { data, .. } => data.len(),
-                    Write::Zero { .. } | Write::Under { .. } => 0,
-                })
-                .sum();
+            let data: usize = batch.iter().map(Write::payload_len).sum();
             let bytes = BLOCK_U64 * (1 + data.div_ceil(BLOCK) as u64);
             if end % segment + bytes > segment {
                 end = (end / segment + 1) * segment + BLOCK_U64;
@@ -2351,9 +2540,16 @@ impl Layer {
         (log, saw_short, ended)
     }
 
-    fn append_batch(&self, log: &mut Log, writes: &[Write<'_>]) -> Result<(), AppendError> {
+    /// `aside` is what the append set aside before this batch, and after it.
+    fn append_batch(
+        &self,
+        log: &mut Log,
+        writes: &[Write<'_>],
+        aside: &mut Aside,
+    ) -> Result<(), AppendError> {
         let mut entries = Vec::with_capacity(writes.len());
         let mut data_len = 0usize;
+        let mut set_aside = aside.len() as u32;
         for write in writes {
             match *write {
                 Write::Data { sector, data } => {
@@ -2371,11 +2567,33 @@ impl Layer {
                     sectors: sectors as u32,
                     kind: EntryKind::Zero,
                 }),
-                Write::Under { sector, sectors } => entries.push(Entry {
-                    sector,
-                    sectors: sectors as u32,
-                    kind: EntryKind::Under,
+                Write::Back { to } => entries.push(Entry {
+                    sector: 0,
+                    sectors: 0,
+                    kind: EntryKind::Back {
+                        to,
+                        aside: std::mem::take(&mut set_aside),
+                    },
                 }),
+                Write::Aside { sector, data } => {
+                    entries.push(Entry {
+                        sector,
+                        sectors: (data.len() / 512) as u32,
+                        kind: EntryKind::Aside {
+                            crc: data_crc(data),
+                        },
+                    });
+                    data_len += data.len();
+                    set_aside += 1;
+                }
+                Write::AsideZero { sector, sectors } => {
+                    entries.push(Entry {
+                        sector,
+                        sectors: sectors as u32,
+                        kind: EntryKind::AsideZero,
+                    });
+                    set_aside += 1;
+                }
             }
         }
         let payload_blocks = data_len.div_ceil(BLOCK);
@@ -2390,10 +2608,8 @@ impl Layer {
             source: std::io::Error::other(error),
         })?;
         batch.reserve(payload_blocks * BLOCK);
-        for write in writes {
-            if let Write::Data { data, .. } = write {
-                batch.extend_from_slice(data);
-            }
+        for data in writes.iter().filter_map(Write::payload) {
+            batch.extend_from_slice(data);
         }
         batch.resize((1 + payload_blocks) * BLOCK, 0);
         let segment = self.store.segment_size();
@@ -2422,7 +2638,18 @@ impl Layer {
                         offset += data.len() as u64;
                     }
                     Write::Zero { sector, sectors } => map.set(sector, sectors, Place::Zero),
-                    Write::Under { sector, sectors } => map.clear(sector, sectors),
+                    Write::Back { to } => {
+                        map.go_back(to);
+                        take_aside(&mut map, aside, u32::MAX);
+                    }
+                    Write::Aside { sector, data } => {
+                        let sectors = (data.len() / 512) as u64;
+                        aside.push((sector, sectors, Place::Data(offset)));
+                        offset += data.len() as u64;
+                    }
+                    Write::AsideZero { sector, sectors } => {
+                        aside.push((sector, sectors, Place::Zero));
+                    }
                 }
             }
         }
@@ -2998,6 +3225,8 @@ pub struct Replay {
     pub from: u64,
     /// Whether the read back ended at a part of the log that ends early.
     pub ended_short: bool,
+    /// What was set aside and no rewind's record has taken so far.
+    aside: Aside,
     tag: u64,
     segment: u64,
 }
@@ -3006,7 +3235,7 @@ impl Replay {
     pub fn starting(layer_tag: u64, segment: u64, from: Option<&Checkpoint>) -> Self {
         let (map, at, seq) = match from {
             Some(checkpoint) => (
-                ExtentMap::from_extents(&checkpoint.extents),
+                ExtentMap::from_extents(&checkpoint.extents).over(checkpoint.below),
                 checkpoint.at,
                 checkpoint.seq,
             ),
@@ -3019,6 +3248,7 @@ impl Replay {
             ends: BTreeMap::new(),
             from: at,
             ended_short: false,
+            aside: Aside::new(),
             tag: layer_tag,
             segment,
         }
@@ -3059,19 +3289,38 @@ impl Replay {
         log.read_payload(self.at + BLOCK_U64, &mut payload)?;
         let mut offset = 0usize;
         let sound = descriptor.entries.iter().all(|entry| match entry.kind {
-            EntryKind::Data { crc } => {
+            EntryKind::Data { crc } | EntryKind::Aside { crc } => {
                 let len = entry.sectors as usize * 512;
                 let fits = offset + len <= payload.len();
                 let good = fits && data_crc(&payload[offset..offset + len]) == crc;
                 offset += len;
                 good
             }
-            EntryKind::Zero | EntryKind::Under => true,
+            EntryKind::Zero | EntryKind::Back { .. } | EntryKind::AsideZero => true,
         });
-        Ok(match sound {
-            true => Batch::Whole(descriptor),
-            false => Batch::Torn,
-        })
+        if !sound {
+            return Ok(Batch::Torn);
+        }
+        self.lays_all(&descriptor)?;
+        Ok(Batch::Whole(descriptor))
+    }
+
+    /// Whether the log has all that a rewind in `descriptor` says was set
+    /// aside before it: a disk with only some of it is of no point.
+    fn lays_all(&self, descriptor: &Descriptor) -> Result<(), StoreError> {
+        let mut has = self.aside.len();
+        for entry in &descriptor.entries {
+            match entry.kind {
+                EntryKind::Aside { .. } | EntryKind::AsideZero => has += 1,
+                EntryKind::Back { aside: says, .. } if says as usize > has => {
+                    let at = self.at;
+                    return Err(StoreError::AsideShort { at, says, has });
+                }
+                EntryKind::Back { .. } => has = 0,
+                EntryKind::Data { .. } | EntryKind::Zero => {}
+            }
+        }
+        Ok(())
     }
 
     fn apply(&mut self, descriptor: &Descriptor) {
@@ -3084,7 +3333,16 @@ impl Replay {
                     offset += sectors * 512;
                 }
                 EntryKind::Zero => self.map.set(entry.sector, sectors, Place::Zero),
-                EntryKind::Under => self.map.clear(entry.sector, sectors),
+                EntryKind::Back { to, aside } => {
+                    self.map.go_back(to);
+                    take_aside(&mut self.map, &mut self.aside, aside);
+                }
+                EntryKind::Aside { .. } => {
+                    let place = Place::Data(offset);
+                    self.aside.push((entry.sector, sectors, place));
+                    offset += sectors * 512;
+                }
+                EntryKind::AsideZero => self.aside.push((entry.sector, sectors, Place::Zero)),
             }
         }
         self.at += descriptor.bytes();
@@ -3165,6 +3423,7 @@ impl Replay {
             ends: BTreeMap::new(),
             from: self.at,
             ended_short: false,
+            aside: Aside::new(),
             tag: self.tag,
             segment: self.segment,
         };
@@ -3245,6 +3504,7 @@ fn decoded(
     };
     Ok(Some(Checkpoint {
         extents,
+        below: header.below,
         at: header.log_end,
         seq: header.next_seq,
         slot,
@@ -3529,7 +3789,10 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
         // While the pool is short, what a checkpoint frees is the room the
         // guest's writes wait for, and what repays a loan: due at once.
         // So is one that repays what the layer was lent.
-        let short = layer.is_short() || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0;
+        // And one behind which what a rewind hid is given back.
+        let short = layer.is_short()
+            || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0
+            || layer.hidden_until() > 0;
         // Where a pool's store holds a name to a count of writings in a
         // window, the writing waits until it asks after the last, deferred
         // to the first look after, never dropped (a short or owing layer
@@ -3551,21 +3814,23 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
             (true, true) => {
                 held.pending = Some(Snapshot {
                     extents: map.extents(),
+                    below: map.below(),
                     end: log.end,
                     seq: log.seq,
                     safe: log.end,
                 });
                 None
             }
-            (true, false) => Some((log.end, log.seq)),
+            (true, false) => Some((log.end, log.seq, map.below())),
             (false, _) => None,
         }
     };
-    if let Some((end, seq)) = begun {
+    if let Some((end, seq, below)) = begun {
         let extents = copied(layer);
         let safe = layer.log().end;
         layer.checkpoints().pending = Some(Snapshot {
             extents,
+            below,
             end,
             seq,
             safe,
@@ -3637,7 +3902,13 @@ fn write_checkpoint(
         }
     }
     let mark = shared.pools.mark();
-    let stream = encode_map(layer.tag, snapshot.end, snapshot.seq, &snapshot.extents);
+    let stream = encode_map(
+        layer.tag,
+        snapshot.end,
+        snapshot.seq,
+        snapshot.below,
+        &snapshot.extents,
+    );
     let layout = Stream {
         segment: shared.segment,
     };
@@ -3748,8 +4019,9 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                     return;
                 }
                 let throttled = layer.throttled.load(std::sync::atomic::Ordering::Acquire);
-                let short =
-                    layer.is_short() || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0;
+                let short = layer.is_short()
+                    || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0
+                    || layer.hidden_until() > 0;
                 // A checkpoint held back by the pools' least time apart is
                 // asked for again at each idle look until it is taken, the
                 // look no later than when the time apart has passed.
@@ -3775,6 +4047,7 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                     drop(log);
                     checkpoint(shared, layer, pushed);
                     give_back(shared, layer);
+                    layer.hidden_given_back();
                     layer.judge();
                     room_for_waiting(shared, layer);
                     log = layer.log();
@@ -3887,6 +4160,7 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                 layer.spend(1, started);
                 let started = Instant::now();
                 give_back(shared, layer);
+                layer.hidden_given_back();
                 layer.judge();
                 layer.spend(2, started);
 
@@ -3933,6 +4207,10 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
 /// hundredths: the guest's writes wait while it is larger, and beyond it
 /// mostly live segments are cleaned too, whatever it costs.
 pub const LOG_BOUND_PERCENT: u64 = 125;
+
+/// The segments hidden by several rewinds that may be left out of that bound
+/// together until they are given back: 1 GiB with segments of 64 MiB.
+const HIDDEN_MOST: u64 = 16;
 
 /// The bytes the log may take of the pool when its map reaches `reached`,
 /// at a bound of `percent` hundredths.
@@ -6042,13 +6320,17 @@ fn write_whole_map(
     // A map whose lock was poisoned is not known whole: the layer is not
     // made whole from it (an empty map written for it would lose all it
     // holds), and its push says why at each turn.
-    let extents = layer.map.read().map(|map| map.extents()).map_err(|_| {
-        EngineError::Invalid(format!(
-            "layer {}'s map was left half changed by a thread that panicked: it is not made whole",
-            layer.name
-        ))
-    })?;
-    let stream = encode_map(layer.tag, end, seq, &extents);
+    let (extents, below) = layer
+        .map
+        .read()
+        .map(|map| (map.extents(), map.below()))
+        .map_err(|_| {
+            EngineError::Invalid(format!(
+                "layer {}'s map was left half changed by a thread that panicked: it is not made whole",
+                layer.name
+            ))
+        })?;
+    let stream = encode_map(layer.tag, end, seq, below, &extents);
     let layout = Stream {
         segment: shared.segment,
     };
@@ -6115,7 +6397,7 @@ fn finish(shared: &Arc<Shared>, layer: &Arc<Layer>) -> Result<(), EngineError> {
     layer.log().phase = Phase::Whole;
     // Made whole holding nothing: said so, for the record to take it out of
     // its chains (rules 10).
-    if extents == 0 {
+    if layer.holds_nothing() {
         shared.say_empty(&layer.name);
     }
     layer.changed.notify_all();
@@ -6194,6 +6476,138 @@ mod tests {
         );
     }
 
+    struct InMemory(Vec<u8>);
+
+    impl LogBytes for InMemory {
+        fn has(&self, _: u32) -> Result<bool, StoreError> {
+            Ok(true)
+        }
+
+        fn read(&self, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
+            into.fill(0);
+            let from = self.0.len().min(at as usize);
+            let held = (self.0.len() - from).min(into.len());
+            into[..held].copy_from_slice(&self.0[from..from + held]);
+            Ok(())
+        }
+    }
+
+    /// A log cut at any batch of a rewind that set data aside: until the
+    /// record itself is there nothing is changed, and then all of it is. What
+    /// an append that failed set aside is taken by no later record.
+    #[test]
+    fn what_a_rewind_set_aside_is_read_only_once_its_record_is_there() {
+        let entry = |sector, kind| Entry {
+            sector,
+            sectors: if matches!(kind, EntryKind::Back { .. }) {
+                0
+            } else {
+                8
+            },
+            kind,
+        };
+        let crc = data_crc(&[7; BLOCK]);
+        let (data, aside) = (EntryKind::Data { crc }, EntryKind::Aside { crc });
+        let back = EntryKind::Back {
+            to: Below::Layer(9),
+            aside: 3,
+        };
+        let batches = [
+            vec![entry(0, data), entry(8, data)],
+            // Of an append that failed.
+            vec![entry(800, aside)],
+            vec![entry(16, data)],
+            vec![entry(0, aside), entry(64, EntryKind::AsideZero)],
+            vec![entry(72, aside), entry(0, back), entry(80, data)],
+            vec![entry(0, EntryKind::Zero)],
+        ];
+        let mut log = InMemory(vec![0; BLOCK]);
+        let mut ends = Vec::new();
+        for (seq, entries) in batches.into_iter().enumerate() {
+            let payload = entries.iter().filter(|entry| entry.kind.has_payload());
+            let blocks = payload.count();
+            let descriptor = Descriptor {
+                tag: 5,
+                seq: seq as u64,
+                payload_blocks: blocks as u32,
+                entries,
+            };
+            log.0.extend(descriptor.encode().expect("encodes"));
+            log.0.resize(log.0.len() + blocks * BLOCK, 7);
+            ends.push(log.0.len() as u64);
+        }
+        let first = |end: u64| BLOCK_U64 + end;
+        let place = |extents: &[Extent]| -> Vec<(u64, u64, Option<u64>)> {
+            extents
+                .iter()
+                .map(|extent| (extent.sector, extent.sectors, extent.place))
+                .collect()
+        };
+        let before = vec![
+            (0, 16, Some(first(ends_before(&ends, 0)))),
+            (16, 8, Some(first(ends_before(&ends, 2)))),
+        ];
+        let third = first(ends_before(&ends, 3));
+        let fourth = first(ends_before(&ends, 4));
+        let after = |start| vec![(0, 8, start), (64, 8, None), (72, 16, Some(fourth))];
+        for (index, expected) in [
+            (0, before[..1].to_vec()),
+            (1, before[..1].to_vec()),
+            (2, before.clone()),
+            (3, before),
+            (4, after(Some(third))),
+            (5, after(None)),
+        ] {
+            let mut whole = Replay::starting(5, 1 << 26, None);
+            whole.up_to(&log, ends[index]).expect("reads");
+            assert_eq!(
+                place(&whole.map.extents()),
+                expected,
+                "through batch {index}"
+            );
+            assert_eq!(
+                whole.map.below(),
+                if index < 4 {
+                    Below::Next
+                } else {
+                    Below::Layer(9)
+                }
+            );
+            // Read back by a server that ended there, too.
+            let cut = InMemory(log.0[..ends[index] as usize].to_vec());
+            let mut found = Replay::starting(5, 1 << 26, None);
+            found.through_end(&cut).expect("reads");
+            assert_eq!(place(&found.map.extents()), expected, "cut after {index}");
+        }
+        // One that says more was set aside than there is, is no end of the
+        // log to read on from: the layer is refused.
+        let descriptor = Descriptor {
+            tag: 5,
+            seq: 0,
+            payload_blocks: 0,
+            entries: vec![entry(64, EntryKind::AsideZero), entry(0, back)],
+        };
+        let mut short = InMemory(vec![0; BLOCK]);
+        short.0.extend(descriptor.encode().expect("encodes"));
+        let refused = Replay::starting(5, 1 << 26, None).through_end(&short);
+        assert!(
+            matches!(
+                refused,
+                Err(StoreError::AsideShort {
+                    at: BLOCK_U64,
+                    says: 3,
+                    has: 1
+                })
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// Where batch `index` begins, from where each ends.
+    fn ends_before(ends: &[u64], index: usize) -> u64 {
+        index.checked_sub(1).map_or(BLOCK_U64, |last| ends[last])
+    }
+
     fn extents(count: u64) -> Vec<Extent> {
         (0..count)
             .map(|index| Extent {
@@ -6208,8 +6622,8 @@ mod tests {
     fn the_newest_checkpoint_that_reads_back_whole_is_taken_and_a_torn_one_is_not() {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let layer_tag = tag("v-0");
-        let older = encode_map(layer_tag, 5 * 4096, 5, &extents(10));
-        let newer = encode_map(layer_tag, 9 * 4096, 9, &extents(20));
+        let older = encode_map(layer_tag, 5 * 4096, 5, Below::Next, &extents(10));
+        let newer = encode_map(layer_tag, 9 * 4096, 9, Below::Next, &extents(20));
         fs::write(local_slot(dir.path(), 0), &older).expect("slot 0");
         fs::write(local_slot(dir.path(), 1), &newer).expect("slot 1");
         let none = BTreeMap::new();
@@ -6250,6 +6664,7 @@ mod tests {
                 next_seq: 1,
                 extents,
                 crc: 0,
+                below: Below::Next,
             };
             fs::write(local_slot(dir.path(), 0), header.encode()).expect("a write");
         };

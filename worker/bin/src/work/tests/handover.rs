@@ -296,6 +296,8 @@ pub(super) struct Handed {
     pub(super) state: Arc<State>,
     /// The phase each of worker-0's vmms says its machine is in, then.
     pub(super) phases: Vec<i32>,
+    /// The points those vmms can then take their machines back to.
+    pub(super) points: Vec<String>,
     /// What worker-0's host module was asked and read, in order.
     pub(super) asked: Vec<Seen>,
     /// How many rounds worker-0 had sent at each ask from its rounds' guard
@@ -633,6 +635,24 @@ pub(super) async fn hand_over_shaped(
             .insert(name.to_owned(), held.clone());
         held
     });
+    if name.contains("-captured") {
+        want(
+            &local,
+            Want::Capture {
+                machine: name.into(),
+                point: "p".into(),
+            },
+        )
+        .await;
+        want(
+            &local,
+            Want::Wait {
+                on: Awaited::Ready { point: "p".into() },
+                seconds: 60,
+            },
+        )
+        .await;
+    }
     for (_, vmm) in processes.running.lock().unwrap().values() {
         vmm.0.lock().unwrap().built.clone_from(&built);
     }
@@ -933,6 +953,9 @@ pub(super) async fn hand_over_shaped(
                 .map(|(_, phase)| *phase)
         })
         .collect();
+    let points = (processes.running.lock().unwrap().values())
+        .flat_map(|(_, vmm)| vmm.0.lock().unwrap().points.clone())
+        .collect();
     let pauses = processes
         .running
         .lock()
@@ -980,6 +1003,7 @@ pub(super) async fn hand_over_shaped(
         here,
         state: local.state(),
         phases,
+        points,
         kept,
         asked,
         guard_rounds,

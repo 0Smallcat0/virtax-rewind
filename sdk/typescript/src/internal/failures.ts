@@ -234,6 +234,7 @@ export const known = new Set([
   "disk-lost",
   "never-ready",
   "not-moving",
+  "not-rewound",
   "not-arriving",
   "runs-there",
   "not-heard",

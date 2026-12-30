@@ -1,9 +1,12 @@
 use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::marker::PhantomData;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::time::Duration;
+
+use aya::Pod;
 
 use crate::{Error, TapName};
 
@@ -148,8 +151,14 @@ pub(crate) fn is_bpf(path: &std::path::Path) -> Result<bool, Error> {
     Ok(found.f_type == libc::BPF_FS_MAGIC)
 }
 
-// BPF_OBJ_GET and BPF_LINK_DETACH in the bpf command enum of linux/bpf.h.
+// BPF_OBJ_GET, BPF_MAP_LOOKUP_ELEM, BPF_MAP_LOOKUP_BATCH, BPF_MAP_UPDATE_BATCH,
+// BPF_MAP_DELETE_BATCH and BPF_LINK_DETACH in the bpf command enum of
+// linux/bpf.h.
 const OBJECT_GET: libc::c_long = 7;
+const LOOKUP: libc::c_long = 1;
+const LOOKUP_BATCH: libc::c_long = 24;
+const UPDATE_BATCH: libc::c_long = 26;
+const DELETE_BATCH: libc::c_long = 27;
 const LINK_DETACH: libc::c_long = 34;
 
 #[repr(C)]
@@ -164,6 +173,28 @@ struct LinkDetach {
     link_fd: u32,
 }
 
+#[repr(C)]
+struct Element {
+    map_fd: u32,
+    _pad: u32,
+    key: u64,
+    value: u64,
+    flags: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Batch {
+    from: u64,
+    next: u64,
+    keys: u64,
+    values: u64,
+    count: u32,
+    map_fd: u32,
+    element_flags: u64,
+    flags: u64,
+}
+
 fn bpf<T>(command: libc::c_long, attributes: &mut T) -> io::Result<libc::c_long> {
     let size = libc::c_uint::try_from(std::mem::size_of::<T>())
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -176,7 +207,140 @@ fn bpf<T>(command: libc::c_long, attributes: &mut T) -> io::Result<libc::c_long>
     Ok(answer)
 }
 
-pub(crate) fn detach(pin: &Path) -> Result<(), Error> {
+/// What is pinned at `pin`; none when nothing is.
+fn pinned(pin: &Path) -> io::Result<Option<OwnedFd>> {
+    let invalid = || io::Error::from(io::ErrorKind::InvalidInput);
+    let name = CString::new(pin.as_os_str().as_encoded_bytes()).map_err(|_| invalid())?;
+    let mut get = ObjectGet {
+        pathname: u64::try_from(name.as_ptr().addr()).map_err(|_| invalid())?,
+        bpf_fd: 0,
+        file_flags: 0,
+    };
+    let fd = match bpf(OBJECT_GET, &mut get) {
+        Ok(fd) => fd,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let fd = i32::try_from(fd).map_err(|_| invalid())?;
+    // SAFETY: BPF_OBJ_GET returned a new descriptor that nothing else owns.
+    Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+/// How many entries of a map one call reads or writes.
+const AT_ONCE: usize = 4096;
+
+/// A pinned hash map, read and written many entries at a time: a machine is
+/// held still while its connections are looked through, and one call for each
+/// of tens of thousands would take most of that time.
+#[derive(Debug)]
+pub(crate) struct Entries<K, V> {
+    map: OwnedFd,
+    of: PhantomData<(K, V)>,
+}
+
+impl<K: Pod, V: Pod> Entries<K, V> {
+    /// The map pinned at `pin`, whose keys are `K` and values `V`.
+    pub(crate) fn open(pin: &Path) -> io::Result<Self> {
+        let map = pinned(pin)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        Ok(Self {
+            map,
+            of: PhantomData,
+        })
+    }
+
+    fn batch(&self, keys: *const K, values: *const V, count: usize) -> io::Result<Batch> {
+        let wide =
+            |at: usize| u64::try_from(at).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput));
+        Ok(Batch {
+            keys: wide(keys.addr())?,
+            values: wide(values.addr())?,
+            count: u32::try_from(count)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+            map_fd: self.map.as_raw_fd().cast_unsigned(),
+            ..Batch::default()
+        })
+    }
+
+    pub(crate) fn get(&self, key: &K) -> io::Result<Option<V>> {
+        let mut value = std::mem::MaybeUninit::<V>::uninit();
+        let mut element = Element {
+            map_fd: self.map.as_raw_fd().cast_unsigned(),
+            _pad: 0,
+            key: std::ptr::from_ref(key).addr() as u64,
+            value: value.as_mut_ptr().addr() as u64,
+            flags: 0,
+        };
+        match bpf(LOOKUP, &mut element) {
+            // SAFETY: the kernel wrote the whole value, which is plain data.
+            Ok(_) => Ok(Some(unsafe { value.assume_init() })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn every(&self) -> io::Result<Vec<(K, V)>> {
+        let mut found = Vec::new();
+        let mut keys = Vec::<K>::with_capacity(AT_ONCE);
+        let mut values = Vec::<V>::with_capacity(AT_ONCE);
+        // The kernel's own mark of how far it got.
+        let (mut from, mut next) = ([0u64; 2], [0u64; 2]);
+        let mut begun = false;
+        loop {
+            let mut batch = self.batch(keys.as_ptr(), values.as_ptr(), AT_ONCE)?;
+            if begun {
+                batch.from = from.as_ptr().addr() as u64;
+            }
+            batch.next = next.as_mut_ptr().addr() as u64;
+            let last = match bpf(LOOKUP_BATCH, &mut batch) {
+                Ok(_) => false,
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => true,
+                Err(error) => return Err(error),
+            };
+            let read = usize::try_from(batch.count).unwrap_or(0).min(AT_ONCE);
+            // SAFETY: the kernel wrote the first `read` keys and values, of the map's own sizes, which are plain data; both have that capacity.
+            unsafe {
+                keys.set_len(read);
+                values.set_len(read);
+            }
+            found.extend(keys.iter().copied().zip(values.iter().copied()));
+            if last {
+                return Ok(found);
+            }
+            (from, begun) = (next, true);
+        }
+    }
+
+    pub(crate) fn put(&self, entries: &[(K, V)]) -> io::Result<()> {
+        for some in entries.chunks(AT_ONCE) {
+            let (keys, values): (Vec<K>, Vec<V>) = some.iter().copied().unzip();
+            let mut batch = self.batch(keys.as_ptr(), values.as_ptr(), some.len())?;
+            bpf(UPDATE_BATCH, &mut batch)?;
+        }
+        Ok(())
+    }
+
+    /// Forgets `keys`, those already gone among them.
+    pub(crate) fn forget(&self, keys: &[K]) -> io::Result<()> {
+        let mut left = keys;
+        while !left.is_empty() {
+            let most = left.len().min(AT_ONCE);
+            let mut batch = self.batch(left.as_ptr(), std::ptr::null(), most)?;
+            let done = match bpf(DELETE_BATCH, &mut batch) {
+                Ok(_) => most,
+                // It stops at one that is not there.
+                Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                    usize::try_from(batch.count).unwrap_or(0) + 1
+                }
+                Err(error) => return Err(error),
+            };
+            left = &left[done.min(left.len())..];
+        }
+        Ok(())
+    }
+}
+
+/// Detaches and unpins the link pinned at `pin`: whether there was one.
+pub(crate) fn detach(pin: &Path) -> Result<bool, Error> {
     let failed = |action| {
         move |source| Error::File {
             action,
@@ -184,23 +348,9 @@ pub(crate) fn detach(pin: &Path) -> Result<(), Error> {
             source,
         }
     };
-    let name = CString::new(pin.as_os_str().as_encoded_bytes())
-        .map_err(|_| failed("opening")(io::Error::from(io::ErrorKind::InvalidInput)))?;
-    let mut get = ObjectGet {
-        pathname: u64::try_from(name.as_ptr().addr())
-            .map_err(|_| failed("opening")(io::Error::from(io::ErrorKind::InvalidInput)))?,
-        bpf_fd: 0,
-        file_flags: 0,
+    let Some(link) = pinned(pin).map_err(failed("opening"))? else {
+        return Ok(false);
     };
-    let fd = match bpf(OBJECT_GET, &mut get) {
-        Ok(fd) => fd,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(failed("opening")(error)),
-    };
-    let fd = i32::try_from(fd)
-        .map_err(|_| failed("opening")(io::Error::from(io::ErrorKind::InvalidData)))?;
-    // SAFETY: BPF_OBJ_GET returned a new descriptor that nothing else owns.
-    let link = unsafe { OwnedFd::from_raw_fd(fd) };
     let mut detach = LinkDetach {
         link_fd: link.as_raw_fd().cast_unsigned(),
     };
@@ -209,5 +359,6 @@ pub(crate) fn detach(pin: &Path) -> Result<(), Error> {
         Err(error) if error.raw_os_error() == Some(libc::ENOLINK) => {}
         Err(error) => return Err(failed("detaching the link at")(error)),
     }
-    std::fs::remove_file(pin).map_err(failed("removing"))
+    std::fs::remove_file(pin).map_err(failed("removing"))?;
+    Ok(true)
 }

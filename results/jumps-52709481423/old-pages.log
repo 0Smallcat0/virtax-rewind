@@ -1,0 +1,43 @@
+
+running 1 test
+point 0: Mail { count: 50, errors: 0, code: 0, monotonic: 904222514, boottime: 904222560, tsc: 3759400663, wakes: 50, reads: 51, readers: [400, 390], writer: 63, wiped: 0, pairs: 0, hung: 0 }
+jump_ns 1 0 0 1248 484172 2585913 123757 140324 430594 30606388
+jump_ns 2 0 0 559 844545 8436496 109283 137010 413851 11315358
+jump_ns 3 0 0 557 394610 1335249 106815 128623 421501 13906170
+jump_ns 4 0 0 565 439081 4041420 122157 124123 402268 8617494
+jump_ns 5 0 0 435 363474 794864 123520 123030 363373 18185908
+jump_ns 6 0 0 605 416340 1370823 125555 128911 366562 8736617
+jump_ns 7 0 0 566 427766 2696018 110507 126469 379687 8770177
+jump_ns 8 0 0 594 432946 1335712 131493 132436 348452 9227551
+jump_ns 9 0 0 596 394453 2384860 106199 120936 365885 7797087
+jump_ns 10 0 0 413 389162 811334 111196 125015 341597 3905013
+point 1: Mail { count: 58, errors: 0, code: 0, monotonic: 920028148, boottime: 920028180, tsc: 3795753600, wakes: 58, reads: 59, readers: [471, 462], writer: 72, wiped: 0, pairs: 0, hung: 0 }
+
+thread 'vm::rewind::linux_tests::jumps_between_points' (38101) panicked at worker/vmm/src/vm/rewind_linux_test.rs:1156:13:
+1130 pages differ in jump 11 from 1 to 1:
+module page 0x1068000 byte 0x98 0xbd -> 0x53 and 2 more
+module page 0x106a000 byte 0x718 0xbc -> 0x56 and 0 more
+module page 0x1073000 byte 0x328 0x0 -> 0x70 and 27 more
+module page 0x1074000 byte 0x549 0xe7 -> 0xc2 and 0 more
+vmm page 0x1068000 byte 0x98 0xbd -> 0x53 and 2 more
+vmm page 0x106a000 byte 0x718 0xbc -> 0x56 and 0 more
+vmm page 0x1073000 byte 0x328 0x0 -> 0x70 and 27 more
+vmm page 0x1074000 byte 0x549 0xe7 -> 0xc2 and 0 more
+module page 0x1178000 byte 0x18 0x5c -> 0x4c and 0 more
+module page 0x11c0000 byte 0xe60 0xa -> 0x9 and 1 more
+vmm page 0x1178000 byte 0x18 0x5c -> 0x4c and 0 more
+vmm page 0x11c0000 byte 0xe60 0xa -> 0x9 and 1 more
+module page 0x1268000 byte 0xc00 0x10 -> 0xd0 and 3 more
+module page 0x1293000 byte 0x3a0 0x80 -> 0x0 and 2312 more
+module page 0x12af000 byte 0x1c0 0x8 -> 0x88 and 3 more
+module page 0x12f2000 byte 0xfe8 0x40 -> 0xd7 and 7 more
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test vm::rewind::linux_tests::jumps_between_points ... FAILED
+
+failures:
+
+failures:
+    vm::rewind::linux_tests::jumps_between_points
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 366 filtered out; finished in 5.49s
+

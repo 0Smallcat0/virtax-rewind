@@ -150,6 +150,30 @@ impl Segment {
     }
 }
 
+/// The frozen layers of a volume that no read of it comes to any more.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PassedOver {
+    /// Each, with the frozen layers from which it is still read: a volume
+    /// that has one of those as its top layer of this chain needs it.
+    pub layers: Vec<(LayerName, Vec<LayerName>)>,
+    /// A rewind, or a layer it passed, is not whole in the pool yet.
+    pub more_later: bool,
+}
+
+/// Where a volume is taken back to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindTo {
+    /// Where its live layer was begun.
+    Begun,
+    /// The point whose top layer of the volume this is.
+    Layer(LayerName),
+    /// Before its first layer.
+    Nothing,
+    /// Where another volume was, whose layers these were then, the first one
+    /// first.
+    Like(Vec<LayerName>),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Told {
     /// The volume is warm here, and the layer its writes go to; `held` while
@@ -174,10 +198,20 @@ pub enum Told {
         live: LayerName,
         top: Option<LayerName>,
     },
-    /// The volume reads as it did when its live layer `live` was begun.
+    /// The volume reads as it did at `to`, and writes to `live` as before:
+    /// the answer to the order that `asked` names.
     Rewound {
         volume: VolumeName,
         live: LayerName,
+        to: RewindTo,
+        asked: String,
+    },
+    /// Which layers of `volume`, writing to `live`, a rewind passed over.
+    PassedOver {
+        volume: VolumeName,
+        live: LayerName,
+        passed: PassedOver,
+        asked: String,
     },
     /// Frozen disk layers whole in the pool that hold nothing: no extent at
     /// all, so that no read of a chain changes without them.

@@ -53,6 +53,8 @@ export type Failure = { readonly message: string } & (
   | { class: "missing"; code: "no-such-host-service"; service: ServiceName }
   | { class: "invalid"; code: "no-such-user"; user: string }
   | { class: "conflict"; code: "not-moving"; machine: MachineId }
+  /** A rewind failed. `left` is what the machine is now: `untouched`, as it was; `held`, held still until the rest of it is at the point too, which needs no further call; `paused`, whole, and held still until its worker can have it run on; `ended`; or `unknown`, when the answer was lost and it is either untouched or on its way. */
+  | { class: "conflict"; code: "not-rewound"; machine: MachineId; point: PointId; left: "unknown" | "untouched" | "held" | "paused" | "ended" }
   | { class: "conflict"; code: "not-ready"; disk?: DiskId; point?: PointId }
   | { class: "conflict"; code: "point-failed"; point: PointId; why: string }
   | { class: "conflict"; code: "wrong-phase"; phase: Phase; toward?: Phase }

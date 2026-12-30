@@ -9,7 +9,7 @@ service Reach {
   // Whether this worker runs a machine: asked by a control node before it
   // brings back a machine moved here.
   rpc Runs(RunsRequest) returns (RunsAnswer);
-  // Takes a machine that runs here back, in place, to the last point taken of
+  // Takes a machine that runs here back, in place, to a point taken of
   // it, and answers once it runs on from there. Refused as a failed
   // precondition, in plain words, with the machine running on untouched.
   rpc Rewind(RewindRequest) returns (RewindAnswer);
@@ -72,6 +72,11 @@ message MoveProgress {
 message RewindRequest {
   string machine = 1;
   string point = 2;
+  // The position of the asker's view of the cluster: the worker answers from
+  // there or later, so that what the caller had done before, as a copy it made
+  // of the machine's disk, is as it was made. 0 from an asker that does not
+  // say.
+  uint64 at = 3;
 }
 
 message RewindAnswer {

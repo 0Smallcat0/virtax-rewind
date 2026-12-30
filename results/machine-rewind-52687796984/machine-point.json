@@ -1,0 +1,51 @@
+{
+  "id": "mch_449290f56e4457893a17",
+  "inside": {
+    "args": [
+      "sh",
+      "-c",
+      "mkdir -p /www && echo first >/www/index.html && exec httpd -f -p 8080 -h /www"
+    ],
+    "command": [],
+    "env": {
+      "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    },
+    "envFrom": [],
+    "files": [],
+    "services": []
+  },
+  "labels": {},
+  "made": "2026-12-30T05:54:52.284488828Z",
+  "name": "web-1",
+  "needs": {
+    "architecture": "x86-64"
+  },
+  "on": "worker-0",
+  "phase": "running",
+  "shape": {
+    "cpus": 2,
+    "devices": [
+      {
+        "disk": "dsk_0404955d50eb6a3a23dd",
+        "kind": "block",
+        "name": "boot"
+      },
+      {
+        "address": "10.64.0.2",
+        "egress": true,
+        "kind": "net",
+        "name": "eth0",
+        "names": [],
+        "network": "net_caa44910a38f9ba9c98f"
+      }
+    ],
+    "kind": "oci",
+    "memory": 536870912,
+    "most": {
+      "cpus": 2,
+      "memory": 536870912
+    }
+  },
+  "tags": [],
+  "wanted": "running"
+}

@@ -26,6 +26,7 @@ mod maps;
 mod names;
 mod nodes;
 mod packet;
+mod tcp_rewind;
 mod wrap;
 
 use aya_ebpf::bindings::TC_ACT_SHOT;
@@ -88,6 +89,16 @@ pub fn from_this_host(ctx: TcContext) -> i32 {
         Some(config) => from_this_host::from_this_host(&ctx, config),
         None => not_configured(),
     }
+}
+
+#[classifier]
+pub fn tcp_from_machine(ctx: TcContext) -> i32 {
+    tcp_rewind::from_machine(ctx)
+}
+
+#[classifier]
+pub fn tcp_to_machine(ctx: TcContext) -> i32 {
+    tcp_rewind::to_machine(ctx)
 }
 
 fn not_configured() -> i32 {

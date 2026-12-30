@@ -1,0 +1,24 @@
+│ Waiting for the disk dsk_81a4a7e17fbc1359ba24…
+The disk dsk_81a4a7e17fbc1359ba24 is ready.
+│ Waiting for the machine mch_dd456cf5c036b94b60fd to be running…
+          ID: mch_dd456cf5c036b94b60fd
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_81a4a7e17fbc1359ba24
+              eth0  net  net_b4b87163497d7779df5b  10.64.0.2  out: everything
+     Command: sleep 1000000
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+the disks are at rest: 2561 lines of hashes, ff5d9f9debeb1d684e126de1c02615a9c90c9bd9a315816599ba6084aef46601  -
+│ Waiting for the point pnt_d08262996815368c001b…
+The point pnt_d08262996815368c001b is ready.
+the storage server is 9881, its pool on /dev/sda1   8:1  
+8:0 rbps=250000 wbps=max riops=max wiops=max
+error: the machine's worker, or init in the machine, does not answer
+  machine: mch_dd456cf5c036b94b60fd
+FAILED: reads 1: the machine does not answer

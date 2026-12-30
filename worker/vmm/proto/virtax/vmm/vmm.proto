@@ -84,6 +84,10 @@ message Busy {
   // neither done nor called off: its disks may be at the point and its memory
   // not, so the machine is not resumed, only taken back or stopped.
   bool going_back = 10;
+  // The point it is on its way back to, while going_back says so: asked for it
+  // again, both its disks and its memory, it is there. None from a vmm of an
+  // older build, whose machine can only be stopped.
+  optional string going_back_to = 11;
 }
 
 // What a vmm builds a machine as; a saved state only fits a machine built
@@ -206,30 +210,70 @@ message StopRequest {
 
 message PauseRequest {}
 
+// An Ethernet frame as from the machine, on its tap.
+message TapFrame {
+  string tap = 1;
+  bytes frame = 2;
+}
+
 // Refused while a way back to a point is begun and not done.
 message ResumeRequest {
   // Nothing of the machine went back, its disks neither: the way back that was
   // begun is called off, and the machine runs on as it was.
   bool call_off = 1;
+  // Sent for the machine once it runs: what the callers it no longer knows,
+  // having gone back to a point, are told.
+  repeated TapFrame send = 2;
 }
 
 message SaveRequest {
   // The point the state is saved for, which the machine may be taken back to
-  // (Rewind) until its next save, whatever that is for. The machine's memory
-  // is to be frozen before it is resumed.
+  // (Rewind) while it runs in this vmm. The machine's memory is to be frozen
+  // before it is resumed.
   optional string point = 1;
+  // The points saved here before that the machine may still be asked to go
+  // back to: every other one is let go of.
+  repeated string points = 2;
 }
 
-// Takes the paused machine back to the point of its last save, and leaves it
-// paused: its memory, its processors and its devices, in place. What its disks
-// hold is its storage server's to put back, while it is held.
+// Takes the paused machine back to a point it was saved for in this vmm, and
+// leaves it paused: its memory, its processors and its devices, in place. What
+// its disks hold is its storage server's to put back, while it is held. It can
+// go to every other point it could go to before, a later one too.
 message RewindRequest {
   string point = 1;
   // Only say whether it can, and change nothing. After this answers, and
   // until the machine is resumed, none of its devices reads or writes its
   // memory or its disks. An answer that it can begins the way back: the
-  // machine is resumed only once it is done, or called off (Resume).
+  // machine is resumed only once it is done, or called off (Resume). A
+  // machine already on its way to the point is asked the same way again; an
+  // answer that it cannot changes nothing of what was begun: it is
+  // OUT_OF_RANGE when the machine as it is can never go there, and
+  // FAILED_PRECONDITION when it may once it is asked again.
   bool only_check = 2;
+  // The memory layer each region of the machine's memory had last at the
+  // point, whose bytes and those under it are the point's.
+  repeated string layers = 3;
+  // The point is not one of this machine but of another, begun from the same
+  // one as this: `layers` are then the last the two have in common.
+  Across across = 4;
+}
+
+message Across {
+  // The other machine's state at the point, as Save answers it.
+  bytes state = 1;
+  // A memory of the host module that reads as the other machine's did then,
+  // which nothing runs on.
+  string memory = 2;
+  // Where the two memories may differ once this one is back at `layers`: whole
+  // pages, copied from the other.
+  repeated Run runs = 3;
+}
+
+// Bytes of a memory.
+message Run {
+  uint64 start = 1;
+  uint64 size = 2;
 }
 
 message Saved {

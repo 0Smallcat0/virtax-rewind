@@ -57,7 +57,7 @@ pub enum Machine {
     #[command(about = "Capture a point: the machine's memory and disks at one instant")]
     Capture(Capture),
     #[command(
-        about = "Take a running machine back, in place, to the last point captured of it: what was written since is gone"
+        about = "Take a running machine back, in place, to any point of it that is still kept: what was written since is gone"
     )]
     Rewind(Rewind),
     #[command(about = "Move a running machine to another worker without stopping it")]
@@ -907,12 +907,19 @@ impl Rewind {
             .machine(self.machine)
             .rewind(self.point.as_str())
             .await?;
-        let view = View::Text(format!(
-            "The machine {} is back at the point {}. It was held still for {:.1} ms.",
-            went.machine.id,
-            self.point,
-            went.held_still.as_secs_f64() * 1e3
-        ));
+        let (id, point, ms) = (
+            &went.machine.id,
+            &self.point,
+            went.held_still.as_secs_f64() * 1e3,
+        );
+        let view = View::Text(match went.started {
+            false => format!(
+                "The machine {id} is back at the point {point}. It was held still for {ms:.1} ms."
+            ),
+            true => format!(
+                "The machine {id} runs from the point {point}. It could not go there in place, so it was started from it, which took {ms:.0} ms."
+            ),
+        });
         let micros =
             |span: std::time::Duration| u64::try_from(span.as_micros()).unwrap_or(u64::MAX);
         cx.out.answer(
@@ -921,6 +928,7 @@ impl Rewind {
                 "held_still_us": micros(went.held_still),
                 "disks_us": micros(went.disks),
                 "memory_us": micros(went.memory),
+                "started": went.started,
             })),
             view,
         );

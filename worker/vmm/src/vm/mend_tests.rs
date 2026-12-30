@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use vm_memory::GuestAddress;
 
+use super::rewind::Disks;
 use super::*;
 use virtio::{Activation, Position, Positions};
 
@@ -317,6 +318,38 @@ fn held_while_a_join_hangs(rig: &Rig) -> (Duration, std::sync::mpsc::Receiver<()
     let asked = Instant::now();
     rig.maker.joins.hold();
     (asked.elapsed(), mended)
+}
+
+/// The storage server ends while the machine is held on its way back to a
+/// point. Before the way began that is a refusal, with nothing changed; on the
+/// way it is not, or the machine could never be finished: its block is joined
+/// again as it is resumed.
+#[test]
+#[ignore = "needs /dev/kvm"]
+fn a_machine_on_its_way_back_goes_on_there_without_its_storage_server() {
+    let rig = rig();
+    rig.maker.joins.hold();
+    lock(&rig.maker.root).quiesce().expect("the queues stop");
+    let goes = |disks| lock(&rig.maker.root).check_point(disks);
+    goes(Disks::Served).expect("held whole, it can go back");
+    broken(&rig)
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the mend ends at once while the machine is held");
+    let refused = goes(Disks::Served).expect_err("a way back begins with every disk there");
+    assert!(
+        refused.to_string().contains("without its host side"),
+        "{refused:#}"
+    );
+    goes(Disks::ServedOnTheWay).expect("a way back begun is finished without it");
+
+    rig.maker.joins.let_go();
+    lock(&rig.maker.root).repair_lost();
+    assert_eq!(
+        rig.activated.load(Ordering::SeqCst),
+        2,
+        "the resume joins it"
+    );
+    assert!(lock(&rig.maker.root).lost().is_empty());
 }
 
 /// A hold never waits on a join in flight, however long it hangs: what the

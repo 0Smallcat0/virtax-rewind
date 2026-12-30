@@ -473,14 +473,15 @@ impl MachineHandle {
         }
     }
 
-    /// Takes the running machine back, in place, to the last point taken of it: its memory and its disks are what
-    /// they were then, and it stays the same machine, with its id, addresses and ports. What was written since the
-    /// point is gone. The answer comes once it runs on from there.
+    /// Takes the running machine, in place, to any point of it that is still kept: its memory and its disks are what
+    /// they were then, and it stays the same machine, with its id, addresses and ports. What was written since is
+    /// gone; every point of it, later ones too, stays whole, and it can go to each of them. The answer comes once it
+    /// runs on from there.
     ///
     /// # Errors
     ///
-    /// Refused, with the machine running on untouched, for a point of another machine, for one that is not the last
-    /// taken of it, and once the machine has moved, hibernated or started again since.
+    /// [`Conflict::NotRewound`](crate::Conflict::NotRewound), with what the machine is now: untouched for a point of
+    /// a machine that has nothing in common with it.
     pub async fn rewind(&self, point: impl Into<PointId>) -> Result<Rewound, Error> {
         let request = api::RewindRequest {
             machine: self.id.clone().into(),
@@ -499,6 +500,7 @@ impl MachineHandle {
             held_still: Duration::from_micros(went.held_still_us),
             disks: Duration::from_micros(went.disks_us),
             memory: Duration::from_micros(went.memory_us),
+            started: went.started,
         })
     }
 
@@ -1386,6 +1388,9 @@ pub struct Rewound {
     pub disks: Duration,
     /// How long of that its memory, processors and devices took to go back.
     pub memory: Duration,
+    /// Whether it was stopped and started from the point, as it could not go there in place: `held_still` is then
+    /// how long it did not run, and `disks` and `memory` are nothing.
+    pub started: bool,
 }
 
 /// Moves a machine to another worker: [`MachineHandle::move_`]. `.await` it for the answer, or

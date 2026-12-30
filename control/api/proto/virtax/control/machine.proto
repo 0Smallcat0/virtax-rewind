@@ -19,14 +19,22 @@ service Machine {
   rpc Hibernate(HibernateRequest) returns (virtax.cluster.Wanted);
   rpc Wake(WakeRequest) returns (virtax.cluster.Wanted);
   rpc Capture(CaptureRequest) returns (virtax.machine.Point);
-  // Takes a running machine back, in place, to the last point taken of it, and
-  // answers once it runs on from there: its memory and its disks are what they
-  // were at the point, and it stays the same machine, on its worker, with its
-  // id, addresses and ports. What was written since the point is gone.
+  // Takes a machine to any point of its tree that is still kept: one of its
+  // own, or of a machine that came from a point this one has in its past too.
+  // Answers once it runs on from there: its memory and its disks are what they
+  // were at the point, and it stays the same machine, with its id, addresses
+  // and ports. What was written since is gone; the points taken of it, later
+  // ones too, stay whole, and it can go to each of them.
   //
-  // Refused as a failed precondition, with the machine running on untouched,
-  // for a point of another machine, for one that is not the last taken of it,
-  // and once the machine has moved, hibernated or started again since.
+  // A running machine goes there in place, on its worker, in the vmm it has.
+  // One that does not run is started from the point, and so is one that can no
+  // longer go there in place: its memory has nothing left in common with the
+  // point's, as after a start from an image or once the layers of both were
+  // merged, or there is too much between the two to copy. It is stopped first,
+  // and what is connected to it is cut off, as by a stop and a start.
+  //
+  // Refused for a point of a machine that has nothing in common with it. Every
+  // failure says in virtax.machine.NotRewound what the machine is now.
   rpc Rewind(RewindRequest) returns (Rewound);
   rpc Move(MoveRequest) returns (virtax.cluster.Placed);
   rpc Back(BackRequest) returns (virtax.cluster.Placed);
@@ -131,6 +139,10 @@ message Rewound {
   uint64 held_still_us = 2;
   uint64 disks_us = 3;
   uint64 memory_us = 4;
+  // Whether it was stopped and started from the point, as it could not go
+  // there in place: held_still_us is then how long it did not run, and the
+  // two others are 0.
+  bool started = 5;
 }
 
 message MoveRequest {

@@ -7,10 +7,12 @@ inputs with the target as it was after later ones. TARGET is the directory with
 what the target needs: guest.sh REPOSITORY COMMIT OUTPUT [FIX] builds a guest,
 and fixes.txt names the commits that a person chose after reading them.
 
-A crash that is still there at the last of COMMITS is not public: it stays in
-WORK/private.txt. The others are halved down to the commit that ended them. OUT
-gets a crash only when that commit is one of fixes.txt, and when the first with
-nothing but that commit's change does not have the crash.
+An input that still crashes or hangs the last of COMMITS, at that place or at
+another, is not public: it stays in WORK/private.txt. The others are halved down
+to the commit that ended their crash. OUT gets a crash only when that commit is
+one of fixes.txt, and when the first with nothing but that commit's change does
+not have the crash. It says too whether the campaign had the same crash once
+more in a machine started for it.
 """
 
 import bisect
@@ -91,8 +93,11 @@ def answers(commit, fix=None):
 inputs.mkdir()
 guests.mkdir(exist_ok=True)
 crashes = {}
+again = {}
 for name in names:
     for line in (work / f"{name}.log").read_text().splitlines():
+        if at := re.match(r"again execution=(\d+) same=(true|false)$", line):
+            again[f"{name}-{at[1]}"] = "yes" if at[2] == "true" else "no"
         if at := re.match(r"crash real=true execution=(\d+) seconds=(\S+) ", line):
             file = f"{name}-{at[1]}"
             shutil.copy(work / name / f"crash-{at[1]}", inputs / file)
@@ -102,8 +107,9 @@ rows = []
 with (work / "private.txt").open("a") as private:
     for file, (name, execution, seconds) in crashes.items():
         how = answers(release)[file]
-        if how is None or answers(commits[-1])[file] == how:
-            print("PRIVATE", file, how, file=private, flush=True)
+        today = answers(commits[-1])[file]
+        if how is None or today is not None:
+            print("PRIVATE", file, how, "today:", today, file=private, flush=True)
             continue
         low, high = 0, len(commits) - 1
         while high - low > 1:
@@ -117,7 +123,7 @@ with (work / "private.txt").open("a") as private:
         ended = "does not apply" if alone is None else "yes" if alone[file] != how else "no"
         print("MENDED", file, how, fix, "alone:", ended, "then:", answers(fix)[file], file=private, flush=True)
         if fix in reviewed and ended == "yes":
-            row = [name, execution, f"{seconds:.3f}", " < ".join(how[1:-1]), how[-1].strip('"'), fix, reviewed[fix]]
+            row = [name, execution, f"{seconds:.3f}", " < ".join(how[1:-1]), how[-1].strip('"'), again[file], fix, reviewed[fix]]
             rows.append(row)
 
 # The first crash of each campaign that a commit mended.
@@ -125,9 +131,9 @@ rows.sort(key=lambda row: (row[0], row[1]))
 taken = set()
 with (out / "bugs.csv").open("w", newline="") as file:
     table = csv.writer(file, lineterminator="\n")
-    table.writerow(["name", "execution", "seconds", "where", "words", "fix", "subject"])
+    table.writerow(["name", "execution", "seconds", "where", "words", "again", "fix", "subject"])
     for row in rows:
-        if (row[0], row[5]) not in taken:
-            taken.add((row[0], row[5]))
+        if (row[0], row[6]) not in taken:
+            taken.add((row[0], row[6]))
             table.writerow(row)
             print("found again:", *row)

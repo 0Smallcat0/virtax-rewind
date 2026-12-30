@@ -101,17 +101,9 @@ async fn shell() -> anyhow::Result<()> {
                 );
             }
             ("rewind check", Some(point)) => {
-                let times = check(&mut linux, point, &mut now)?;
-                println!("rewound in {:.1} ms", ms(whole(&times)));
-                println!("  processor held  {:5.1}", ms(times.pause));
-                println!(
-                    "  memory          {:5.1}  {} pages",
-                    ms(times.memory),
-                    times.pages
-                );
-                println!("  disk, devices   {:5.1}", ms(times.devices));
-                println!("  registers       {:5.1}", ms(times.processors));
-                println!("  running again   {:5.1}", ms(times.resume));
+                // No time: the machine is held while all of it is compared.
+                check(&mut linux, point, &mut now)?;
+                println!("back at the point");
                 println!("VMM process {}", std::process::id());
                 println!("every page and sector: the point's");
                 std::fs::write(format!("{images}/point.img"), &point.disk)?;
@@ -130,93 +122,4 @@ async fn shell() -> anyhow::Result<()> {
     between.abort();
     let _ = between.await;
     linux.end()
-}
-
-/// One way back to the point, as often as it goes in VIRTAX_FILM_SECONDS. A
-/// round is what the rate proof times: the machine is at the point again and
-/// the guest has written 16 pages; a machine that was started is ended too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires x86 KVM, the host module and a Linux guest"]
-async fn counter() -> anyhow::Result<()> {
-    const PAGES: u64 = 16;
-    /// Tells the guest to leave out the read of its disk (rewind-ci/guest.c).
-    const ONLY_WRITE: u64 = 1 << 32;
-    let side = std::env::var("VIRTAX_FILM_SIDE")?;
-    let seconds = Duration::from_secs(rounds("VIRTAX_FILM_SECONDS", 12) as u64);
-    let mut linux = Linux::boot(" bench")?;
-    let at = linux.up();
-    for pages in [8_192, 1] {
-        worked(&linux.session.vm.maker.guest, at, pages, Instant::now());
-    }
-    let own = linux.layer(1);
-    linux.session.capture(own)?;
-    let (title, what) = match side.as_str() {
-        "rewind" => ("rewind in place", "rewinds"),
-        "start" => {
-            // Held, the session's machine takes no processor from the others.
-            assert!(linux.session.vm.pause() == vcpu::Paused::Whole);
-            ("a machine started", "machines")
-        }
-        other => anyhow::bail!("no such side: {other}"),
-    };
-    print!("\x1b[2J\x1b[H");
-    println!("{title}\n");
-    let mut next = 2;
-    let mut times: Vec<Duration> = Vec::new();
-    let begin = Instant::now();
-    let mut shown = begin;
-    loop {
-        let start = Instant::now();
-        if side == "rewind" {
-            linux.session.rewind()?;
-            worked_only(&linux.session.vm.maker.guest, at, PAGES | ONLY_WRITE);
-        } else {
-            next += 1;
-            let own = linux.layer(next);
-            let name = MemoryName::try_from(own.to_string().as_str())?;
-            let state = &linux.session.point.as_ref().unwrap().state;
-            let region = linux
-                .control
-                .create(Bytes(SIZE), &[linux.layer(0)], &own)??
-                .name;
-            linux.control.map(&region, &name, Bytes(0))??;
-            let backing = Backing::Module(name);
-            let (out, _reader) = serial::output();
-            let setup = linux.host.setup(&backing, out);
-            let vm = Vm::start(setup, super::super::super::Beginning::Carry(state))?;
-            worked_only(&vm.maker.guest, at, PAGES | ONLY_WRITE);
-            drop(vm);
-            linux.control.remove(&region)??;
-        }
-        times.push(start.elapsed());
-        let over = begin.elapsed() >= seconds;
-        if over || shown.elapsed() >= Duration::from_millis(50) {
-            shown = Instant::now();
-            let ran = begin.elapsed().as_secs_f64();
-            let count = times.len();
-            print!(
-                "\x1b[3H{what:<10} {count:>8}\x1b[K\n{:<10} {ran:>8.2} s\x1b[K\n{:<10} {:>8.0}\x1b[K\n",
-                "clock",
-                "a second",
-                count as f64 / ran
-            );
-            std::io::stdout().flush()?;
-        }
-        if over {
-            break;
-        }
-    }
-    times.sort_unstable();
-    println!("{:<10} {:>8.2} ms", "median", ms(times[times.len() / 2]));
-    linux.end()
-}
-
-/// Has the guest write its pages and nothing else, and waits until it has.
-fn worked_only(guest: &GuestMemoryMmap, at: u64, order: u64) {
-    let start = Instant::now();
-    guest.write_obj(order, GuestAddress(at + 15 * 8)).unwrap();
-    while guest.read_obj::<u64>(GuestAddress(at + 16 * 8)).unwrap() != order {
-        assert!(start.elapsed() < Duration::from_secs(2), "no work is done");
-        std::hint::spin_loop();
-    }
 }

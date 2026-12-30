@@ -1,0 +1,18 @@
+│ Waiting for the disk dsk_90a8c5a6fc3373b2f3d5…
+The disk dsk_90a8c5a6fc3373b2f3d5 is ready.
+│ Waiting for the disk dsk_d2542fa30b2ec8318a43…
+The disk dsk_d2542fa30b2ec8318a43 is ready.
+│ Waiting for the machine mch_65fcbcaab694c8ad109f to be running…
+│ Waiting for the machine mch_a5251c3c8f967a19e687 to be running…
+M=mch_65fcbcaab694c8ad109f (10.64.0.2) PEER=mch_a5251c3c8f967a19e687 PUB_HTTP=198.51.100.1:30398 PUB_PG=198.51.100.1:32432 PEER_CTL=198.51.100.1:32388
+Wrote 965.9 KiB to /tcp-server.
+Wrote 16.4 KiB to /tcp-proof.py.
+== packet path before any kept point
+before_points pub={"ok": true, "rtt_median_us": 65.4, "rtt_p95_us": 104.1} priv={"ok": true, "rtt_median_us": 67.9, "rtt_p95_us": 139.8}
+== setting up point 1 (with idle connections and loopback open)
+│ Waiting for the point pnt_8830a4577c821905eb05…
+== packet path after kept point (tracking active)
+after_points pub={"ok": true, "rtt_median_us": 65.9, "rtt_p95_us": 96.4} priv={"ok": true, "rtt_median_us": 86.2, "rtt_p95_us": 111.1}
+== phase 1: first rewind (pre-point moved burst + blocked readers + PG + private net + idle + loopback)
+before the rewind: the guest holds all 12 burst connections
+FAILED: round 1 public pre_sender did not reset: outcome=timeout ms=1519.41

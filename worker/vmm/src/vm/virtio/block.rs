@@ -103,8 +103,8 @@ impl Backend for Block {
         self.alone()?.keep_point()
     }
 
-    fn rewind(&mut self) -> anyhow::Result<()> {
-        self.alone()?.rewind()?;
+    fn rewind(&mut self, point: usize) -> anyhow::Result<()> {
+        self.alone()?.rewind(point)?;
         Ok(())
     }
 

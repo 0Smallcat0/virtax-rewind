@@ -9,7 +9,7 @@ use virtax_machine::VolumeName;
 use crate::blocks::Blocks;
 use crate::engine::{
     AnyLayer, DropFor, Engine, EngineError, LayerName, LocalLayer, NotRewound, PointId, PoolName,
-    Refused, SeenFile, Tail, Told,
+    Refused, RewindTo, SeenFile, Tail, Told,
 };
 use crate::link::Link;
 use crate::memory::Module;
@@ -62,10 +62,18 @@ enum Job {
     Rewind {
         volume: VolumeName,
         live: LayerName,
+        to: RewindTo,
+        ahead: bool,
+        /// Which asking this is, told back with the answer.
+        asked: String,
     },
     Unchain {
         volume: VolumeName,
         layers: Vec<LayerName>,
+    },
+    PassedOver {
+        volume: VolumeName,
+        asked: String,
     },
     Save(MemoryLayerName),
     Bring(MemoryLayerName),
@@ -133,6 +141,7 @@ impl Job {
             | Self::Freeze { volume, .. }
             | Self::Rewind { volume, .. }
             | Self::Unchain { volume, .. }
+            | Self::PassedOver { volume, .. }
             | Self::Drop { volume, .. }
             | Self::Grow { volume, .. }
             | Self::Release(volume)
@@ -168,12 +177,21 @@ impl Job {
                     live: live.as_str().to_owned(),
                     if_written: *if_written,
                 }),
-                Self::Rewind { volume, live } => {
-                    crate::ordered::Order::Rewind(crate::OrderRewind {
-                        volume: volume.as_str().to_owned(),
-                        live: live.as_str().to_owned(),
-                    })
-                }
+                Self::Rewind {
+                    volume,
+                    live,
+                    to,
+                    ahead,
+                    asked,
+                } => crate::ordered::Order::Rewind(crate::OrderRewind {
+                    volume: volume.as_str().to_owned(),
+                    live: live.as_str().to_owned(),
+                    to: wire::layer_of(to),
+                    to_nothing: *to == RewindTo::Nothing,
+                    asked: asked.clone(),
+                    like: wire::like_of(to),
+                    ahead: *ahead,
+                }),
                 Self::Unchain { volume, layers } => {
                     crate::ordered::Order::Unchain(crate::OrderUnchain {
                         volume: volume.as_str().to_owned(),
@@ -181,6 +199,12 @@ impl Job {
                             .iter()
                             .map(|layer| layer.as_str().to_owned())
                             .collect(),
+                    })
+                }
+                Self::PassedOver { volume, asked } => {
+                    crate::ordered::Order::PassedOver(crate::OrderPassedOver {
+                        volume: volume.as_str().to_owned(),
+                        asked: asked.clone(),
                     })
                 }
                 Self::Save(layer) => crate::ordered::Order::Save(crate::OrderSave {
@@ -294,6 +318,7 @@ impl Job {
             Self::Freeze { .. } => Some("freeze"),
             Self::Rewind { .. } => Some("rewind"),
             Self::Unchain { .. } => Some("unchain"),
+            Self::PassedOver { .. } => Some("passed_over"),
             Self::Save(_) => Some("save"),
             Self::Bring(_) => Some("bring"),
             Self::Keep { .. } => Some("keep"),
@@ -458,8 +483,21 @@ impl Orders {
                 live,
                 if_written,
             }],
-            Order::Rewind { volume, live } => vec![Job::Rewind { volume, live }],
+            Order::Rewind {
+                volume,
+                live,
+                to,
+                ahead,
+                asked,
+            } => vec![Job::Rewind {
+                volume,
+                live,
+                to,
+                ahead,
+                asked,
+            }],
             Order::Unchain { volume, layers } => vec![Job::Unchain { volume, layers }],
+            Order::PassedOver { volume, asked } => vec![Job::PassedOver { volume, asked }],
             Order::Save(layer) => vec![Job::Save(layer)],
             Order::Bring(layers) => layers.into_iter().map(Job::Bring).collect(),
             Order::Keep { point, state, seen } => {
@@ -715,11 +753,18 @@ impl Orders {
             } => {
                 self.engine.freeze_if_written(volume, live.clone())?;
             }
-            Job::Rewind { volume, live } => {
+            Job::Rewind {
+                volume,
+                live,
+                to,
+                ahead,
+                asked,
+            } => {
                 // A queue that runs may hold a request read before the
                 // rewind, whose write would land after it.
                 match self.blocks.rings(volume) {
-                    0 => self.engine.rewind(volume, live)?,
+                    _ if *ahead => self.engine.rewind_ahead(volume, to)?,
+                    0 => self.engine.rewind(volume, live, to)?,
                     rings => {
                         return Err(Failed::Running {
                             volume: volume.clone(),
@@ -727,12 +772,27 @@ impl Orders {
                         });
                     }
                 }
+                self.link.tell(Told::Rewound {
+                    volume: volume.clone(),
+                    live: live.clone(),
+                    to: to.clone(),
+                    asked: asked.clone(),
+                });
             }
             Job::Unchain { volume, layers } => {
                 self.engine.unchain(volume, layers)?;
                 self.link.tell(Told::Unchained {
                     volume: volume.clone(),
                     layers: layers.clone(),
+                });
+            }
+            Job::PassedOver { volume, asked } => {
+                let (live, passed) = self.engine.passed_over(volume)?;
+                self.link.tell(Told::PassedOver {
+                    volume: volume.clone(),
+                    live,
+                    passed,
+                    asked: asked.clone(),
                 });
             }
             Job::Release(volume) => {
@@ -1054,6 +1114,9 @@ mod tests {
         orders.order(Order::Rewind {
             volume: volume.clone(),
             live: LayerName::from("v-cold-0"),
+            to: RewindTo::Begun,
+            ahead: false,
+            asked: String::new(),
         });
         while link.failures().len() < 3 {
             assert!(

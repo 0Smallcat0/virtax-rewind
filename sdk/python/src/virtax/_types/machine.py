@@ -62,6 +62,7 @@ __all__ = [
     "Placed",
     "RemovedMachine",
     "RemovedWithDisks",
+    "Rewound",
     "Rule",
     "SecretFile",
     "Shape",
@@ -474,6 +475,22 @@ class RemovedMachine:
     left: tuple[DiskId, ...]
     """The disks the machine had as blocks at the change that removed it, its boot disk first. Empty only when the
     control node cannot tell."""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Rewound:
+    """A machine that went back to a point, and how long that took."""
+
+    machine: Placed
+    held_still: timedelta
+    """From the machine's being held still to its running on from the point."""
+    disks: timedelta
+    """Of that, taking its disks back."""
+    memory: timedelta
+    """Of that, taking its memory, processors and devices back."""
+    started: bool
+    """Whether it was stopped and started from the point, as it could not go there in place: `held_still` is then how
+    long it did not run, and `disks` and `memory` are nothing."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

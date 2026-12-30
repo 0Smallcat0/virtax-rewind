@@ -30,6 +30,7 @@ pub mod proto {
 }
 
 use proto::reach_client::ReachClient;
+use virtax_machine::proto::not_rewound::Left;
 
 /// How long a control node waits for a worker to say whether it runs a
 /// machine before it takes the worker as silent. It stays above the longest a
@@ -161,6 +162,19 @@ pub(crate) fn translated(status: Status, machine: &str) -> Status {
     }
 }
 
+pub(crate) fn not_rewound(machine: &str, point: &str, left: Left, why: &str) -> Status {
+    failure::failure(
+        Code::FailedPrecondition,
+        why,
+        "virtax.machine.NotRewound",
+        &virtax_machine::proto::NotRewound {
+            machine: machine.to_owned(),
+            point: point.to_owned(),
+            left: left.into(),
+        },
+    )
+}
+
 pub fn not_moving(machine: &str) -> Status {
     failure::failure(
         Code::FailedPrecondition,
@@ -274,7 +288,9 @@ impl Api {
     }
 
     /// Has the worker `machine` runs on take it back to `point`, in place, and
-    /// answers once it runs on from there.
+    /// answers once it runs on from there. [`Code::OutOfRange`] says that the
+    /// machine no longer stands on the point: nothing was done, and it can
+    /// still be started from there.
     pub(crate) async fn rewound(
         &self,
         machine: &str,
@@ -286,21 +302,32 @@ impl Api {
             .get(&String::from(machine))
             .ok_or_else(|| no_such_machine(machine))?;
         if placed.phase() != Phase::Running || placed.on.is_none() {
-            return Err(Status::failed_precondition(
+            return Err(not_rewound(
+                machine,
+                point,
+                Left::Untouched,
                 "the machine is not running: only a running machine is taken back to a point",
             ));
         }
         let (mut reach, at) = self.worker_of(machine, placed.on.as_ref())?;
+        let (agreed, _) = self.cluster.repository().agreed();
         reach
             .rewind(proto::RewindRequest {
                 machine: machine.to_owned(),
                 point: point.to_owned(),
+                at: agreed.0,
             })
             .await
             .map(tonic::Response::into_inner)
             .map_err(|status| {
                 if lost(&status) {
                     self.workers.forget(&at);
+                    return not_rewound(
+                        machine,
+                        point,
+                        Left::Unknown,
+                        "the machine's worker did not answer to the end: the machine is as it was, or goes on to the point by itself",
+                    );
                 }
                 translated(status, machine)
             })

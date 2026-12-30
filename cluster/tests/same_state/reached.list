@@ -63,6 +63,8 @@ virtax.cluster.Gateway
 virtax.cluster.Gateway.HostKey
 virtax.cluster.Gateway.LabelsEntry
 virtax.cluster.GivenCertificate
+virtax.cluster.GoToPoint
+virtax.cluster.GoToPoint.NewLive
 virtax.cluster.GrowDisk
 virtax.cluster.HasSaid
 virtax.cluster.HeldCapture

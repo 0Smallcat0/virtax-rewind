@@ -800,6 +800,16 @@ fn conflict<M: SerializeMap>(failure: &Conflict, out: &mut Object<M>) -> Result<
         }
         Conflict::KeyTwice { key } => out.field("key", key),
         Conflict::NotMoving { machine } => out.field("machine", machine),
+        Conflict::NotRewound {
+            machine,
+            point,
+            left,
+            ..
+        } => {
+            out.field("machine", machine)?;
+            out.field("point", point)?;
+            out.field("left", left)
+        }
         Conflict::ExecNameTaken { exec } => out.field("exec", exec),
         Conflict::CannotFollow { applies, agreed } => {
             out.field("applies", applies)?;

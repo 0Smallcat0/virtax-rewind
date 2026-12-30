@@ -37,6 +37,23 @@ static long virtax_memory_release_pages(struct file *file, unsigned long argumen
 	return copy_to_user((void __user *)argument, &release, sizeof(release)) ? -EFAULT : 0;
 }
 
+static long virtax_memory_back(struct file *file, unsigned long argument)
+{
+	struct virtax_back back;
+	int done;
+
+	if (copy_from_user(&back, (void __user *)argument, sizeof(back)))
+		return -EFAULT;
+	if (!virtax_taken_memory(file) || back.look > 1)
+		return -EINVAL;
+	back.pages = 0;
+	done = virtax_back(virtax_taken_memory(file), back.layer, back.look, &back.pages);
+	if (done < 0)
+		return done;
+	back.failure = done ? VIRTAX_NO_SUCH_LAYER : 0;
+	return copy_to_user((void __user *)argument, &back, sizeof(back)) ? -EFAULT : 0;
+}
+
 /*
  * Seals an open take: from then on write() refuses the memory's regions.
  * Returns once no write() into them is in flight, so that a vmm that runs
@@ -74,6 +91,8 @@ static long virtax_memory_unlocked_ioctl(struct file *file, unsigned int command
 
 	if (command == VIRTAX_MEMORY_RELEASE)
 		return virtax_memory_release_pages(file, argument);
+	if (command == VIRTAX_MEMORY_BACK)
+		return virtax_memory_back(file, argument);
 	if (command == VIRTAX_MEMORY_SEAL)
 		return virtax_memory_seal(file);
 	if (command != VIRTAX_MEMORY_TAKE)

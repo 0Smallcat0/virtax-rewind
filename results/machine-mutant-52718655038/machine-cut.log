@@ -1,0 +1,23 @@
+│ Waiting for the disk dsk_a573648cd55ec7a2467d…
+The disk dsk_a573648cd55ec7a2467d is ready.
+│ Waiting for the disk dsk_87650d877127543a1cfe…
+The disk dsk_87650d877127543a1cfe is ready.
+│ Waiting for the machine mch_b2fd4c2ea0d949715261 to be running…
+          ID: mch_b2fd4c2ea0d949715261
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 2 of at most 2
+      Memory: 512 MiB of at most 512 MiB
+     Devices: boot  block  dsk_a573648cd55ec7a2467d
+              eth0  net  net_cf275ddbcc84285baf19  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+The machine mch_b2fd4c2ea0d949715261 has boot, eth0, data.
+│ Waiting for the point pnt_dc108c486f2cac921177…
+The point pnt_dc108c486f2cac921177 is ready.
+the storage server stopped, the worker killed, 1: the command ended with 4:   point: pnt_dc108c486f2cac921177
+FAILED: the storage server stopped, the worker killed, 1: it ran on as after-worker-stopped-1 and not as point-worker-stopped-1

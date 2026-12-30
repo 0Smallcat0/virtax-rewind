@@ -10,8 +10,8 @@ use virtax_storage::engine::{
     AnyLayer, Asking, Chain, Cluster, Disk, DiskError, DropFor, Engine, EngineConfig, EngineError,
     FilePool, InUse, LOG_BOUND_PERCENT, LayerName, LocalLayer, MemoryLayerName, NoSuchDiskLayer,
     NoSuchLayer, NoSuchPoint, NoSuchVolume, NodeName, NotRewound, PageSink, PageSource, Pages,
-    PointId, PoolFailure, PoolFull, PoolIo, PoolName, ReadDone, Readability, Refused, RoomKept,
-    Segment, Told, Use, Volume, VolumeName, WriteDone, readability,
+    PointId, PoolFailure, PoolFull, PoolIo, PoolName, ReadDone, Readability, Refused, RewindTo,
+    RoomKept, Segment, Told, Use, Volume, VolumeName, WriteDone, readability,
 };
 
 #[macro_use]
@@ -5286,6 +5286,9 @@ mod restarted;
 #[path = "engine/power_loss.rs"]
 mod power_loss;
 
+#[path = "engine/across.rs"]
+mod across;
+
 #[path = "engine/warm_bench.rs"]
 mod warm_bench;
 
@@ -10493,7 +10496,7 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
         settle(&engine);
         point = model.bytes.clone();
         engine
-            .rewind(&volume, &live)
+            .rewind(&volume, &live, &point_of("v-0"))
             .expect("nothing written since the point");
         model.check(&disk);
         for round in 0..12 {
@@ -10503,7 +10506,9 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
                 settle(&engine);
             }
             assert!(model.bytes != point, "round {round} wrote nothing");
-            engine.rewind(&volume, &live).expect("rewind");
+            engine
+                .rewind(&volume, &live, &point_of("v-0"))
+                .expect("rewind");
             model.bytes.clone_from(&point);
             model.check(&disk);
         }
@@ -10518,7 +10523,9 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
         let engine = place.worker("worker-0");
         let disk = engine.warm(&volume).expect("warm after a restart");
         model.check(&disk);
-        engine.rewind(&volume, &live).expect("rewind");
+        engine
+            .rewind(&volume, &live, &point_of("v-0"))
+            .expect("rewind");
         model.bytes.clone_from(&point);
         disk.flush().expect("a flush");
         settle(&engine);
@@ -10529,7 +10536,9 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
     let disk = other.warm(&volume).expect("warm on another worker");
     model.check(&disk);
     scribble(&mut model, &disk, 201, 40);
-    other.rewind(&volume, &live).expect("rewind");
+    other
+        .rewind(&volume, &live, &point_of("v-0"))
+        .expect("rewind");
     model.bytes.clone_from(&point);
     scribble(&mut model, &disk, 202, 10);
     disk.flush().expect("a flush");
@@ -10547,11 +10556,28 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
     model.check(&copy);
 }
 
-/// A rewind whose record finds no room, as while the pool takes nothing, does
-/// not hold the machine still for as long as a write would wait: it is refused
-/// after a while with nothing changed, and says so. Once there is room it goes.
+/// Writes to `disk` over and over until the log is over its bound, with the
+/// pool's writes held.
+fn write_until_throttled(engine: &Engine, disk: &Disk, model: &mut Model) {
+    let since = Instant::now();
+    let mut round = 0u64;
+    while !stats(engine, "v-0").throttled {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "the log comes over its bound: {:?}",
+            stats(engine, "v-0")
+        );
+        model.write(disk, (round % 16) * MIB, &pattern(round + 1, MIB as usize));
+        round += 1;
+    }
+}
+
+/// While the log is over its bound the guest's writes wait, and a rewind does
+/// not: the machine is held still for it. What the rewind hid does not count
+/// toward the bound until it is given back, so a guest's write right after it
+/// does not wait either, nor the next rewind.
 #[test]
-fn a_rewind_that_finds_no_room_is_refused_with_the_volume_as_it_was() {
+fn neither_a_rewind_nor_the_write_after_it_waits_for_what_the_rewind_hid() {
     let place = Place::small();
     let size = 32 * MIB;
     let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
@@ -10561,45 +10587,127 @@ fn a_rewind_that_finds_no_room_is_refused_with_the_volume_as_it_was() {
     let gated = Arc::new(WritesHeld::new(place.base()));
     let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
     let disk = engine.warm(&volume).expect("warm");
-    let mut model = Model::new(size);
-    let since = Instant::now();
-    let mut round = 0u64;
-    while !stats(&engine, "v-0").throttled {
+    write_until_throttled(&engine, &disk, &mut Model::new(size));
+    for again in 0..3 {
+        let asked = Instant::now();
+        engine
+            .rewind(&volume, &live, &RewindTo::Nothing)
+            .expect("a rewind");
+        let mut model = Model::new(size);
+        model.check(&disk);
+        let after = stats(&engine, "v-0");
+        assert!(!after.throttled, "a guest's write would wait: {after:?}");
+        model.write(&disk, again * MIB, &pattern(again + 90, 4096));
+        model.check(&disk);
+        let took = asked.elapsed();
         assert!(
-            since.elapsed() < Duration::from_secs(60),
-            "the log comes over its bound: {:?}",
-            stats(&engine, "v-0")
+            took < Duration::from_secs(1),
+            "rewind {again} and a write took {took:?}"
         );
-        model.write(&disk, (round % 16) * MIB, &pattern(round + 1, MIB as usize));
-        round += 1;
     }
-    let before = stats(&engine, "v-0");
-    let asked = Instant::now();
-    let refused = engine
-        .rewind(&volume, &live)
-        .expect_err("there is no room for the record");
-    let waited = asked.elapsed();
-    assert!(
-        matches!(refused, NotRewound::Untouched(_)),
-        "it says that nothing changed: {refused:?}"
-    );
-    assert!(
-        (Duration::from_secs(4)..Duration::from_secs(10)).contains(&waited),
-        "refused after {waited:?}"
-    );
-    assert_eq!(stats(&engine, "v-0").end, before.end, "nothing is appended");
-    model.check(&disk);
     gated.let_go();
-    engine.rewind(&volume, &live).expect("there is room again");
-    Model::new(size).check(&disk);
     drop(disk);
     let _ = engine.stop();
 }
 
-/// A rewind to a layer the volume no longer writes to, as after a later
-/// point, is refused and changes nothing.
+/// A machine that writes and goes back again before the pool has what the
+/// rewind before hid does not wait either, as long as all of it is little.
 #[test]
-fn a_volume_is_not_rewound_behind_a_later_point() {
+fn a_second_rewind_soon_after_the_first_does_not_make_writes_wait() {
+    let place = Place::small();
+    let size = 32 * MIB;
+    let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
+    place
+        .record
+        .put("v", size, &[], Some("v-0"), Some("worker-0"));
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    for again in 0..2 {
+        let mut model = Model::new(size);
+        // Five segments of the log, where two may be held beyond the map's.
+        for at in 0..20 {
+            model.write(&disk, at * MIB, &pattern(again * 20 + at + 1, MIB as usize));
+        }
+        engine
+            .rewind(&volume, &live, &RewindTo::Nothing)
+            .expect("a rewind");
+        let after = stats(&engine, "v-0");
+        assert!(
+            !after.throttled,
+            "a write after rewind {again} would wait: {after:?}"
+        );
+    }
+    let mut model = Model::new(size);
+    model.write(&disk, 0, &pattern(50, 4096));
+    model.check(&disk);
+    gated.let_go();
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// Only what one rewind hid, or little, is left out of the log's bound until
+/// the pool has it: a machine that writes and goes back again and again while the pool
+/// takes nothing has its writes wait in the end, and goes on once the pool
+/// takes them, with what was hidden given back.
+#[test]
+fn a_log_rewound_again_and_again_stays_bounded() {
+    let place = Place::small();
+    let size = 32 * MIB;
+    let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
+    place
+        .record
+        .put("v", size, &[], Some("v-0"), Some("worker-0"));
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    write_until_throttled(&engine, &disk, &mut Model::new(size));
+    let filled = stats(&engine, "v-0").end;
+    let over = loop {
+        engine
+            .rewind(&volume, &live, &RewindTo::Nothing)
+            .expect("a rewind, over the bound");
+        let after = stats(&engine, "v-0");
+        // What may be left out, 16 segments, and what is written until it is
+        // seen that a rewind hid more.
+        assert!(
+            after.end <= 16 * 4 * MIB + 3 * filled,
+            "the log grew past its bound, first throttled at {filled}: {after:?}"
+        );
+        if after.throttled {
+            break after;
+        }
+        write_until_throttled(&engine, &disk, &mut Model::new(size));
+    };
+    assert!(
+        over.end > filled + 4 * MIB,
+        "what the first one hid does not count: {over:?}"
+    );
+    gated.let_go();
+    let since = Instant::now();
+    loop {
+        let found = stats(&engine, "v-0");
+        if !found.throttled && found.unreached <= 2 {
+            break;
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(30),
+            "what the rewinds hid is given back: {found:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut model = Model::new(size);
+    model.write(&disk, 0, &pattern(77, MIB as usize));
+    model.check(&disk);
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// A rewind of a live layer the volume no longer writes to, as when a point
+/// was taken meanwhile, or to a layer it does not have, is refused and changes
+/// nothing.
+#[test]
+fn a_rewind_from_another_layer_or_to_one_the_volume_has_not_is_refused() {
     let place = Place::small();
     let size = 8 * MIB;
     let volume = VolumeName::from("v");
@@ -10614,21 +10722,377 @@ fn a_volume_is_not_rewound_behind_a_later_point() {
             .expect("freeze");
     }
     scribble(&mut model, &disk, 93, 20);
-    let told = place.record.told().len();
-    let refused = engine
-        .rewind(&volume, &LayerName::from("v-1"))
-        .expect_err("a later point stands between");
-    assert!(
-        refused.to_string().contains("a later point stands between"),
-        "{refused}"
+    for (live, to, why) in [
+        ("v-1", "v-0", "a point was taken meanwhile"),
+        ("v-2", "v-2", "no such layer under v-2"),
+        ("v-2", "w-0", "no such layer under v-2"),
+    ] {
+        let refused = engine
+            .rewind(&volume, &LayerName::from(live), &point_of(to))
+            .expect_err("refused");
+        assert!(refused.to_string().contains(why), "{refused}");
+        assert!(matches!(refused, NotRewound::Untouched(_)));
+    }
+    model.check(&disk);
+}
+
+fn point_of(top: &str) -> RewindTo {
+    RewindTo::Layer(LayerName::from(top))
+}
+
+/// A volume goes back to any of its points and forward to a later one again,
+/// as often as asked: it reads each time as it did there, whatever was
+/// written since, with the points taken after a rewind among them, the
+/// volume's beginning, and points that hold nothing of their own, whose
+/// layers are taken out of the chain. So it is after the program starts again,
+/// on another worker, with checkpoints of the log in between, and each point
+/// opened by itself is right to the end.
+#[test]
+fn a_volume_goes_back_to_any_point_and_forward_again_and_every_point_stays_whole() {
+    struct Point {
+        /// The frozen layers the record has for it.
+        chain: Vec<String>,
+        bytes: Vec<u8>,
+    }
+    const POINTS: usize = 9;
+    let place = Place::small();
+    let size = 16 * MIB;
+    let volume = VolumeName::from("v");
+    let mut model = Model::new(size);
+    let mut points = vec![Point {
+        chain: Vec::new(),
+        bytes: model.bytes.clone(),
+    }];
+    let (mut frozen, mut live, mut layers) = (Vec::<String>::new(), String::from("v-0"), 1);
+    let mut on = String::from("worker-0");
+    let record = |frozen: &[String], live: &str, on: &str| {
+        let frozen: Vec<&str> = frozen.iter().map(String::as_str).collect();
+        place.record.put("v", size, &frozen, Some(live), Some(on));
+    };
+    record(&frozen, &live, &on);
+    let mut engine = place.worker(&on);
+    let mut disk = engine.warm(&volume).expect("warm");
+    let mut seed = 7;
+    let (mut jumps, mut past_the_last, mut unchained, mut opened) = (0, 0, 0, 0);
+    for round in 0..160u64 {
+        seed = next(seed);
+        let dice = (seed >> 33) % 100;
+        if round % 3 != 0 {
+            scribble(&mut model, &disk, seed, (dice % 50) as usize);
+        }
+        match dice {
+            // A point, one time in three of a volume just taken back, which
+            // holds nothing of its own then.
+            0..15 if points.len() < POINTS => {
+                let next = format!("v-{layers}");
+                layers += 1;
+                engine
+                    .freeze(&volume, LayerName::from(next.as_str()))
+                    .expect("freeze");
+                frozen.push(std::mem::replace(&mut live, next));
+                record(&frozen, &live, &on);
+                points.push(Point {
+                    chain: frozen.clone(),
+                    bytes: model.bytes.clone(),
+                });
+            }
+            15..25 => {
+                disk.flush().expect("a flush");
+                settle(&engine);
+                // The record takes out what the storage server said is empty.
+                let empty: Vec<LayerName> = place
+                    .record
+                    .told()
+                    .into_iter()
+                    .filter_map(|told| match told {
+                        Told::Empty(layers) => Some(layers),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|layer| frozen.iter().any(|name| name == layer.as_str()))
+                    .collect();
+                for layer in empty {
+                    frozen.retain(|name| name != layer.as_str());
+                    for point in &mut points {
+                        point.chain.retain(|name| name != layer.as_str());
+                    }
+                    record(&frozen, &live, &on);
+                    if engine
+                        .unchain(&volume, std::slice::from_ref(&layer))
+                        .is_ok_and(|out| !out.is_empty())
+                    {
+                        unchained += 1;
+                    }
+                }
+            }
+            25..33 => {
+                disk.flush().expect("a flush");
+                settle(&engine);
+                drop(disk);
+                let _ = engine.stop();
+                if dice % 2 == 0 {
+                    on = format!("worker-{}", 1 + round % 2);
+                    record(&frozen, &live, &on);
+                }
+                engine = place.worker(&on);
+                disk = engine.warm(&volume).expect("warm again");
+                opened += 1;
+            }
+            _ => {
+                let point = &points[(seed >> 45) as usize % points.len()];
+                let to = match point.chain.last() {
+                    Some(top) => point_of(top),
+                    None => RewindTo::Nothing,
+                };
+                engine
+                    .rewind(&volume, &LayerName::from(live.as_str()), &to)
+                    .expect("rewind");
+                model.bytes.clone_from(&point.bytes);
+                jumps += 1;
+                past_the_last += u32::from(point.chain.len() < frozen.len());
+            }
+        }
+        model.check(&disk);
+    }
+    println!(
+        "{jumps} rewinds, {past_the_last} of them past the last point; {} points, {unchained} empty layers taken out, {opened} opens",
+        points.len()
     );
-    assert!(matches!(refused, NotRewound::Untouched(_)));
-    assert!(
-        !place.record.told()[told..]
-            .iter()
-            .any(|told| matches!(told, Told::Rewound { .. })),
-        "nothing told rewound"
+    assert_eq!(points.len(), POINTS);
+    assert!(past_the_last > 40 && unchained > 0 && opened > 5);
+    disk.flush().expect("a flush");
+    settle(&engine);
+    let fresh = place.worker("worker-9");
+    for (at, point) in points.iter().enumerate() {
+        let name = format!("copy-{at}");
+        let chain: Vec<&str> = point.chain.iter().map(String::as_str).collect();
+        let live = format!("copy-{at}-0");
+        place.record.put(&name, size, &chain, Some(&live), None);
+        let copy = fresh
+            .warm(&VolumeName::from(name.as_str()))
+            .expect("warm a copy of a point");
+        Model {
+            bytes: point.bytes.clone(),
+        }
+        .check(&copy);
+    }
+}
+
+/// The layers a volume passed over on its way back to a point are told, each
+/// once it is whole, with those it is still read from. Taken out of the chains
+/// once no point left stands on one of those, they change no read: not of the
+/// volume, after the program starts again or on another worker, and not of any
+/// point still kept, which the volume goes to as before.
+#[test]
+fn a_layer_passed_over_is_taken_out_once_no_point_is_read_from_it() {
+    struct Point {
+        chain: Vec<String>,
+        bytes: Vec<u8>,
+    }
+    // Room for every layer the rounds make: the record here gives no place of
+    // a layer taken out back, and a write into a full pool waits for one.
+    let place = Place::new(2048 * MIB, 4 * MIB, 2 * MIB);
+    let _watch = watch("a layer passed over", Duration::from_secs(600), &place, &[]);
+    let size = 16 * MIB;
+    let volume = VolumeName::from("v");
+    let mut model = Model::new(size);
+    let (mut frozen, mut live, mut layers) = (Vec::<String>::new(), String::from("v-0"), 1);
+    let mut on = String::from("worker-0");
+    let record = |frozen: &[String], live: &str, on: &str| {
+        let frozen: Vec<&str> = frozen.iter().map(String::as_str).collect();
+        place.record.put("v", size, &frozen, Some(live), Some(on));
+    };
+    record(&frozen, &live, &on);
+    let mut engine = place.worker(&on);
+    let mut disk = engine.warm(&volume).expect("warm");
+    let mut points: Vec<Point> = Vec::new();
+    let mut seed = 11;
+    let (mut jumps, mut needed, mut out, mut opened) = (0, 0, 0, 0);
+    for round in 0..200u64 {
+        seed = next(seed);
+        let dice = (seed >> 33) % 100;
+        if round % 4 != 0 {
+            scribble(&mut model, &disk, seed, (dice % 40) as usize);
+        }
+        match dice {
+            0..25 => {
+                let next = format!("v-{layers}");
+                layers += 1;
+                engine
+                    .freeze(&volume, LayerName::from(next.as_str()))
+                    .expect("freeze");
+                frozen.push(std::mem::replace(&mut live, next));
+                record(&frozen, &live, &on);
+                points.push(Point {
+                    chain: frozen.clone(),
+                    bytes: model.bytes.clone(),
+                });
+                if points.len() > 4 {
+                    points.remove((seed >> 45) as usize % points.len());
+                }
+            }
+            25..50 => {
+                disk.flush().expect("a flush");
+                settle(&engine);
+                let (told_live, passed) = engine.passed_over(&volume).expect("told");
+                assert_eq!(told_live.as_str(), live);
+                for (layer, read_from) in passed.layers {
+                    let stands = |point: &Point| {
+                        point.chain.iter().any(|name| name == layer.as_str())
+                            && (point.chain.iter().rev())
+                                .find(|name| frozen.contains(name))
+                                .is_some_and(|top| {
+                                    read_from.contains(&LayerName::from(top.as_str()))
+                                })
+                    };
+                    if points.iter().any(stands) {
+                        needed += 1;
+                        continue;
+                    }
+                    frozen.retain(|name| name != layer.as_str());
+                    for point in &mut points {
+                        point.chain.retain(|name| name != layer.as_str());
+                    }
+                    record(&frozen, &live, &on);
+                    let gone = engine
+                        .unchain(&volume, std::slice::from_ref(&layer))
+                        .expect("nothing is read from it");
+                    assert_eq!(gone, vec![layer]);
+                    out += 1;
+                }
+            }
+            50..58 => {
+                disk.flush().expect("a flush");
+                settle(&engine);
+                drop(disk);
+                let _ = engine.stop();
+                if dice % 2 == 0 {
+                    on = format!("worker-{}", 1 + round % 2);
+                    record(&frozen, &live, &on);
+                }
+                engine = place.worker(&on);
+                disk = engine.warm(&volume).expect("warm again");
+                opened += 1;
+            }
+            _ if points.is_empty() => {}
+            _ => {
+                let point = &points[(seed >> 45) as usize % points.len()];
+                let to = point.chain.last().expect("a point has a layer");
+                engine
+                    .rewind(&volume, &LayerName::from(live.as_str()), &point_of(to))
+                    .expect("rewind");
+                model.bytes.clone_from(&point.bytes);
+                jumps += 1;
+            }
+        }
+        model.check(&disk);
+    }
+    let taken = {
+        let state = place.record.state.lock().expect("record");
+        state.segments.len() - state.free()
+    };
+    println!(
+        "{jumps} rewinds, {out} layers taken out of {layers}, {needed} times one was needed still, {opened} opens, {} MiB of the pool taken",
+        taken * 4
     );
+    assert!(jumps > 40 && out > 10 && needed > 5 && opened > 5);
+    let lowest = LayerName::from(frozen.first().expect("a frozen layer").as_str());
+    let (_, passed) = engine.passed_over(&volume).expect("told");
+    if !passed.layers.iter().any(|(layer, _)| *layer == lowest) {
+        engine
+            .unchain(&volume, std::slice::from_ref(&lowest))
+            .expect_err("it is read from, so it stays");
+    }
+    model.check(&disk);
+    disk.flush().expect("a flush");
+    settle(&engine);
+    let fresh = place.worker("worker-9");
+    for (at, point) in points.iter().enumerate() {
+        let name = format!("copy-{at}");
+        let chain: Vec<&str> = point.chain.iter().map(String::as_str).collect();
+        let live = format!("copy-{at}-0");
+        place.record.put(&name, size, &chain, Some(&live), None);
+        let copy = fresh
+            .warm(&VolumeName::from(name.as_str()))
+            .expect("warm a copy of a point");
+        Model {
+            bytes: point.bytes.clone(),
+        }
+        .check(&copy);
+    }
+}
+
+/// A volume that went back to one point and on to its last is opened again
+/// before the second way is in the pool: another worker would open it from
+/// there as it was at the first, and read the layer the second passed over.
+/// So that layer is told only once the second way is in the pool too.
+#[test]
+fn a_layer_passed_over_is_not_told_before_the_way_that_passed_it_is_in_the_pool() {
+    let place = Place::small();
+    let size = 16 * MIB;
+    let volume = VolumeName::from("v");
+    let record = |frozen: &[&str], live: &str| {
+        place
+            .record
+            .put("v", size, frozen, Some(live), Some("worker-0"));
+    };
+    record(&[], "v-0");
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    gated.let_go();
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    let mut model = Model::new(size);
+    let freeze = |frozen: &[&str], live: &str| {
+        engine
+            .freeze(&volume, LayerName::from(live))
+            .expect("freeze");
+        record(frozen, live);
+    };
+    let back = |live: &str, to: &str| {
+        engine
+            .rewind(&volume, &LayerName::from(live), &point_of(to))
+            .expect("rewind");
+    };
+    model.write(&disk, 0, &pattern(1, MIB as usize));
+    freeze(&["v-0"], "v-1");
+    model.write(&disk, 0, &pattern(2, MIB as usize));
+    freeze(&["v-0", "v-1"], "v-2");
+    back("v-2", "v-0");
+    model.write(&disk, 0, &pattern(3, MIB as usize));
+    freeze(&["v-0", "v-1", "v-2"], "v-3");
+    back("v-3", "v-1");
+    disk.flush().expect("a flush");
+    settle(&engine);
+    gated.fail();
+    back("v-3", "v-2");
+    disk.flush().expect("a flush");
+    model.check(&disk);
+    drop(disk);
+    let _ = engine.stop();
+
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm again");
+    model.check(&disk);
+    let (_, passed) = engine.passed_over(&volume).expect("told");
+    assert!(
+        passed.layers.is_empty() && passed.more_later,
+        "the pool still has the way before, which reads it: {:?}",
+        passed.layers
+    );
+    drop(disk);
+    let _ = engine.stop();
+
+    let engine = place.worker("worker-0");
+    let disk = engine.warm(&volume).expect("warm once more");
+    disk.flush().expect("a flush");
+    settle(&engine);
+    let (_, passed) = engine.passed_over(&volume).expect("told");
+    let told: Vec<&str> = passed
+        .layers
+        .iter()
+        .map(|(layer, _)| layer.as_str())
+        .collect();
+    assert_eq!(told, ["v-1"], "it is told once the way is in the pool");
     model.check(&disk);
 }
 

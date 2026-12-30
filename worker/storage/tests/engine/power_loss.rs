@@ -1740,7 +1740,9 @@ fn a_rewind_the_pool_has_outlives_a_power_loss() {
     later.bytes.clone_from(&point.bytes);
     scribble(&mut later, &disk, 62, 12);
     settle(&engine);
-    engine.rewind(&volume, &live).expect("a rewind");
+    engine
+        .rewind(&volume, &live, &RewindTo::Layer(LayerName::from("v-0")))
+        .expect("a rewind");
     assert_eq!(differing(&point, &disk), 0, "the disk is at the point");
     settle(&engine);
     drop(disk);

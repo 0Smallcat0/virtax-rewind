@@ -1,0 +1,32 @@
+│ Waiting for the disk dsk_00f1278c621b7d8a9d36…
+The disk dsk_00f1278c621b7d8a9d36 is ready.
+│ Waiting for the machine mch_4ece4c2a13da9f8320c9 to be running…
+          ID: mch_4ece4c2a13da9f8320c9
+        Name: web-1
+        Kind: oci
+Architecture: x86-64
+       Phase: running
+      Worker: worker-0
+  Processors: 1 of at most 1
+      Memory: 1 GiB of at most 1 GiB
+     Devices: boot  block  dsk_00f1278c621b7d8a9d36
+              eth0  net  net_ec616f79ca4c118d8cdf  10.64.0.2  out: everything
+     Command: sh -c mkdir -p /www && echo first >/www/index.html && echo first >/token\x0a    (n=0; while :; do echo "$(cat /dev/shm/held 2>/dev/null) $n" >/ticks; n=$((n + 1)); sleep 0.2; done) &\x0a    exec httpd -f -p 8080 -h /www
+   Variables: PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+│ Waiting for the point pnt_d4ebf94773bc10a697d3…
+The point pnt_d4ebf94773bc10a697d3 is ready.
+the VMM 7725 is this tree's
+the VMM 7735 is this tree's
+the VMM 7810 is this tree's
+first rewind after 400 MiB, 60 times: held still, ms: median 97.6, 95th percentile 109.8, longest 122.2
+first rewind after 400 MiB, 60 times: of that, the disk, ms: median 0.6, 95th percentile 7.4, longest 15.0
+first rewind after 400 MiB, 60 times: of that, the memory, ms: median 92.9, 95th percentile 101.0, longest 117.2
+second rewind after 400 MiB, 30 times: held still, ms: median 5.1, 95th percentile 7.9, longest 8.5
+second rewind after 400 MiB, 30 times: of that, the disk, ms: median 0.5, 95th percentile 0.7, longest 0.7
+second rewind after 400 MiB, 30 times: of that, the memory, ms: median 1.9, 95th percentile 2.5, longest 4.1
+third rewind after 400 MiB, 30 times: held still, ms: median 5.0, 95th percentile 6.6, longest 7.5
+third rewind after 400 MiB, 30 times: of that, the disk, ms: median 0.5, 95th percentile 0.7, longest 0.9
+third rewind after 400 MiB, 30 times: of that, the memory, ms: median 2.0, 95th percentile 2.3, longest 2.7
+one block written and synced right after the first, 30 times, with the exec, ms: median 94.0, 95th percentile 103.0, longest 108.0
+PROVED machine-again

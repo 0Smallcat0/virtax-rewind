@@ -3183,6 +3183,10 @@ fn seeded_beside(state: &mut proto::State) -> Beside {
 )]
 pub const NOT_MADE: &[(&str, &str)] = &[
     (
+        "GoToPoint",
+        "of the fourteenth rules, and the fixtures are logs at rules 5: below them it is refused as an empty change, as by every build before; apply's go_to_point tests apply it at 14",
+    ),
+    (
         "Reported::HoldsNothing",
         "of the tenth rules, and the fixtures are logs at rules 5: below them it is refused as a report of nothing, as by every build before",
     ),

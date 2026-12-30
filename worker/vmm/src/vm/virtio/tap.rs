@@ -173,6 +173,24 @@ impl Queues {
         count
     }
 
+    /// Writes one Ethernet frame (prefixed with a zeroed virtio-net header) into
+    /// the first tap queue, entering the host network stack as if sent by the guest.
+    pub fn inject(&self, frame: &[u8]) -> io::Result<()> {
+        let queue = self
+            .0
+            .first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the tap has no open queue"))?;
+        let mut buf = Vec::with_capacity(HEADER as usize + frame.len());
+        buf.resize(HEADER as usize, 0);
+        buf.extend_from_slice(frame);
+        // SAFETY: buf is valid for its length and queue is an open tap descriptor.
+        let written = unsafe { libc::write(queue.as_raw_fd(), buf.as_ptr().cast(), buf.len()) };
+        if written < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     pub fn open(name: &str, wanted: usize) -> io::Result<Self> {
         let kept = held().remove(name);
         if let Some(queue) = kept {

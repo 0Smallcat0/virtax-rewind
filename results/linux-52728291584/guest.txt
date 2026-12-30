@@ -1,0 +1,3 @@
+/home/runner/work/_temp/guest/vmlinuz: FAILED open or read
+/home/runner/work/_temp/guest/alpine.tar.gz: FAILED open or read
+/home/runner/work/_temp/guest/vmlinuz /home/runner/work/_temp/guest/root.ext4
