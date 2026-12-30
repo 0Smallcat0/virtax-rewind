@@ -10,6 +10,7 @@ logs() {
     done
 }
 trap logs EXIT
+bash rewind-ci/three-servers.sh module
 sudo bash rewind-ci/three-servers.sh setup "$HOME/.local/bin/vx"
 source rewind-ci/vx.sh
 export VIRTAX_API=192.0.2.1
