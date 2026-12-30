@@ -4,7 +4,8 @@
 #
 #   keepalives  a connection opened before the first point lives on though both
 #               of its ends probe each other every second, and the other end
-#               has seen a later clock of the machine than the point's
+#               has seen a later clock of the machine than the point's; so does
+#               one whose last answer the point does not know to have arrived
 #   between     a machine that goes to one point and then to a later one ends
 #               the connections the later one has and the caller no longer has
 #   outward     of two connections the machine opened itself, the used one is
@@ -92,10 +93,21 @@ worker_is_back() {
         bad "the machine does not run after the worker's restart"
 }
 
+# unheard -I: what the caller only acknowledges on the last connection it
+# opened is lost, until unheard -D.
+unheard() { sudo ip netns exec caller iptables "$1" OUTPUT -p tcp --sport "$LOCAL" --tcp-flags PSH NONE -j DROP; }
+
 keepalives() {
     local n points=()
+    # The machine has not heard at the first point that its last answer on this
+    # one arrived, so back at that point it sends it again. Until then it does
+    # so less and less often: at 3 s or a little later, then not before 6 s.
+    opens owed ',"keepalive":true' && says owed KEEP || return
+    unheard -I && says owed || return
+    sleep 4
     for n in 1 2 3; do
         point "keepalives-$n" || return
+        [ "$n" != 1 ] || unheard -D || return
         points+=("$POINT")
         sleep 4
     done
@@ -103,11 +115,11 @@ keepalives() {
         back "${points[n - 1]}" || return
         sleep 4
     done
-    lives probed keepalives-2 && is_new keepalives-2 || return
-    echo "keepalives: the connection lives on after three points, three rewinds and 24 s of probes"
+    lives probed keepalives-2 && lives owed keepalives-2 && is_new keepalives-2 || return
+    echo "keepalives: both connections live on after three points, three rewinds and 24 s of probes"
     POINT=${points[1]}
     marks
-    back "$POINT" && is_reset probed
+    back "$POINT" && is_reset probed && is_reset owed
 }
 
 between() {

@@ -4691,6 +4691,25 @@ fn a_probe_on_a_connection_older_than_the_watch_tells_the_clock_and_no_move() {
     }
 }
 
+#[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
+fn what_was_acknowledged_before_the_watch_and_is_sent_again_is_no_move() {
+    let mut tap = Watched::new();
+    // Each end has all that the other sent, up to 5005 and 1004.
+    tap.caller_saw(1003, 5005, 7_000);
+    assert_eq!(tap.shows(7_000, ACK, 5005, 1004, b""), 7_000);
+    let known = tap.known();
+    assert_eq!(known.moved_ns, 0);
+
+    // Back at a point where the machine did not know that yet.
+    tap.machine_says(ACK | PSH, 5001, 1004, b"told");
+    tap.caller(ACK | PSH, 1001, 5005, b"ask");
+    assert_eq!(tap.known(), known);
+
+    tap.machine_says(ACK | PSH, 5001, 1004, b"told more");
+    assert!(tap.known().moved_ns > 0);
+}
+
 /// The ones' complement sum of a TCP segment between `ends`: all ones when
 /// its checksum is right.
 fn segment_sum(ends: (Address, Address), segment: &[u8]) -> u16 {
