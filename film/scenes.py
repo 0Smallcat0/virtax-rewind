@@ -280,7 +280,7 @@ def found():
 
 
 def new():
-    """What the fuzzer found that nobody had reported, in the words of the README."""
+    """What the fuzzer found unfixed in current code, in the words of the README."""
     return {
         "seconds": 5.5,
         "middle": True,
