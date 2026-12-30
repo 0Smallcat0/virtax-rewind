@@ -10627,11 +10627,7 @@ fn a_second_rewind_soon_after_the_first_does_not_make_writes_wait() {
         let mut model = Model::new(size);
         // Five segments of the log, where two may be held beyond the map's.
         for at in 0..20 {
-            model.write(
-                &disk,
-                at * MIB,
-                &pattern(again * 20 + at + 1, MIB as usize),
-            );
+            model.write(&disk, at * MIB, &pattern(again * 20 + at + 1, MIB as usize));
         }
         engine
             .rewind(&volume, &live, &RewindTo::Nothing)

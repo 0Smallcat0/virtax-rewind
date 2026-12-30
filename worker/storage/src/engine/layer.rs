@@ -2137,9 +2137,7 @@ impl Layer {
                 self.rebase_making(log.end, "the guest wrote while a write waits");
             }
             if goes_back && appended.is_ok() {
-                if self.hidden_until() == 0
-                    || self.over_bound_but(&log, log.end).1 <= HIDDEN_MOST
-                {
+                if self.hidden_until() == 0 || self.over_bound_but(&log, log.end).1 <= HIDDEN_MOST {
                     self.hidden_until
                         .store(log.end, std::sync::atomic::Ordering::Release);
                 }
