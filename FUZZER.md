@@ -234,16 +234,18 @@ lwIP they are
 
 ## New bugs
 
-**A new bug in erofs, on [mainline Linux](https://github.com/torvalds/linux/commit/ec4bfec84a86).**
+**An unfixed bug in erofs, on [mainline Linux](https://github.com/torvalds/linux/commit/ec4bfec84a86).**
 [Seed 54](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52440544536) met it at input 1,788,515, after 3.7 hours: the kernel
 reads past the end of a metadata page. The input ended the same way in a machine
 started for it. [The folder of the find](results/fuzz-erofs-52440544536) has the
 kernel's report, what the input changes and this replay. In
 [a second run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52485982652), one of nine seeds with 3.5 hours each
 [met it again](results/fuzz-erofs-52485982652/seed-102/found.txt) after 1.1 hours.
-The [patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)
-was sent on 30 December 2026 and is not reviewed yet. With it the kernel mounts
-and reads that image 1,500 times without a report. Without it the report comes in
+That was on 29 December 2026. On the same day [another developer's fix](https://lore.kernel.org/all/20261229055945.677287-2-cui.tao@linux.dev/)
+for it went to the list. The maintainer of erofs [preferred our patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)
+of 30 December ([the mail](https://lore.kernel.org/all/azU0ELLC4_uG_r2s@MacBookPro.fritz.box/))
+and [asked us to drop one more line](https://lore.kernel.org/all/azUx_TaqPZRp7R99@MacBookPro.fritz.box/).
+With the patch the kernel mounts and reads that image 1,500 times without a report. Without it the report comes in
 one of the first three times.
 
 **Five bugs in current lwIP.** [One run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52389663011) on commit

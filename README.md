@@ -44,7 +44,7 @@ All numbers here were measured on [one commit](https://github.com/0Smallcat0/vir
 - **A fuzzer inside the VMM** takes its guest back the same way after every input.
   It found known bugs of Linux 6.6 squashfs and lwIP 2.2.1 again, at 17.0 and 54.3
   times the inputs a second of a [new machine for each](#the-fuzzer).
-  It also found a new bug in erofs on mainline Linux, the file system a Virtax machine boots from ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52440544536), [files](results/fuzz-erofs-52440544536), [patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/), not reviewed yet).
+  It also found an unfixed bug in erofs on mainline Linux, the file system a Virtax machine boots from ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52440544536), [files](results/fuzz-erofs-52440544536), [patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)). Of two fixes sent for it, the maintainer of erofs [preferred ours](https://lore.kernel.org/all/azU0ELLC4_uG_r2s@MacBookPro.fritz.box/).
   In current lwIP it found five bugs that can be reached from the network ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52389663011)). They are reported privately, with causes and patches.
 
 ## What was changed in Virtax
@@ -189,7 +189,7 @@ In a fork, `gh workflow run rewind.yml -R YOU/virtax-rewind -f proof=fuzz -f hos
 runs one seed of it in about 16 minutes. [FUZZER.md](FUZZER.md) has every bug of this table with its fix, where the time goes, and
 [how much to believe](FUZZER.md#how-much-to-believe).
 
-On [mainline Linux](https://github.com/torvalds/linux/commit/ec4bfec84a86) the fuzzer found a new bug in erofs at input 1,788,515, after 3.7 hours: a read past the end of a metadata page ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52440544536), [the kernel's report](results/fuzz-erofs-52440544536)). The [patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/) was sent on 30 December 2026 and is not reviewed yet.
+On [mainline Linux](https://github.com/torvalds/linux/commit/ec4bfec84a86) the fuzzer found an unfixed bug in erofs at input 1,788,515, after 3.7 hours: a read past the end of a metadata page ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52440544536), [the kernel's report](results/fuzz-erofs-52440544536)). That was on 29 December 2026, the day [another developer's fix](https://lore.kernel.org/all/20261229055945.677287-2-cui.tao@linux.dev/) went to the list. The maintainer of erofs [preferred our patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/) of 30 December ([the mail](https://lore.kernel.org/all/azU0ELLC4_uG_r2s@MacBookPro.fritz.box/)) and [asked us to drop one more line](https://lore.kernel.org/all/azUx_TaqPZRp7R99@MacBookPro.fritz.box/).
 On current lwIP [three seeds of 4 hours each](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52389663011) tried 60.4 million inputs and found five bugs that can be reached from the network, four with no public report and one open since 2019. The maintainers got the cause and a patch for each on 30 December 2026. The details are held back until the bugs are mended. [FUZZER.md](FUZZER.md#new-bugs) has both hunts.
 
 ## What it does not do

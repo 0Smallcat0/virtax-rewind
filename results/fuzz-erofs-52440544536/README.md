@@ -18,7 +18,10 @@ and read by hand in a guest without the fuzzer. Lines the kernel marks as
 uncertain are left out.
 
 The [patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)
-goes by the size of the records. It was sent on 30 December 2026 and is not
-reviewed yet. The disk image went to the maintainers alone, as the
+goes by the size of the records. It was sent on 30 December 2026. The maintainer
+[preferred it](https://lore.kernel.org/all/azU0ELLC4_uG_r2s@MacBookPro.fritz.box/)
+to [another developer's fix](https://lore.kernel.org/all/20261229055945.677287-2-cui.tao@linux.dev/)
+of 29 December and [asked us to drop one more line](https://lore.kernel.org/all/azUx_TaqPZRp7R99@MacBookPro.fritz.box/).
+The disk image went to the maintainers alone, as the
 [kernel's rules](https://docs.kernel.org/process/security-bugs.html) ask for a
 reproducer.
