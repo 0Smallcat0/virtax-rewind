@@ -229,6 +229,20 @@ paused_cut() {
     jq -e '.started' "$out/$round-paused.rewind" >/dev/null
     record paused 1 worker-a
 }
+if [ "$rounds" = 3 ]; then
+    echo "Short check of holder loss only"
+    sudo apt-get install -y -q strace >"$out/apt.log"
+    vx node exclude worker-b
+    round=1
+    cut holder worker-a early
+    round=2
+    back pre-holder 2 worker-a
+    cut holder worker-a late
+    round=3
+    back pre-paused 2 worker-a
+    paused_cut
+    exit
+fi
 for round in $(seq "$rounds"); do
     inside 'rm -f /marker /dev/shm/marker; rm -rf /var/lib/postgresql/*; pkill -9 postgres || true'
     outside curl -sS -m 5 "http://${SHOP/ /:}/" | grep -q 'shop is broken'
