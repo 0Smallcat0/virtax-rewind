@@ -9,9 +9,9 @@ pool=192.0.2.1
 script=$(realpath "$0")
 
 # Network namespaces do not isolate the module's table of memory layers.
-# Build the same sources with a second module and three device names.
-# Only B sees these names bound over the usual ones. No change to the ABI.
-second_module() {
+# Build each worker its own copy. Only the module and misc device names
+# differ. The original devices serve as mount points in both namespaces.
+modules() {
     local dir=$RUNNER_TEMP/second zig sum
     zig=zig-x86_64-linux-$(sed -n 's/^zig_version=//p' setup)
     sum=$(sed -n 's/^    zig_sha256=//p' setup | head -n 1)
@@ -22,24 +22,26 @@ second_module() {
     cp -r worker/kernel/{Kbuild,Makefile,c,compiler,zig.c,zig-kernel} "$dir/"
     (cd worker/kernel && "$dir/$zig/zig" $(grep -v '^#' zig-as-c) -femit-bin="$dir/host.c" zig/host.zig)
     cd "$dir"
-    sed -i 's/virtax_host/virtax_peer/g' Kbuild
-    sed -i 's/\.name = "virtax-/\.name = "peer-/' c/{control,memory,storage}.c
-    make -j4 modules
-    sudo insmod virtax_peer.ko
-    sudo udevadm settle
-    ls -l /dev/{virtax,peer}-{control,memory,storage}
+    sudo install -d -m 700 "$base"
+    for node in worker-a worker-b; do
+        mkdir "$node"
+        cp -r Kbuild Makefile c compiler zig.c zig-kernel host.c "$node/"
+        sed -i "s/virtax_host/virtax_${node#worker-}/g" "$node/Kbuild"
+        sed -i "s/\.name = \"virtax-/\.name = \"$node-/" "$node"/c/{control,memory,storage}.c
+        make -C "$node" -j4 modules
+        sudo install -Dm644 "$node/virtax_${node#worker-}.ko" "$base/$node/module.ko"
+        sudo sha256sum "$base/$node/module.ko"
+    done
 }
 
 # A worker and everything it starts share one cgroup. Its local store and
 # held.json survive a kill. Its sockets and pinned BPF maps do not.
 server() {
     local dir=$base/$1
-    if [ "$1" = worker-b ]; then
-        for device in control memory storage; do
-            mount --bind "/dev/peer-$device" "/dev/virtax-$device"
-        done
-        mount --bind /sys/module/virtax_peer /sys/module/virtax_host
-    fi
+    for device in control memory storage; do
+        mount --bind "/dev/$1-$device" "/dev/virtax-$device"
+    done
+    mount --bind "/sys/module/virtax_${1#worker-}" /sys/module/virtax_host
     mount --bind "$dir/state" /var/lib/virtax
     mount -t tmpfs tmpfs /run/virtax
     mount -t bpf bpf /sys/fs/bpf
@@ -76,7 +78,12 @@ boot() {
         # explicitly so that its name is free for the new namespace.
         ip link del "to-$node"
         ip netns del "$node"
+        # Lose the kernel's memory of this worker too.
+        rmmod "virtax_${node#worker-}"
     fi
+    insmod "$base/$node/module.ko"
+    udevadm settle
+    ls -l /dev/"$node"-{control,memory,storage}
     ip netns add "$node"
     ip link add "to-$node" type veth peer name eth0 netns "$node"
     ip link set "to-$node" master underlay up
@@ -91,7 +98,7 @@ boot() {
 }
 
 case "$1" in
-    module) second_module; exit;;
+    module) modules; exit;;
     server) server "$2";;
     boot) boot "$2" "$3";;
     setup) ;;

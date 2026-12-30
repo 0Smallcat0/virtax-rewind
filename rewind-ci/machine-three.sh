@@ -166,6 +166,7 @@ cut() {
     timeout 90 vx machine rewind "$M" "${point[1]}" --json >"$out/$tag.rewind" 2>"$out/$tag.err" &
     asked=$!
     until_so 6 parked "$vmm" >"$out/$tag.parked"
+    until_so 6 ordered "$from" >"$out/$tag.ordered"
     if [ "$hold" = late ]; then
         sudo kill -STOP "$vmm"
         until_so 2 grep -q '^State:.*T (stopped)' "/proc/$vmm/status"
@@ -188,6 +189,7 @@ cut() {
     else
         wait "$asked" || rc=$?
         [ "$rc" != 0 ] && [ "$rc" -lt 124 ] || fail "unexpected command status $rc"
+        jq -e --arg m "$M" --arg p "${point[1]}" '.machine==$m and .point==$p and .left=="unknown"' "$out/$tag.err"
         wait "$tracer" || true
         sudo bash rewind-ci/three-servers.sh boot worker-a 192.0.2.11
         until_so 90 inside 'test ! -e /dev/shm/marker && test -s /marker && pidof sleep' >"$out/$tag.cold"
@@ -204,6 +206,10 @@ cut() {
     fi
 }
 
+ordered() {
+    sudo journalctl -u three-worker-a --since "@${1:0:10}.${1:10:6}" --no-pager -o cat |
+        grep -F 'ordered order=Rewind {' | grep -F "$BOOT" | grep -F 'ahead: false'
+}
 disk_logged() {
     sudo journalctl -u three-worker-a --since "@$1" --no-pager -o cat | grep -F "a volume is rewound volume=$BOOT "
 }
