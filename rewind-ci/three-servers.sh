@@ -1,0 +1,161 @@
+#!/bin/bash
+# On a disposable runner, after one-server.sh and ours.sh. Use the installed
+# guest, programs, keys and module with fresh state for all three servers.
+# installer/try/hosts-proof (mixed), worker/try/joined and fabric/try/stand-in.
+set -euo pipefail
+base=/var/tmp/three
+sub=nqn.2026-12.dev.virtax:proof
+pool=192.0.2.1
+script=$(realpath "$0")
+
+# A worker and everything it starts share one cgroup. Its local store and
+# held.json survive a kill. Its sockets and pinned BPF maps do not.
+server() {
+    local dir=$base/$1
+    mount --bind "$dir/state" /var/lib/virtax
+    mount -t tmpfs tmpfs /run/virtax
+    mount -t bpf bpf /sys/fs/bpf
+    mkdir -p /run/virtax/{storage,vmm}
+    source /usr/share/virtax/guest/manifest
+    export VIRTAX_LOG=info
+    local sockets=(--link /run/virtax/storage/link.sock --blocks /run/virtax/storage/blocks.sock)
+    virtax-worker storage --config "$dir/storage.toml" "${sockets[@]}" &
+    for _ in $(seq 300); do
+        [ ! -S /run/virtax/storage/link.sock ] || break
+        kill -0 "$!"
+        sleep .1
+    done
+    exec virtax-worker --config "$dir/node.toml" --pools "$dir/storage.toml" "${sockets[@]}" \
+        --held /var/lib/virtax/worker/held.json --vmm /usr/local/bin/virtax-vmm --vmms /run/virtax/vmm \
+        --kernel /usr/share/virtax/guest/bzImage --firmware /usr/share/virtax/guest/firmware.fd \
+        --assets /usr/share/virtax/guest/assets --library "$VIRTAX_GUEST_LIBRARY" \
+        --taps virtax-x --network --outside eth0
+}
+
+listen() {
+    for _ in $(seq 200); do
+        if (exec 3<>"/dev/tcp/$1/$2") 2>/dev/null; then return; fi
+        sleep .1
+    done
+    echo "nothing at $1:$2"; exit 1
+}
+
+boot() {
+    local node=$1 at=$2
+    if [ -e "/run/netns/$node" ]; then
+        [ -z "$(ip netns pids "$node")" ]
+        ip netns del "$node"
+    fi
+    ip netns add "$node"
+    ip link add "to-$node" type veth peer name eth0 netns "$node"
+    ip link set "to-$node" master underlay up
+    ip -n "$node" addr add "$at/24" dev eth0
+    ip -n "$node" link set lo up
+    ip -n "$node" link set eth0 up
+    ip -n "$node" route add default via "$pool"
+    ip netns exec "$node" sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv4.conf.eth0.rp_filter=0
+    systemd-run --collect --unit="three-$node" -p LimitMEMLOCK=infinity -p LimitNOFILE=1048576 \
+        ip netns exec "$node" unshare --mount --propagation private bash "$script" server "$node"
+    listen "$at" 7403
+}
+
+case "$1" in
+    server) server "$2";;
+    boot) boot "$2" "$3";;
+    setup) ;;
+    *) exit 2;;
+esac
+[ "$1" = setup ] || exit 0
+umask 077
+mkdir -p "$base" /run/virtax
+systemctl stop 'virtax*'
+pkill -x virtax-vmm || true
+ip link add underlay type bridge
+ip addr add "$pool/24" dev underlay
+ip addr add 192.0.2.2/32 dev underlay
+ip link set underlay up
+sysctl -qw net.ipv4.ip_forward=1
+iptables -I FORWARD -i underlay -j ACCEPT
+iptables -I FORWARD -o underlay -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+iptables -t nat -A POSTROUTING -s 192.0.2.0/24 ! -o underlay -j MASQUERADE
+mkdir -p /etc/netns/{worker-a,worker-b}
+for node in worker-a worker-b; do
+    cp /run/systemd/resolve/resolv.conf "/etc/netns/$node/resolv.conf"
+done
+
+# The only device exported is a new sparse file on this runner.
+if ! modprobe nvmet-tcp; then
+    apt-get update -qq
+    apt-get install -y "linux-modules-extra-$(uname -r)"
+    modprobe nvmet-tcp
+fi
+mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+target=/sys/kernel/config/nvmet
+ns=$target/subsystems/$sub/namespaces/1
+port=$target/ports/1
+mkdir -p "$ns" "$port"
+truncate -s 256G "$base/pool"
+nguid=$(cat /proc/sys/kernel/random/uuid)
+echo 1 >"$target/subsystems/$sub/attr_allow_any_host"
+echo -n "$base/pool" >"$ns/device_path"
+echo "$nguid" >"$ns/device_nguid"
+echo 1 >"$ns/enable"
+echo tcp >"$port/addr_trtype"
+echo ipv4 >"$port/addr_adrfam"
+echo "$pool" >"$port/addr_traddr"
+echo 4420 >"$port/addr_trsvcid"
+ln -s "$target/subsystems/$sub" "$port/subsystems/$sub"
+
+# Keep the installer's [common] and ranges. The control node is now on
+# the bridge that both workers reach. Only the caller uses out0.
+sed -e '/^\[own\]/,$d' -e '/^\[\[common.controls\]\]/,/^$/s/^at = .*/at = "192.0.2.1"/' \
+    /etc/virtax/control.toml >"$base/common"
+config() {
+    local dir=$base/$1
+    mkdir -p "$dir/state"/{storage,worker}
+    cat "$base/common" >"$dir/node.toml"
+    cat >>"$dir/node.toml" <<EOF
+
+[own]
+name = "$1"
+at = "$2"
+listen = "$2"
+keep = "$dir/state"
+$3
+EOF
+}
+config ctl-0 "$pool" ''
+config ingress-0 192.0.2.2 'addresses = ["198.51.100.1"]'
+systemd-run --unit=three-control virtax-control --config "$base/ctl-0/node.toml"
+listen "$pool" 7400
+for _ in $(seq 30); do
+    if virtax-control --config "$base/ctl-0/node.toml" key --name three >"$base/key"; then break; fi
+    sleep 1
+done
+test -s "$base/key"
+export VIRTAX_API=$pool
+VIRTAX_API_KEY=$(cat "$base/key")
+export VIRTAX_API_KEY
+vx=$2
+systemd-run --unit=three-ingress -p LimitMEMLOCK=infinity virtax-ingress --config "$base/ingress-0/node.toml" --edge out0 --pins /sys/fs/bpf/three-ingress
+listen 192.0.2.2 7402
+"$vx" node join ingress-0 ingress 192.0.2.2
+for node in worker-a worker-b; do
+    at=192.0.2.11
+    [ "$node" = worker-a ] || at=192.0.2.12
+    config "$node" "$at" 'spare = 1'
+    cat >"$base/$node/storage.toml" <<EOF
+node = "$node"
+local = "/var/lib/virtax/storage"
+[target]
+paths = ["$pool:4420"]
+subsystem = "$sub"
+host_nqn = "nqn.2026-12.dev.virtax:$node"
+host_id = "$(cat /proc/sys/kernel/random/uuid)"
+[pools.shared]
+nguid = "$nguid"
+EOF
+    boot "$node" "$at"
+    "$vx" node join "$node" worker "$at"
+done
+"$vx" node list --json
