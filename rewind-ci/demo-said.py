@@ -29,12 +29,13 @@ def then(what, words):
 
 
 MACHINE = r"ID: (mch_\w+)$(?:\n.*)*?\n +eth0 +net +net_\w+ +([\d.]+) "
+WAITED = r"(?:.*Waiting for the point .*\n)?The point (pnt_\w+) is ready\.$"
 page = r"^\$ curl -s http://([\d.]+:\d+)/\n"
 first = then("the machine", MACHINE).groups()
 ports = {then("the shop at work", page + "1000 orders$")[1]}
-points = {"MORNING": then("the point morning", r"--name morning .*\n\$ vx point wait \$MORNING\n(pnt_\w+)$")[1]}
+points = {"MORNING": then("the point morning", r"--name morning .*\n\$ vx point wait \$MORNING\n" + WAITED)[1]}
 ports.add(then("the shop going on", page + "1234 orders$")[1])
-points["NOON"] = then("the point noon", r"--name noon .*\n\$ vx point wait \$NOON\n(pnt_\w+)$")[1]
+points["NOON"] = then("the point noon", r"--name noon .*\n\$ vx point wait \$NOON\n" + WAITED)[1]
 then("the database deleted", r"rm -rf /var/lib/postgresql/\*; pkill -9 postgres")
 then("the broken shop", r"^the shop is broken: ")
 for name, orders in (("NOON", 1234), ("MORNING", 1000), ("NOON", 1234)):
