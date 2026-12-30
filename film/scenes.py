@@ -49,9 +49,20 @@ def slowly(steps, end):
     return way, captions
 
 
+def film_time(way, at):
+    """When a moment of the recording is on the picture."""
+    film = 0.0
+    for begin, until, speed in way:
+        if speed and at <= until:
+            return film + max(0.0, at - begin) / speed
+        film += (until - begin) / (speed or 1)
+    return film
+
+
 def shop():
-    """`vx machine rewind` on a real server."""
+    """`vx machine rewind` on a real server: the opening, and any point it keeps."""
     run, rate, where = figures.run("machine-demo", "demo-1.cast"), figures.MachineRate(), "shop"
+    points = figures.Points()
     said = events("demo", "made")
     whole, places = "", []
     for at, text in said:
@@ -63,44 +74,83 @@ def shop():
         match = re.compile(words).search(whole, after)
         return next(at for begin, at in reversed(places) if begin <= match.start()), match.end()
 
-    begin, _ = when("# A shop")
-    point, _ = when("# A point")
-    sells, _ = when("# It goes on selling")
-    lost, _ = when(r"\$\S* vx machine exec \$M -- \\\s+sh -c \"rm")
-    back, place = when("# Back to the point")
+    def orders(after):
+        """The shop's next answer, and when it came."""
+        match = re.compile(r"(\d+) orders\r").search(whole, after)
+        return match[1], when(r"\d+ orders\r", after)[0]
+
+    # The three points of the story: morning, noon, and what comes after noon.
+    begin, place = when("# A shop")
+    first, _ = orders(place)
+    point, place = when("# A point")
+    kept, place = when(r"The point \S+ is ready", place)
+    sells, place = when("# It goes on selling", place)
+    second, _ = orders(place)
+    kept_too, place = when(r"The point \S+ is ready", place)
+    lost, place = when("# Then somebody deletes", place)
+    broken, place = when("the shop is broken", place)
+    back, place = when("# Back to the point of noon", place)
     done, place = when("is back at the point", place)
-    again, place = when(r"\$\S* curl", place)
+    told = place
+    assert orders(place)[0] == second
+    anywhere, place = when("# Any point it keeps", place)
+    morning, place = when("is back at the point", place)
+    assert orders(place)[0] == first
+    forward, place = when(r"\$\S* vx machine rewind \$M \$NOON", place)
+    noon, place = when("is back at the point", place)
+    assert orders(place)[0] == second
+    next_one, place = when("# It takes the next order", place)
+    third, sold = orders(place)
     same, _ = when(r"\$\S* vx machine get", place)
     over = said[-1][0] + 0.5
-    held = re.search(r"held still for ([\d.]+) ms", whole)[1]
-    right = re.search(r"(\d+) ms from the command", whole)[1]
-    took = re.search(r"(\d+) ms for the command", whole)
+    # Those of the first rewind; the next ones stand in the terminal.
+    held = re.search(r"held still for ([\d.]+) ms", whole[told:])[1]
+    took = re.search(r"(\d+) ms for the command", whole[told:])[1]
+    right = re.search(r"(\d+) ms from the command", whole[told:])[1]
     figures.shown(where, "held still, ms", held, run, "demo-1.cast", f"held still for {held} ms")
-    figures.shown(where, "ms to the shop's right answer", right, run, "demo-1.cast", f"{right} ms from the command")
-    if took:
-        figures.shown(where, "ms for the command", took[1], run, "demo-1.cast", f"{took[1]} ms for the command")
+    figures.shown(where, "ms for the command", took, run, "demo-1.cast", f"command took {took} ms")
+    figures.shown(where, "ms to the shop's right answer", right, run, "demo-1.cast", f"right answer came {right} ms after")
+    for count in (first, second, third):
+        figures.shown(where, "orders", count, run, "demo-1.cast", count)
+    points.note(where)
     rate.note(where)
-    command = f"The command took {took[1]} ms, and the machine" if took else "The machine"
-    # The command is to be on the picture within the first 15 seconds, as it is in the README's first lines.
     way, captions = slowly([
-        (begin, 4, "A shop in one machine of a Virtax server. curl asks from outside."),
-        (point, 3, "A point is taken while it runs: its memory and its disk at one instant."),
-        (sells, 2.5, "It goes on selling."),
-        (lost, 3.5, "Somebody deletes the files of the database, and kills it.\nThe shop is broken."),
-        (back, 2, "One command, for the same machine."),
-        (done, 6, f"{command} was held still for {held} ms.\n"
+        (begin, 6.5, "A web shop runs in one virtual machine, with its database. The database gets deleted.\n"
+                     "One command takes the whole running machine back: disk, memory, programs."),
+        (point, 3, f"Morning, {first} orders. A point is kept: memory and disk at one instant."),
+        (sells, 3, f"It goes on selling. Noon, {second} orders: a second point."),
+        (lost, 3, "Then somebody deletes the database, and kills it. The shop is broken."),
+        (back, 2, "Back to noon: one command, for the same machine."),
+        (done, 6, f"The command took {took} ms, and the machine was held still for {held} ms.\n"
                   f"{right} ms after the command the shop gave its right answer again."),
-        (again, 3.5, "The same address, with the rows of the point. The shop goes on selling."),
-        (same, 3.5, "The same machine. Its id, address and public port were never let go."),
-        (over, 7, f"With a small web server, {rate.times} times each: the right answer after {rate.median('rewind')} ms in the\n"
+        (anywhere, 3, f"It can go to any point it keeps. Back to the morning: {first} orders."),
+        (forward, 3, f"And forward to noon again: {second} orders."),
+        (next_one - 0.002, 9, points.caption()),
+        (next_one, 3, f"It takes the next order: {third}."),
+        (same, 3.5, "It is still the same machine. Its id, address and public port were never let go."),
+        (over, 8.5, f"With a small web server, {rate.times} times each: the right answer after {rate.median('rewind')} ms in the\n"
                   f"median. From a new machine, as Virtax v0.1.25 does it, after {rate.median('start')} ms"
                   + (f",\nor {rate.median('ready')} ms with the copy of its disk made beforehand." if rate.with_ready else ".")),
     ], over)
+    # Where the machine is, among the points it keeps. Its orders are the shop's own answers.
+    on = lambda at: film_time(way, at)
+    early, late = ("morning", f"{first} orders", False), ("noon", f"{second} orders", False)
+    track = [
+        (0, [], 0, "the machine"),
+        (on(kept), [early], 1, "the machine"),
+        (on(kept_too), [early, late], 2, "the machine"),
+        (on(broken), [early, late, ("database deleted", "the shop is broken", True)], 3, "the machine"),
+        (on(done), [early, late], 2, "the machine"),
+        (on(morning), [early, late], 1, "the machine"),
+        (on(noon), [early, late], 2, "the machine"),
+        (on(sold), [early, late, ("now", f"{third} orders", False)], 3, "the same machine"),
+    ]
     return {
-        "title": "vx machine rewind, on a real server",
+        "title": "A running machine goes back: vx machine rewind",
         "run": of(run),
-        "panes": [{"name": "the shop's machine, by vx and curl", "cast": "demo", "way": way}],
+        "panes": [{"name": "the shop's machine on a Virtax server, by vx and curl", "cast": "demo", "way": way}],
         "captions": captions,
+        "track": track,
     }
 
 
@@ -149,8 +199,8 @@ def wiped():
             [on("point"), "The point is taken while the guest runs. The hash is of its whole disk."],
             [on("wipe"), "The guest writes zeros over the disk it has mounted."],
             [on("gone"), "The file is gone, and the disk has another hash."],
-            [on("rewind"), "The rewind. This one is held to compare every page of the memory\n"
-                           "and every sector of the disk with the point; its times leave that out."],
+            [on("rewind"), "The rewind. Every page of the memory and every sector of the disk\n"
+                           "are compared with the point before the guest runs on."],
             [on("again"), "The same shell in the same VMM process, and the file is there."],
             [m["images"] - begin,
              "The disk at the point and the disk after the rewind.\n"
@@ -162,32 +212,19 @@ def wiped():
 def counters():
     rate, where = figures.Rate(), "counters"
     rate.note(where)
-    begins, _ = replay.schedule(rate)
-    way, captions, film, fast = [], [], 0.0, []
-    for pages, begin in zip(rate.pages, begins):
-        longest = max(sum(rate.times(side, pages, "wrote")) for side in ("rewind", "start"))
-        speed = 1 if longest <= 7 else math.ceil(longest / 6)
-        if speed > 1:
-            fast.append([film, f"{pages:,} pages a round, at {speed} times the speed."])
-        way += [[begin, begin + longest, speed], [begin + longest, begin + longest + replay.GAP, 1]]
-        film += longest / speed + replay.GAP
-    way.append([way[-1][1], way[-1][1] + 5.5, 0])
-    row = lambda values: ", ".join(values[:-1]) + " and " + values[-1]
-    last = f"Rounds a second: {row(rate.ways['rewind'])} against {row(rate.ways['start'])}."
-    if rate.with_disk:
-        last += (f"\nUntil the disk has answered as well: {row(rate.disk['rewind'])}"
-                 f" against {row(rate.disk['start'])}.")
+    longest = max(sum(rate.times(side, rate.pages[0], "wrote")) for side in ("rewind", "start"))
+    pages, ways = rate.pages[0], rate.ways
     return {
         "title": "Back to the same point, as often as it goes",
         "run": of(rate.run),
-        "panes": [{"name": name, "cast": f"rate-{side}", "way": way}
+        "panes": [{"name": name, "cast": f"rate-{side}", "way": [[0, longest, 1], [longest, longest + 6.5, 0]]}
                   for name, side in (("rewind in place", "rewind"),
                                      ("started from the point, as v0.1.25 does", "start"))],
         "captions": [
-            [0, "Every round of the README's rate run, at the time it took. A round: a Linux guest\n"
-                "is back at the point and has written its pages; a machine started is also ended in it."],
-            *fast,
-            [film - replay.GAP, last],
+            [0, f"The VMM alone, at the time it took. A round: a Linux guest is back at the point\n"
+                f"and has written {pages} pages. A machine started for it is also ended in its round."],
+            [longest, f"{ways['rewind'][0]} rounds a second against {ways['start'][0]}.\n"
+                      "With more pages to put back the gain is smaller; SESSION.md has that table."],
         ],
     }
 
@@ -205,7 +242,9 @@ def found():
         return figures.shown(where, f"{fix} found, {side}", words, run, "bugs.csv", words)
 
     quick, slow = said(soon, "rewind"), said(late, "start")
-    figures.shown(where, "at input", f"{inputs:,}", run, "bugs.csv", f"{inputs:,}")
+    seeds, times, spread = figures.fuzz_times()
+    figures.shown(where, f"times the inputs a second, median of {seeds} seeds", times, run, "campaign.csv", f"{times} ({spread})")
+    figures.shown(where, "at input (in the terminal only)", f"{inputs:,}", run, "bugs.csv")
     for row in run.rows("campaign.csv"):
         if replay.side(row)[1] == seed:
             figures.shown(where, f"{row['name']}: inputs a second; longest input {int(row['longest_us']) / 1e3:.0f} ms; "
@@ -230,11 +269,24 @@ def found():
             [0, "Each input is a mutated squashfs image that a Linux 6.6 guest mounts and reads.\n"
                 "Then the guest goes back to the point. The two ways ran one after the other\n"
                 f"on one runner, with the same seed ({seed}) and so the same inputs."],
-            [lead + soon / first, f"Input {inputs:,} crashes the kernel, after {quick}. The bug is public and fixed:\n"
+            [lead + soon / first, f"One input crashes the kernel, after {quick}. The bug is public and fixed:\n"
                           f"{fix}, \u201c{pair['rewind']['subject']}\u201d."],
             [lead + real / first, f"The other way goes on, at {fast} times the speed; its clock is the real one."],
             [there, f"The same input, the same crash: after {slow} against {quick}."
-                    + (f"\nThe bug is {KNOWN_AS[fix]}." if fix in KNOWN_AS else "")],
+                    + (f" The bug is {KNOWN_AS[fix]}." if fix in KNOWN_AS else "")
+                    + (f"\nOver {seeds} seeds, the median: {times} times the inputs a second.")],
+        ],
+    }
+
+
+def new():
+    """What the fuzzer found that nobody had reported, in the words of the README."""
+    return {
+        "seconds": 5.5,
+        "middle": True,
+        "card": [
+            (54, "text", "The fuzzer found one new bug in mainline Linux, four in lwIP."),
+            (54, "text", "All reported, with patches."),
         ],
     }
 
@@ -302,4 +354,4 @@ def end():
     }
 
 
-FILM = [shop if figures.WITH_MACHINE else goes_back, wiped, counters, found, known, end]
+FILM = [shop if figures.WITH_MACHINE else goes_back, wiped, counters, found, new, known, end]

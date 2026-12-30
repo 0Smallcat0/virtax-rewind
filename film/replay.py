@@ -39,39 +39,17 @@ def linux():
     return figures.run("linux", "linux.csv")
 
 
-GAP = 1.5
-
-
-def schedule(rate):
-    """When each number of pages begins: both ways together, the next when the
-    slower one is done and its row was there for GAP seconds."""
-    begins, at = [], 0.0
-    for pages in rate.pages:
-        begins.append(at)
-        at += max(sum(rate.times(side, pages, "wrote")) for side in ("rewind", "start")) + GAP
-    return begins, at
-
-
 def counters(rate):
-    """The rounds of the rate run, one after the other. The run took them by
-    turns; here those of one way and one number of pages follow each other."""
-    disk = rate.with_disk
+    """The rounds of the rate run with the fewest pages, one after the other.
+    The run took the two ways by turns; here those of one way follow each other."""
+    pages = rate.pages[0]
     for side in ("rewind", "start"):
-        head = "\x1b[2J\x1b[?25l\x1b[2;1H"
-        head += " pages                 rounds a second\r\n" if disk else " pages\r\n"
-        head += "written rounds  seconds" + ("  written  disk read" if disk else "  rounds a second")
-        events = [(0, head)]
-        for i, (pages, begin) in enumerate(zip(rate.pages, schedule(rate)[0])):
-            line = 5 + 2 * i
-            wrote, read = 0.0, 0.0
-            events.append((begin, f"\x1b[{line};1H{pages:7,}"))
-            every = zip(rate.times(side, pages, "wrote"), rate.times(side, pages, "read"))
-            for n, (one, whole) in enumerate(every, 1):
-                wrote, read = wrote + one, read + whole
-                text = f"\x1b[{line};1H{pages:7,}{n:7}{wrote:9.2f}"
-                text += f"\x1b[32m{n / wrote:9.0f}\x1b[0m{n / read:11.0f}" if disk else f"\x1b[32m{n / wrote:12.0f}\x1b[0m"
-                events.append((begin + wrote, text))
-        write(f"rate-{side}", 44 if disk else 41, 12, events)
+        took = 0.0
+        events = [(0, "\x1b[2J\x1b[?25l\x1b[2;1H rounds\x1b[4;1H seconds\x1b[6;1H rounds a second")]
+        for n, one in enumerate(rate.times(side, pages, "wrote"), 1):
+            took += one
+            events.append((took, f"\x1b[2;18H{n:6}\x1b[4;18H{took:6.2f}\x1b[6;18H\x1b[32m{n / took:6.0f}\x1b[0m"))
+        write(f"rate-{side}", 25, 8, events)
 
 
 def side(row):
@@ -128,7 +106,7 @@ def demo():
     run = figures.run("machine-demo", "demo-1.cast")
     head, events = figures.cast(run.file("demo-1.cast"))
     begin = next(i for i, event in enumerate(events) if "# A shop" in event[2])
-    write("demo", 96, 21, [(at, text) for at, _, text in events[begin:]])
+    write("demo", 96, 17, [(at, text) for at, _, text in events[begin:]])
 
 
 def files():

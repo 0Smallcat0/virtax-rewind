@@ -29,7 +29,7 @@ git fetch -q --depth 1 origin "$from"
 echo "README and results of $from, $(git rev-parse FETCH_HEAD)" | tee "$out/from.txt"
 rm -rf film/from
 mkdir film/from
-git archive FETCH_HEAD README.md REWIND.md results | tar -x -C film/from
+git archive FETCH_HEAD README.md REWIND.md SESSION.md FUZZER.md results | tar -x -C film/from
 for more in fuzz/README.md rewind-ci/fuzz/README.md; do
     git archive FETCH_HEAD "$more" 2>/dev/null | tar -x -C film/from 2>/dev/null || true
 done

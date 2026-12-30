@@ -33,14 +33,14 @@ def read(path):
 @functools.cache
 def documents():
     """The README, then what else on the branch has numbers of this work."""
-    paths = ["README.md", "REWIND.md", "fuzz/README.md", "rewind-ci/fuzz/README.md"]
+    paths = ["README.md", "REWIND.md", "SESSION.md", "FUZZER.md", "fuzz/README.md", "rewind-ci/fuzz/README.md"]
     return [read(os.path.join(FROM, p)) for p in paths if os.path.exists(os.path.join(FROM, p))]
 
 
 @functools.cache
 def plain():
-    """The same without bold, code and links, as a reader sees it."""
-    words = "\n".join(documents())
+    """The README alone, without bold, code and links, as a reader sees it."""
+    words = documents()[0]
     words = re.sub(r"\]\([^)]*\)", "", words)
     return re.sub(r"\s+", " ", re.sub(r"[*`\[\]]", "", words))
 
@@ -105,6 +105,19 @@ def fuzz_runs():
     return [Run(kind, number, inside, number in linked, sub) for kind, sub, inside in there[number]]
 
 
+def fuzz_times():
+    """How many times the inputs a second the fuzzer has with the rewind: the
+    median of each seed's own ratio, over all seeds of the run shown."""
+    ratios = []
+    for path in sorted(glob.glob(os.path.join(os.path.dirname(fuzz_runs()[0].path), "seed-*", "campaign.csv"))):
+        speed = {}
+        with open(path, encoding="utf-8", newline="") as file:
+            for row in csv.DictReader(file):
+                speed["-start-" in row["name"]] = int(row["executions"]) / float(row["seconds"])
+        ratios.append(speed[False] / speed[True])
+    return len(ratios), f"{statistics.median(ratios):.1f}", f"{min(ratios):.1f} to {max(ratios):.1f}"
+
+
 def in_readme(words):
     """Whether the README has these words, and not only as a part of others."""
     return bool(re.search(r"(?<![\w.,])" + re.escape(words) + r"(?![\w]|[.,]\d)", plain()))
@@ -139,9 +152,6 @@ class Rate:
             self.rounds.setdefault((row["side"], int(row["pages"])), []).append(row)
         self.pages = sorted({pages for _, pages in self.rounds})
         self.ways = {"rewind": self.row("rewind", "wrote"), "start": self.row("start", "wrote")}
-        self.disk = {"rewind": self.row("rewind", "read"), "start": self.row("start", "read")}
-        # Only a number that the README has beside the other is shown.
-        self.with_disk = all(in_readme(" | ".join(row)) for row in self.disk.values())
 
     def times(self, side, pages, until):
         """What each round took: until its pages are written, or its disk has
@@ -152,12 +162,11 @@ class Rate:
         return [f"{len(t) / sum(t):.0f}" for t in (self.times(side, p, until) for p in self.pages)]
 
     def note(self, where):
-        for side, words in (("rewind", "rewind in place"), ("start", "a machine started")):
-            shown(where, f"rounds a second, {words}", " | ".join(self.ways[side]), self.run, "rate.csv",
-                  " | ".join(self.ways[side]))
-            if self.with_disk:
-                shown(where, f"until the disk has answered, {words}", " | ".join(self.disk[side]), self.run,
-                      "rate.csv", " | ".join(self.disk[side]))
+        """The README has the fewest pages only; SESSION.md has the others."""
+        fast, slow = self.ways["rewind"][0], self.ways["start"][0]
+        for words, value in (("rewind in place", fast), ("a machine started", slow)):
+            shown(where, f"rounds a second, {words}, {self.pages[0]} pages", value, self.run, "rate.csv",
+                  f"{fast} times a second against {slow}")
 
 
 # A machine on a server ----------------------------------------------------
@@ -198,6 +207,42 @@ class MachineRate:
 
     def median(self, way):
         return f"{statistics.median(self.took[way]):.1f}"
+
+
+class Points:
+    """machine-points.csv, jumps among the points of one machine; and
+    machine-across.csv, jumps to a point of another machine of its tree."""
+
+    def __init__(self):
+        self.run, self.other = run("machine-points", "machine-points.csv"), run("machine-across", "machine-across.csv")
+        rows = self.run.rows("machine-points.csv")
+        self.jumps = len(rows)
+        self.points = len({row[end] for row in rows for end in ("from", "to")})
+        # 126.502 ms, which the README has as 126.
+        self.median = str(int(statistics.median(float(row["answers_ms"]) for row in rows)))
+        far = {}
+        for row in self.other.rows("machine-across.csv"):
+            if row["way"] == "across" and row["memory_mib"] == row["disk_mib"]:
+                far.setdefault(int(row["memory_mib"]), []).append(float(row["answers_ms"]))
+        self.far = {mib: f"{statistics.median(far[mib]):.0f}" for mib in (min(far), max(far))}
+
+    def note(self, where):
+        shown(where, "jumps among the points of a machine", self.jumps, self.run, "machine-points.csv",
+              f"{self.jumps} of {self.jumps}")
+        shown(where, "points", self.points, self.run, "machine-points.csv", "five points")
+        shown(where, "median ms to the right answer after such a jump", self.median, self.run, "machine-points.csv",
+              f"{self.median} ms in the median")
+        (near, soon), (much, late) = self.far.items()
+        for mib, ms in self.far.items():
+            shown(where, f"median ms to another machine's point, {mib} MiB of memory and of disk between", ms, self.other,
+                  "machine-across.csv", f"{soon} ms with {near} MiB, {late} with {much}")
+
+    def caption(self):
+        assert self.points == 5
+        (near, soon), (much, late) = self.far.items()
+        return (f"Among five points, {self.jumps} of {self.jumps} jumps were right: {self.median} ms to the right answer in the\n"
+                f"median. To a point of another machine of its tree: {soon} ms with {near} MiB of memory\n"
+                f"and of disk between the two, {late} ms with {much}.")
 
 
 def cast(path):

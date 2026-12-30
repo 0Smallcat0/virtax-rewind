@@ -18,7 +18,10 @@ from PIL import Image, ImageDraw, ImageFont
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 30
 MARGIN, GAP = 40, 34
+TRACK_H = 142
 TITLE_Y, HEAD_Y, PANE_Y, PANE_H, CAPTION_Y = 28, 108, 156, 704, 888
+# Where the track has the machine at first, and its points.
+PLACES = [150, 470, 990, 1540]
 BACK, PANE, TEXT, DIM, ACCENT, WARN = (
     "#0d1117", "#161b22", "#e6edf3", "#9aa7b4", "#7ee787", "#ffa657")
 COLORS = {
@@ -49,7 +52,7 @@ def font(size, name="DejaVuSans.ttf"):
 class Cast:
     """A recording, and the terminal it is played on. Time only goes on."""
 
-    def __init__(self, name, width):
+    def __init__(self, name, width, height=PANE_H):
         # A take of its own, or made out of a run's files by replay.py.
         paths = [os.path.join(HERE, of, name + ".cast") for of in ("made", "casts")]
         with open(next(path for path in paths if os.path.exists(path)), encoding="utf-8") as file:
@@ -64,7 +67,8 @@ class Cast:
             size -= 1
         self.font = font(size, "DejaVuSansMono.ttf")
         self.cell = self.font.getlength("M")
-        self.line = min(PANE_H / head["height"], size * 1.3)
+        self.height = height
+        self.line = min(height / head["height"], size * 1.3)
         self.image = None
 
     def at(self, time):
@@ -77,7 +81,7 @@ class Cast:
         return self.image
 
     def draw(self):
-        self.image = Image.new("RGB", (self.width, PANE_H), PANE)
+        self.image = Image.new("RGB", (self.width, self.height), PANE)
         draw = ImageDraw.Draw(self.image)
         for y in range(self.screen.lines):
             row = self.screen.buffer[y]
@@ -135,7 +139,7 @@ class Scene:
         self.panes = []
         for i, pane in enumerate(panes):
             way = Way(pane["way"])
-            self.panes.append((MARGIN + i * (width + GAP), width, pane, way, Cast(pane["cast"], width)))
+            self.panes.append((MARGIN + i * (width + GAP), width, pane, way, Cast(pane["cast"], width, PANE_H - (TRACK_H if scene.get("track") else 0))))
         self.seconds = scene.get("seconds") or max(way.seconds for _, _, _, way, _ in self.panes)
         self.last = None, None
 
@@ -146,6 +150,29 @@ class Scene:
                 said = text
         return said
 
+    def track(self, time):
+        """The points kept, and where the machine is: it glides to its next place."""
+        steps = [step for step in self.scene.get("track", []) if step[0] <= time]
+        if not steps:
+            return None
+        begin, points, place, name = steps[-1]
+        before = steps[-2][2] if len(steps) > 1 else place
+        done = min(1, (time - begin) / 0.5)
+        done = done * done * (3 - 2 * done)
+        return points, round(PLACES[before] + (PLACES[place] - PLACES[before]) * done), name
+
+    @staticmethod
+    def draw_track(draw, points, x, name):
+        y = PANE_Y + PANE_H - 76
+        ends = [PLACES[n + 1] for n in range(len(points))]
+        draw.line((MARGIN, y, max([x, *ends]), y), "#484f58", 5)
+        for (label, below, bad), at in zip(points, ends):
+            color = COLORS["red"] if bad else TEXT
+            draw.ellipse((at - 11, y - 11, at + 11, y + 11), color)
+            draw.text((at, y + 20), f"{label}: {below}", color, font(32), anchor="ma")
+        draw.ellipse((x - 19, y - 19, x + 19, y + 19), outline=ACCENT, width=5)
+        draw.text((x, y - 28), name, ACCENT, font(30), anchor="ms")
+
     def frame(self, time):
         heads, images = [], []
         for x, width, pane, way, cast in self.panes:
@@ -155,7 +182,8 @@ class Scene:
             if pane.get("clock") is not None:
                 head = f"{head}  {clock(max(0, at - pane['clock']))}".strip()
             heads.append(head)
-        key = self.caption(time), tuple(heads), tuple(id(image) for image in images)
+        track = self.track(time)
+        key = self.caption(time), tuple(heads), tuple(id(image) for image in images), str(track)
         if key == self.last[0]:
             return self.last[1]
         picture = Image.new("RGB", (WIDTH, HEIGHT), BACK)
@@ -171,7 +199,9 @@ class Scene:
             if head:
                 draw.text((x + width - 4, HEAD_Y), head, WARN, font(32, "DejaVuSansMono.ttf"), anchor="ra")
             picture.paste(image, (x, PANE_Y))
-        y = 150
+        if track:
+            self.draw_track(draw, *track)
+        y = 400 if self.scene.get("middle") else 150
         for size, color, text in self.scene.get("card", []):
             for line in wrapped(draw, text, font(size), WIDTH - 2 * 120):
                 draw.text((120, y), line, {"text": TEXT, "dim": DIM, "accent": ACCENT}[color], font(size))

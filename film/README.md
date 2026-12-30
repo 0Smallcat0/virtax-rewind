@@ -13,10 +13,10 @@ says.
 
 | Scene | Made of |
 | --- | --- |
-| `vx machine rewind`, on a real server | `results/machine-demo-RUN/demo-1.cast` and `results/machine-rate-RUN/machine-rate.csv` |
+| `vx machine rewind`, on a real server, to any point it keeps | `results/machine-demo-RUN/demo-1.cast`, `results/machine-points-RUN/machine-points.csv`, `results/machine-across-RUN/machine-across.csv` and `results/machine-rate-RUN/machine-rate.csv` |
 | A running Linux guest goes back to a point (only in the cut without the first scene) | `casts/ticks-*`, run [52425839855](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52425839855) |
-| The guest wipes its own disk | `casts/wipe-*`, run [52427777257](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52427777257) |
-| Back to the same point, as often as it goes | `results/rate-RUN/rate.csv` |
+| The guest wipes its own disk | `casts/wipe-*`, run [52755446964](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52755446964) |
+| Back to the same point, as often as it goes | `results/rate-RUN/rate.csv`, its rounds with 16 pages |
 | A fuzzer finds a bug of the Linux kernel again | `results/fuzz-film-RUN/` or `results/fuzz-linux-RUN/`: the recordings, `bugs.csv` and `campaign.csv` |
 | How it is known to be right | `results/linux-RUN/`, `results/suite-RUN/`, `results/machine-load-RUN/` |
 
@@ -28,8 +28,10 @@ What is not shown as it ran:
 
 - Side by side means one after the other on one runner, drawn together. The rate
   run took the two ways and the numbers of pages by turns; the film puts the
-  rounds of one way and one number of pages one after the other, each as long
-  as it took.
+  rounds of one way with 16 pages one after the other, each as long as it took.
+- The line with the points under the shop's terminal is drawn. It follows the
+  recording: a point stands there once `vx point wait` has said so, and the
+  machine moves when `vx machine rewind` has answered.
 - The picture is held where a caption needs longer to be read than the recording
   lasts. The times on the picture are those of the recording.
 - In the scene with the wiped disk the seconds in which the VMM ends and its
