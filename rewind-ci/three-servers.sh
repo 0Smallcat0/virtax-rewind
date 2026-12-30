@@ -78,8 +78,14 @@ boot() {
         # explicitly so that its name is free for the new namespace.
         ip link del "to-$node"
         ip netns del "$node"
-        # Lose the kernel's memory of this worker too.
-        rmmod "virtax_${node#worker-}"
+        # Lose the kernel's memory of this worker too. The last reference
+        # can outlive the cgroup briefly, as in module.sh. Never force it.
+        local module=virtax_${node#worker-}
+        for _ in $(seq 100); do
+            if rmmod "$module"; then break; fi
+            sleep .1
+        done
+        [ ! -d "/sys/module/$module" ] || { echo "$module is still held"; exit 1; }
     fi
     insmod "$base/$node/module.ko"
     udevadm settle
