@@ -529,7 +529,7 @@ impl Kernel {
         out.truncate(usize::try_from(attr.size_out).expect("a packet size"));
         let trace = self.array::<Trace>(names::TRACE).get(&0, 0).expect("trace");
         Ok(Run {
-            action: i32::try_from(attr.retval).expect("a TC action"),
+            action: attr.retval.cast_signed(),
             packet: out,
             trace,
         })
@@ -4402,13 +4402,59 @@ impl Watched {
         segment
     }
 
+    /// With `own` and `other` as the timestamps Linux puts on it, and its
+    /// checksum.
+    fn timed(
+        ends: (Address, Address),
+        mut segment: Vec<u8>,
+        own: u32,
+        other: u32,
+    ) -> Vec<u8> {
+        let mut options = vec![1, 1, 8, 10];
+        options.extend_from_slice(&own.to_be_bytes());
+        options.extend_from_slice(&other.to_be_bytes());
+        segment.splice(20..20, options);
+        segment[12] = 0x80;
+        segment[16..18].copy_from_slice(&[0, 0]);
+        let sum = !segment_sum(ends, &segment);
+        segment[16..18].copy_from_slice(&sum.to_be_bytes());
+        segment
+    }
+
+    /// An acknowledgement of the caller's that says it saw the machine's clock
+    /// at `saw`.
+    fn caller_saw(&mut self, seq: u32, ack: u32, saw: u32) {
+        let plain = Self::numbered((NODE_PORT, MACHINE_PORT), ACK, seq, ack, b"");
+        self.enters(&Self::timed((OUTSIDE, SENDER), plain, 77, saw));
+    }
+
+    /// What the caller sees as the machine's clock on a packet the machine
+    /// sends at `own`.
+    fn shows(&mut self, own: u32, flags: u8, seq: u32, ack: u32, payload: &[u8]) -> u32 {
+        let plain = Self::numbered((MACHINE_PORT, NODE_PORT), flags, seq, ack, payload);
+        let segment = Self::timed((SENDER, OUTSIDE), plain, own, 77);
+        let packet = from_machine(SENDER, OUTSIDE, protocol::TCP, &segment);
+        let run = self.passes(Program::TcpFromMachine, &packet);
+        assert_eq!(run.action, NEXT);
+        let clock: [u8; 4] = run.packet[58..62].try_into().expect("four bytes");
+        let mut want = packet;
+        want[50..52].copy_from_slice(&run.packet[50..52]);
+        want[58..62].copy_from_slice(&clock);
+        assert_eq!(run.packet, want, "nothing else of it is changed");
+        assert_eq!(segment_sum((SENDER, OUTSIDE), &run.packet[34..]), 0xffff);
+        u32::from_be_bytes(clock)
+    }
+
     fn caller(&mut self, flags: u8, seq: u32, ack: u32, payload: &[u8]) {
-        let segment = Self::numbered((NODE_PORT, MACHINE_PORT), flags, seq, ack, payload);
+        self.enters(&Self::numbered((NODE_PORT, MACHINE_PORT), flags, seq, ack, payload));
+    }
+
+    fn enters(&mut self, segment: &[u8]) {
         let packet = frame(
             hardware(SENDER),
             hardware(GATEWAY),
             ETHERNET_IPV4,
-            &ipv4(OUTSIDE, SENDER, protocol::TCP, &segment),
+            &ipv4(OUTSIDE, SENDER, protocol::TCP, segment),
         );
         let run = self.passes(Program::TcpToMachine, &packet);
         assert_eq!(run.action, NEXT);
@@ -4587,9 +4633,7 @@ fn what_a_machine_sends_on_an_ended_connection_comes_back_as_its_reset() {
     assert_eq!(reset[30..34], SENDER);
     assert_eq!(reset[34..50], want[..16]);
     assert_eq!(summed(&reset[14..34]), 0xffff);
-    let mut covered = [&OUTSIDE[..], &SENDER[..], &[0, protocol::TCP, 0, 20]].concat();
-    covered.extend_from_slice(&reset[34..]);
-    assert_eq!(summed(&covered), 0xffff);
+    assert_eq!(segment_sum((OUTSIDE, SENDER), &reset[34..]), 0xffff);
 
     // Its own reset leaves, and new packets of the caller change nothing.
     tap.machine_says(RST, 4000, 0, b"");
@@ -4600,6 +4644,59 @@ fn what_a_machine_sends_on_an_ended_connection_comes_back_as_its_reset() {
     tap.opens();
     tap.machine_says(ACK | PSH, 5001, 1001, b"told");
     assert_eq!(tap.known().flags & tcp_flow::RESETTING, 0);
+}
+
+#[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
+fn a_caller_never_sees_the_clock_of_a_machine_go_back() {
+    let mut tap = Watched::new();
+    tap.opens();
+    assert_eq!(tap.shows(1_000, ACK | PSH, 5001, 1001, b"told"), 1_000);
+    let used = tap.known();
+    // An answer to a keepalive, and what the caller says it saw.
+    assert_eq!(tap.shows(7_000, ACK, 5005, 1001, b""), 7_000);
+    tap.caller_saw(1001, 5005, 7_100);
+    assert_eq!(tap.known().moved_ns, used.moved_ns);
+
+    // The machine is back at a point it had at 1,500, and says something.
+    assert_eq!(tap.shows(1_600, ACK, 5005, 1001, b""), 7_100);
+    assert_eq!(tap.shows(1_700, ACK | PSH, 5005, 1001, b"odd"), 7_100);
+    assert_eq!(tap.shows(7_101, ACK | PSH, 5008, 1001, b"on"), 7_101);
+    // The clock goes round.
+    tap.caller_saw(1001, 5010, 0x8000_0000);
+    tap.caller_saw(1001, 5010, u32::MAX);
+    assert_eq!(tap.shows(u32::MAX - 5, ACK, 5010, 1001, b""), u32::MAX);
+    assert_eq!(tap.shows(3, ACK, 5010, 1001, b""), 3);
+}
+
+#[test]
+#[ignore = "needs CAP_BPF: ./check runs it with sudo"]
+fn a_probe_on_a_connection_older_than_the_watch_tells_the_clock_and_no_move() {
+    for by_machine in [true, false] {
+        let mut tap = Watched::new();
+        if by_machine {
+            assert_eq!(tap.shows(7_000, ACK, 5000, 1001, b""), 7_000);
+        }
+        tap.caller_saw(1000, 5001, 7_000);
+        assert_eq!(tap.shows(7_000, ACK, 5001, 1001, b""), 7_000);
+        let known = tap.known();
+        assert_eq!((known.began_ns, known.moved_ns, known.flags), (0, 0, 0));
+        assert_eq!(tap.shows(1_600, ACK, 5001, 1001, b""), 7_000);
+        assert_eq!(tap.known().moved_ns, 0);
+
+        // The numbers are what a reset is told by: none is one too low.
+        assert_eq!((known.machine.ack, known.caller.ack), (1001, 5001));
+        tap.caller(ACK | PSH, 1001, 5001, b"ask");
+        assert!(tap.known().moved_ns > 0);
+    }
+}
+
+/// The ones' complement sum of a TCP segment between `ends`: all ones when
+/// its checksum is right.
+fn segment_sum(ends: (Address, Address), segment: &[u8]) -> u16 {
+    let length = u16::try_from(segment.len()).expect("a short one").to_be_bytes();
+    let covered = [&ends.0[..], &ends.1[..], &[0, protocol::TCP], &length[..], segment].concat();
+    summed(&covered)
 }
 
 /// The ones' complement sum of `bytes`, their checksum with them: all ones

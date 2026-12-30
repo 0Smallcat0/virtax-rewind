@@ -313,7 +313,9 @@ pub struct TcpFlow {
     pub machine: TcpEnd,
     pub caller: TcpEnd,
     pub flags: u32,
-    pub _pad: u32,
+    /// The machine's clock as the caller last saw it, by the timestamps of
+    /// TCP; 0 when it has seen none.
+    pub clock: u32,
 }
 
 pub mod tcp_end {

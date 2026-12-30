@@ -185,8 +185,16 @@ MUTATIONS = {
     # A keepalive counts as use of a connection from before the first point.
     "tcp-probes": (
         "worker/ebpf/src/tcp_rewind.rs",
-        "    if p.is_rst || !p.advances {\n",
-        "    if p.is_rst {\n",
+        "        moved_ns: if p.advances { at } else { 0 },\n",
+        "        moved_ns: at,\n",
+        "machine-tcp-cases",
+        "FAILED: cases: .*keepalives",
+    ),
+    # The caller sees the clock of a machine that went back.
+    "tcp-clock": (
+        "worker/ebpf/src/tcp_rewind.rs",
+        "    if shown == own {\n",
+        "    if shown == own || own != 0 {\n",
         "machine-tcp-cases",
         "FAILED: cases: .*keepalives",
     ),

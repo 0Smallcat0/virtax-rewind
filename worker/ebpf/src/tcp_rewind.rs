@@ -61,7 +61,25 @@ struct Parsed {
     is_rst: bool,
     is_fin: bool,
     has_ack: bool,
+    clocks: Option<Clocks>,
 }
+
+/// The timestamps of a packet, where Linux puts them on all but a SYN: the
+/// first of the options, after two that say nothing.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Clocks {
+    kind: [u8; 4],
+    /// The sender's.
+    own: [u8; 4],
+    /// The receiver's, as the sender last saw it.
+    other: [u8; 4],
+}
+
+const CLOCKS: [u8; 4] = [1, 1, 8, 10];
+const CHECKSUM: usize = 16;
+const OPTIONS: usize = 20;
+const OWN_CLOCK: usize = OPTIONS + 4;
 
 #[inline(always)]
 fn parse(ctx: &TcContext) -> Option<Parsed> {
@@ -104,6 +122,11 @@ fn parse(ctx: &TcContext) -> Option<Parsed> {
     let is_syn_only = (tcp.flags & (tcp::SYN | tcp::ACK)) == tcp::SYN;
     let is_rst = tcp.flags & tcp::RST != 0;
     let has_ack = tcp.flags & tcp::ACK != 0;
+    let clocks = if tcp_hdr >= OPTIONS + size_of::<Clocks>() {
+        (ctx.load::<Clocks>(ETHERNET + ip_hdr + OPTIONS).ok()).filter(|clocks| clocks.kind == CLOCKS)
+    } else {
+        None
+    };
     Some(Parsed {
         ip,
         tcp,
@@ -116,6 +139,7 @@ fn parse(ctx: &TcContext) -> Option<Parsed> {
         is_rst,
         is_fin: fin != 0,
         has_ack,
+        clocks,
     })
 }
 
@@ -167,8 +191,40 @@ pub fn from_machine(ctx: TcContext) -> i32 {
             TC_ACT_SHOT
         };
     }
+    keeps_clock(&ctx, flow, &p);
     seen(&key, flow, &p, Sender::Machine);
     TCX_NEXT
+}
+
+/// A machine that went back has its clock of then, and TCP drops what comes
+/// with an earlier time than it has seen on that connection. The caller may
+/// have seen a later one though nothing was sent since the point, on the
+/// answer to a keepalive: until the machine's clock is past that, its packets
+/// carry the time the caller saw last.
+#[inline(always)]
+fn keeps_clock(ctx: &TcContext, flow: *mut TcpFlow, p: &Parsed) {
+    let Some(clocks) = p.clocks else {
+        return;
+    };
+    let own = u32::from_be_bytes(clocks.own);
+    // SAFETY: flow is the map's value for this packet's connection, valid for the program's run; four bytes are read and written whole.
+    let shown = unsafe { (*flow).clock };
+    if shown == 0 || seq_gt(own, shown) {
+        // SAFETY: as above.
+        unsafe { (*flow).clock = own };
+        return;
+    }
+    if shown == own {
+        return;
+    }
+    let segment = ETHERNET + p.ip_hdr;
+    let shown = shown.to_be_bytes();
+    let (from, to) = (u32::from_ne_bytes(clocks.own), u32::from_ne_bytes(shown));
+    // A packet with one of the two changed only has a wrong checksum: it is
+    // lost, as one with the earlier time is.
+    if (ctx.l4_csum_replace(segment + CHECKSUM, from.into(), to.into(), 4)).is_ok() {
+        let _ = ctx.store(segment + OWN_CLOCK, &shown, 0);
+    }
 }
 
 /// Runs at TC egress (Order::Last) of a watched tap, on what enters the
@@ -185,26 +241,50 @@ pub fn to_machine(ctx: TcContext) -> i32 {
         tap: packet::fields(&ctx).ifindex,
     };
     match maps::tcp_flow(&key) {
-        Some(flow) => seen(&key, flow, &p, Sender::Caller),
+        Some(flow) => {
+            saw_clock(flow, &p);
+            seen(&key, flow, &p, Sender::Caller);
+        }
         None => opened(&key, &p, Sender::Caller),
     }
     TCX_NEXT
 }
 
+/// The caller says itself which time of the machine it saw last.
+#[inline(always)]
+fn saw_clock(flow: *mut TcpFlow, p: &Parsed) {
+    let Some(clocks) = p.clocks else {
+        return;
+    };
+    let saw = u32::from_be_bytes(clocks.other);
+    // SAFETY: as in keeps_clock.
+    unsafe {
+        let shown = (*flow).clock;
+        if p.has_ack && saw != 0 && (shown == 0 || seq_gt(saw, shown)) {
+            (*flow).clock = saw;
+        }
+    }
+}
+
 /// The first packet seen of a connection. One opened before the tap was
-/// watched is noted once something new is sent on it: until then every point
-/// has it as it is, however often its ends probe each other.
+/// watched has not moved until something new is sent on it: until then every
+/// point has it as it is, however often its ends probe each other. What a
+/// probe tells is the clock the caller saw.
 #[inline(always)]
 fn opened(key: &TcpFlowKey, p: &Parsed, from: Sender) {
-    if p.is_rst || !p.advances {
+    if p.is_rst || !(p.advances || p.clocks.is_some()) {
         return;
     }
     let at = now();
     let mut end = TcpEnd {
-        seq: p.seq_end,
+        seq: 0,
         ack: 0,
-        flags: tcp_end::SENT,
+        flags: 0,
     };
+    if p.advances {
+        end.seq = p.seq_end;
+        end.flags = tcp_end::SENT;
+    }
     if p.has_ack {
         end.ack = p.ack;
         end.flags |= tcp_end::ACKED;
@@ -223,11 +303,15 @@ fn opened(key: &TcpFlowKey, p: &Parsed, from: Sender) {
     };
     let flow = TcpFlow {
         began_ns: if p.is_syn_only { at } else { 0 },
-        moved_ns: at,
+        moved_ns: if p.advances { at } else { 0 },
         machine,
         caller,
         flags: if p.is_syn_only { tcp_flow::SAW_SYN } else { 0 },
-        _pad: 0,
+        clock: match (p.clocks, from) {
+            (Some(clocks), Sender::Machine) => u32::from_be_bytes(clocks.own),
+            (Some(clocks), Sender::Caller) if p.has_ack => u32::from_be_bytes(clocks.other),
+            _ => 0,
+        },
     };
     maps::tcp_flow_insert(key, &flow);
 }
@@ -277,7 +361,7 @@ fn seen(key: &TcpFlowKey, flow: *mut TcpFlow, p: &Parsed, from: Sender) {
                 true => tcp_flow::SAW_SYN | tcp_flow::OLDER,
                 false => tcp_flow::SAW_SYN,
             },
-            _pad: 0,
+            clock: 0,
         };
         // SAFETY: as above.
         unsafe { *flow = fresh };
@@ -306,8 +390,10 @@ fn seen(key: &TcpFlowKey, flow: *mut TcpFlow, p: &Parsed, from: Sender) {
         end.ack = p.ack;
         end.flags |= tcp_end::ACKED;
         // What the machine takes only now, a point taken before does not have,
-        // though it was sent before.
-        moved |= matches!(from, Sender::Machine);
+        // though it was sent before. The first number it says of a connection
+        // nothing was sent on is none of that.
+        moved |= matches!(from, Sender::Machine)
+            && (mine.flags & tcp_end::ACKED != 0 || theirs.flags & tcp_end::SENT != 0);
     }
     if p.is_fin {
         end.flags |= tcp_end::FIN;

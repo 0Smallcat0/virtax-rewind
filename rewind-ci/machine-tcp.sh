@@ -191,6 +191,12 @@ req_ok priv '{"op":"use","name":"priv_pg","sql":"SELECT val FROM items"}'
 # Also exercise loopback BEFORE rewind
 inside 'printf "LOOPBACK\n" | nc -w 2 127.0.0.1 8082 | grep -q "^LOOPBACK_OK"' || fail "loopback before rewind"
 
+# The guest holds all 12 now, by the same count that must find none afterwards.
+held=0
+for p in "${BURST_PORTS[@]}"; do held=$((held + $(guest_has_port "$p"))); done
+[ "$held" -eq 12 ] || fail "before the rewind the guest holds $held of the 12 burst connections"
+echo "before the rewind: the guest holds all 12 burst connections"
+
 pub_cmd '{"op":"mark_t0"}'
 PUB_T0=$(jq -r .t0_ms <<<"$REPLY")
 priv_cmd '{"op":"mark_t0"}'

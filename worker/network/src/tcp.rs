@@ -493,7 +493,7 @@ mod tests {
                 flags: both,
             },
             flags,
-            _pad: 0,
+            clock: 0,
         }
     }
 

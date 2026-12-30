@@ -3,7 +3,8 @@
 # plain. Each case runs whether or not another one failed:
 #
 #   keepalives  a connection opened before the first point lives on though both
-#               of its ends probe each other every second
+#               of its ends probe each other every second, and the other end
+#               has seen a later clock of the machine than the point's
 #   between     a machine that goes to one point and then to a later one ends
 #               the connections the later one has and the caller no longer has
 #   outward     of two connections the machine opened itself, the used one is
@@ -117,6 +118,9 @@ between() {
 }
 
 outward() {
+    # Docker, which the runner has, lets nothing pass the host but its own.
+    sudo iptables -I FORWARD -i out0 -j ACCEPT
+    sudo iptables -I FORWARD -o out0 -j ACCEPT
     opens dials || return
     does "{\"op\":\"listen\",\"name\":\"used\",\"host\":\"$OUTSIDE\",\"port\":7001}" &&
         does "{\"op\":\"listen\",\"name\":\"idle\",\"host\":\"$OUTSIDE\",\"port\":7002}" || return
