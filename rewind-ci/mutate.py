@@ -198,6 +198,14 @@ MUTATIONS = {
         "machine-tcp-cases",
         "FAILED: cases: .*keepalives",
     ),
+    # What a machine that went back sends again counts as new.
+    "tcp-again": (
+        "worker/ebpf/src/tcp_rewind.rs",
+        "        && !arrived\n",
+        "        && (!arrived || seq_gt(p.seq_end, p.seq))\n",
+        "machine-tcp-cases",
+        "FAILED: cases: .*keepalives",
+    ),
     # The programs stay on the device of a machine without a point.
     "tcp-watch": (
         "worker/bin/src/work/rewind/tcp.rs",
