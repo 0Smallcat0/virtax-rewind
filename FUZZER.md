@@ -249,9 +249,10 @@ one of the first three times.
 **Five bugs in current lwIP.** [One run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52389663011) on commit
 [`af676ca4fc19`](https://github.com/lwip-tcpip/lwip/commit/af676ca4fc19) had three
 seeds of 4 hours each and 60,362,752 inputs. It kept 22 crashes at 8 places in the
-code, and they come from five bugs. The maintainers got the cause and a patch for
-each on 30 December 2026. The details are held back here because the bugs are not
-mended yet.
+code, and they come from five bugs. Four have no public report, and one has been
+open since 2019. The maintainers got the cause and a patch for each on
+30 December 2026. The details are held back here because the bugs are not mended
+yet.
 
 **Where nothing was found.** On the same Linux, each row is campaigns that ended
 without a crash or a hang, one processor each and always rewinding. All the runs
