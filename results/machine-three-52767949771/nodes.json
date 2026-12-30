@@ -1,0 +1,44 @@
+{
+  "controls": [
+    {
+      "at": "192.0.2.1",
+      "kind": "control",
+      "name": "ctl-0"
+    }
+  ],
+  "leader": "ctl-0",
+  "members": [
+    {
+      "architecture": "x86-64",
+      "at": "192.0.2.2",
+      "health": "alive",
+      "kind": "ingress",
+      "membership": "serving",
+      "name": "ingress-0"
+    },
+    {
+      "at": "192.0.2.11",
+      "has": {
+        "architecture": "x86-64"
+      },
+      "health": "alive",
+      "kind": "worker",
+      "membership": "serving",
+      "memoryGiven": 0,
+      "name": "worker-a",
+      "placement": "included"
+    },
+    {
+      "at": "192.0.2.12",
+      "has": {
+        "architecture": "x86-64"
+      },
+      "health": "alive",
+      "kind": "worker",
+      "membership": "serving",
+      "memoryGiven": 0,
+      "name": "worker-b",
+      "placement": "included"
+    }
+  ]
+}

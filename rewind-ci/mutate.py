@@ -9,6 +9,14 @@ import sys
 VMM = "worker/vmm/src/vm/rewind.rs"
 # name: file, what is replaced (it must stand there exactly once), by what (and so on), the proof, its words
 MUTATIONS = {
+    "three-disk": (
+        "worker/bin/src/work/rewind.rs",
+        "        for (at, disk) in back.disks.iter().enumerate() {\n",
+        '        if self.shared.node().to_string() == "worker-b" { return Ok(()); }\n'
+        "        for (at, disk) in back.disks.iter().enumerate() {\n",
+        "machine-three",
+        "FAILED: 1-moved: not P1",
+    ),
     "disk": (
         "worker/storage/src/engine/engine.rs",
         "        if layer.written() || below != Below::Next || !aside.is_empty() {\n",
