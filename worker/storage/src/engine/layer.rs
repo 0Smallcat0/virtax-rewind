@@ -89,6 +89,10 @@ pub struct Layer {
     /// An end of the log with the record in it that says what is under this
     /// layer, if that is not the next one: 0 while it is.
     went_back: std::sync::atomic::AtomicU64,
+    /// The log's end with the record of a rewind in it, from that rewind on
+    /// until a checkpoint past it has the segments it hides given back; else
+    /// 0. A rewind in between leaves it as it is (see `hidden_by_rewind`).
+    hidden_until: std::sync::atomic::AtomicU64,
     spent: [std::sync::atomic::AtomicU64; 4],
     throttled: std::sync::atomic::AtomicBool,
     /// Whether the push waits for the pool to grant the log a segment.
@@ -853,6 +857,7 @@ impl Layer {
             last_read: std::sync::atomic::AtomicU64::new(now_ms()),
             written: std::sync::atomic::AtomicU64::new(0),
             went_back: std::sync::atomic::AtomicU64::new(went_back),
+            hidden_until: std::sync::atomic::AtomicU64::new(0),
             spent: Default::default(),
             throttled: std::sync::atomic::AtomicBool::new(false),
             starved: std::sync::atomic::AtomicBool::new(false),
@@ -1568,10 +1573,62 @@ impl Layer {
             )
         };
         let bound = bound_segments(reached, segment, LOG_BOUND_PERCENT);
-        let kept = newest.map_or(0, |(at, reached)| {
+        let kept = newest.map_or_else(BTreeSet::new, |(at, reached)| {
             self.kept_unreached(self.store.ordinal(at), &live, &reached)
         });
-        THROTTLE && held.saturating_sub(kept) > bound + checkpoints
+        let hidden = self.hidden_by_rewind(log, unplaced > 0, &live, &kept);
+        THROTTLE && held.saturating_sub(kept.len() as u64 + hidden) > bound + checkpoints
+    }
+
+    /// The segments of the log that a rewind hid whole and that no checkpoint
+    /// has had given back yet, but those among `kept`; `unplaced` says whether
+    /// the unpushed tail's segments with no place are counted as held. They do
+    /// not count toward the log's bound: the map reaches next to nothing right
+    /// after a rewind, and the machine's writes would wait, and with them its
+    /// next rewind, until the pool has all that nobody reads any more. Only
+    /// what one rewind hid is left out until it is given back, so that a
+    /// machine that writes and goes back on end stays bounded too.
+    fn hidden_by_rewind(
+        &self,
+        log: &Log,
+        unplaced: bool,
+        live: &BTreeSet<u32>,
+        kept: &BTreeSet<u32>,
+    ) -> u64 {
+        let until = self.hidden_until();
+        if until == 0 {
+            return 0;
+        }
+        let placed: BTreeSet<u32> = self.store.placed().into_iter().collect();
+        let tail = (unplaced && log.pushed < log.end).then(|| self.store.ordinal(log.pushed));
+        (0..self.store.ordinal(until - 1))
+            .filter(|ordinal| {
+                !live.contains(ordinal)
+                    && !kept.contains(ordinal)
+                    && (placed.contains(ordinal) || tail.is_some_and(|tail| *ordinal >= tail))
+            })
+            .count() as u64
+    }
+
+    fn hidden_until(&self) -> u64 {
+        self.hidden_until.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// What a rewind hid counts again once a checkpoint past its record is
+    /// written, behind which it has been given back.
+    fn hidden_given_back(&self) {
+        let until = self.hidden_until();
+        let newest = self
+            .checkpoints()
+            .refs
+            .iter()
+            .flatten()
+            .map(|refs| refs.at)
+            .max();
+        if until > 0 && newest.is_some_and(|at| at >= until) {
+            self.hidden_until
+                .store(0, std::sync::atomic::Ordering::Release);
+        }
     }
 
     /// The segments of the log before the newest checkpoint, at `before`,
@@ -1580,9 +1637,14 @@ impl Layer {
     /// bound, so that keeping them never makes the guest's writes wait.
     /// The newest checkpoint's own segments (`reached`) are never given
     /// back, and are not counted here either.
-    fn kept_unreached(&self, before: u32, live: &BTreeSet<u32>, reached: &BTreeSet<u32>) -> u64 {
+    fn kept_unreached(
+        &self,
+        before: u32,
+        live: &BTreeSet<u32>,
+        reached: &BTreeSet<u32>,
+    ) -> BTreeSet<u32> {
         let Some(from) = self.kept_from(before) else {
-            return 0;
+            return BTreeSet::new();
         };
         let given_back = self.given_back().clone();
         (from..before)
@@ -1593,7 +1655,7 @@ impl Layer {
                     && (self.store.has_ordinal(*ordinal).unwrap_or(true)
                         || self.store.place(*ordinal).is_some())
             })
-            .count() as u64
+            .collect()
     }
 
     /// The segments of the log between `pushed` and `end` that have no place
@@ -1717,6 +1779,7 @@ impl Layer {
                     .unwrap_or_default()
             };
             self.kept_unreached(self.store.ordinal(at), &reaching, &reached)
+                .len() as u64
         });
         let unreached = {
             let before = self.store.ordinal(pushed);
@@ -1967,10 +2030,9 @@ impl Layer {
         // A write whose session has ended while it waited behind the bound
         // waits no more, and is not appended, as one that waited for room.
         let mut ended_behind_bound = false;
-        // A rewind's record does not wait behind the bound. The machine is held
-        // still for it, and it is what takes the log over: right after a rewind
-        // the map reaches next to nothing, until a checkpoint gives the segments
-        // it hides back. It still waits for room, as every write does.
+        // A rewind's record does not wait behind the bound: the machine is held
+        // still for it, and it hides most of what the log is over it with. It
+        // still waits for room, as every write does.
         let goes_back = writes
             .iter()
             .any(|write| matches!(write, Write::Back { .. }));
@@ -2058,6 +2120,19 @@ impl Layer {
             let appended = self.append_locked(&mut log, &all);
             if others_wait && appended.is_ok() {
                 self.rebase_making(log.end, "the guest wrote while a write waits");
+            }
+            if goes_back && appended.is_ok() {
+                let _ = self.hidden_until.compare_exchange(
+                    0,
+                    log.end,
+                    std::sync::atomic::Ordering::AcqRel,
+                    std::sync::atomic::Ordering::Acquire,
+                );
+                // Of what made writes wait, the rewind hid the most.
+                self.throttled.store(
+                    self.over_bound_at(&log),
+                    std::sync::atomic::Ordering::Release,
+                );
             }
             self.written.fetch_add(
                 log.end.saturating_sub(before),
@@ -3701,7 +3776,10 @@ pub(super) fn checkpoint_turn(shared: &Arc<Shared>, layer: &Arc<Layer>, pushed: 
         // While the pool is short, what a checkpoint frees is the room the
         // guest's writes wait for, and what repays a loan: due at once.
         // So is one that repays what the layer was lent.
-        let short = layer.is_short() || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0;
+        // And one behind which what a rewind hid is given back.
+        let short = layer.is_short()
+            || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0
+            || layer.hidden_until() > 0;
         // Where a pool's store holds a name to a count of writings in a
         // window, the writing waits until it asks after the last, deferred
         // to the first look after, never dropped (a short or owing layer
@@ -3928,8 +4006,9 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                     return;
                 }
                 let throttled = layer.throttled.load(std::sync::atomic::Ordering::Acquire);
-                let short =
-                    layer.is_short() || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0;
+                let short = layer.is_short()
+                    || layer.owed.load(std::sync::atomic::Ordering::Acquire) > 0
+                    || layer.hidden_until() > 0;
                 // A checkpoint held back by the pools' least time apart is
                 // asked for again at each idle look until it is taken, the
                 // look no later than when the time apart has passed.
@@ -3955,6 +4034,7 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                     drop(log);
                     checkpoint(shared, layer, pushed);
                     give_back(shared, layer);
+                    layer.hidden_given_back();
                     layer.judge();
                     room_for_waiting(shared, layer);
                     log = layer.log();
@@ -4067,6 +4147,7 @@ pub fn push(shared: &Arc<Shared>, layer: &Arc<Layer>) {
                 layer.spend(1, started);
                 let started = Instant::now();
                 give_back(shared, layer);
+                layer.hidden_given_back();
                 layer.judge();
                 layer.spend(2, started);
 

@@ -10556,12 +10556,28 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
     model.check(&copy);
 }
 
+/// Writes to `disk` over and over until the log is over its bound, with the
+/// pool's writes held.
+fn write_until_throttled(engine: &Engine, disk: &Disk, model: &mut Model) {
+    let since = Instant::now();
+    let mut round = 0u64;
+    while !stats(engine, "v-0").throttled {
+        assert!(
+            since.elapsed() < Duration::from_secs(60),
+            "the log comes over its bound: {:?}",
+            stats(engine, "v-0")
+        );
+        model.write(disk, (round % 16) * MIB, &pattern(round + 1, MIB as usize));
+        round += 1;
+    }
+}
+
 /// While the log is over its bound the guest's writes wait, and a rewind does
-/// not: the machine is held still for it. So a second rewind goes at once after
-/// one that took much back, which leaves the log over its bound until the pool
-/// has the record.
+/// not: the machine is held still for it. What the rewind hid does not count
+/// toward the bound until it is given back, so a guest's write right after it
+/// does not wait either, nor the next rewind.
 #[test]
-fn a_rewind_does_not_wait_while_the_log_is_over_its_bound() {
+fn neither_a_rewind_nor_the_write_after_it_waits_for_what_the_rewind_hid() {
     let place = Place::small();
     let size = 32 * MIB;
     let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
@@ -10571,33 +10587,75 @@ fn a_rewind_does_not_wait_while_the_log_is_over_its_bound() {
     let gated = Arc::new(WritesHeld::new(place.base()));
     let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
     let disk = engine.warm(&volume).expect("warm");
-    let mut model = Model::new(size);
-    let since = Instant::now();
-    let mut round = 0u64;
-    while !stats(&engine, "v-0").throttled {
-        assert!(
-            since.elapsed() < Duration::from_secs(60),
-            "the log comes over its bound: {:?}",
-            stats(&engine, "v-0")
-        );
-        model.write(&disk, (round % 16) * MIB, &pattern(round + 1, MIB as usize));
-        round += 1;
-    }
+    write_until_throttled(&engine, &disk, &mut Model::new(size));
     for again in 0..3 {
-        let before = stats(&engine, "v-0");
-        assert!(before.throttled, "a guest's write would wait: {before:?}");
         let asked = Instant::now();
         engine
             .rewind(&volume, &live, &RewindTo::Nothing)
             .expect("a rewind");
+        let mut model = Model::new(size);
+        model.check(&disk);
+        let after = stats(&engine, "v-0");
+        assert!(!after.throttled, "a guest's write would wait: {after:?}");
+        model.write(&disk, again * MIB, &pattern(again + 90, 4096));
+        model.check(&disk);
         let took = asked.elapsed();
         assert!(
             took < Duration::from_secs(1),
-            "rewind {again} took {took:?}"
+            "rewind {again} and a write took {took:?}"
         );
-        Model::new(size).check(&disk);
     }
     gated.let_go();
+    drop(disk);
+    let _ = engine.stop();
+}
+
+/// Only what one rewind hid is left out of the log's bound until the pool has
+/// it: a machine that writes and goes back again and again while the pool
+/// takes nothing has its writes wait in the end, and goes on once the pool
+/// takes them, with what was hidden given back.
+#[test]
+fn a_log_rewound_again_and_again_stays_bounded() {
+    let place = Place::small();
+    let size = 32 * MIB;
+    let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
+    place
+        .record
+        .put("v", size, &[], Some("v-0"), Some("worker-0"));
+    let gated = Arc::new(WritesHeld::new(place.base()));
+    let engine = place.worker_on("worker-0", Arc::clone(&gated) as Arc<dyn PoolIo>);
+    let disk = engine.warm(&volume).expect("warm");
+    write_until_throttled(&engine, &disk, &mut Model::new(size));
+    let filled = stats(&engine, "v-0").end;
+    engine
+        .rewind(&volume, &live, &RewindTo::Nothing)
+        .expect("a rewind");
+    write_until_throttled(&engine, &disk, &mut Model::new(size));
+    engine
+        .rewind(&volume, &live, &RewindTo::Nothing)
+        .expect("a second rewind, over the bound");
+    let over = stats(&engine, "v-0");
+    assert!(over.throttled, "the second one's still counts: {over:?}");
+    assert!(
+        over.end <= 3 * filled,
+        "the log grew past its bound, first throttled at {filled}: {over:?}"
+    );
+    gated.let_go();
+    let since = Instant::now();
+    loop {
+        let found = stats(&engine, "v-0");
+        if !found.throttled && found.unreached <= 2 {
+            break;
+        }
+        assert!(
+            since.elapsed() < Duration::from_secs(30),
+            "what the rewinds hid is given back: {found:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut model = Model::new(size);
+    model.write(&disk, 0, &pattern(77, MIB as usize));
+    model.check(&disk);
     drop(disk);
     let _ = engine.stop();
 }
