@@ -61,22 +61,23 @@ struct Parsed {
     is_rst: bool,
     is_fin: bool,
     has_ack: bool,
-    clocks: Option<Clocks>,
+    clocks: Clocks,
 }
 
 /// The timestamps of a packet, where Linux puts them on all but a SYN: the
-/// first of the options, after two that say nothing.
-#[repr(C)]
+/// first of the options, after two that say nothing. Always numbers, 0 where
+/// there are none: of an Option the compiler makes code the verifier refuses.
 #[derive(Clone, Copy)]
 struct Clocks {
-    kind: [u8; 4],
+    there: bool,
     /// The sender's.
-    own: [u8; 4],
+    own: u32,
     /// The receiver's, as the sender last saw it.
-    other: [u8; 4],
+    other: u32,
 }
 
-const CLOCKS: [u8; 4] = [1, 1, 8, 10];
+const CLOCKS: u32 = u32::from_ne_bytes([1, 1, 8, 10]);
+const CLOCKS_LEN: usize = 12;
 const CHECKSUM: usize = 16;
 const OPTIONS: usize = 20;
 const OWN_CLOCK: usize = OPTIONS + 4;
@@ -122,11 +123,21 @@ fn parse(ctx: &TcContext) -> Option<Parsed> {
     let is_syn_only = (tcp.flags & (tcp::SYN | tcp::ACK)) == tcp::SYN;
     let is_rst = tcp.flags & tcp::RST != 0;
     let has_ack = tcp.flags & tcp::ACK != 0;
-    let clocks = if tcp_hdr >= OPTIONS + size_of::<Clocks>() {
-        (ctx.load::<Clocks>(ETHERNET + ip_hdr + OPTIONS).ok()).filter(|clocks| clocks.kind == CLOCKS)
-    } else {
-        None
+    let mut clocks = Clocks {
+        there: false,
+        own: 0,
+        other: 0,
     };
+    if tcp_hdr >= OPTIONS + CLOCKS_LEN
+        && let Ok([kind, own, other]) = ctx.load::<[u32; 3]>(ETHERNET + ip_hdr + OPTIONS)
+        && kind == CLOCKS
+    {
+        clocks = Clocks {
+            there: true,
+            own: u32::from_be(own),
+            other: u32::from_be(other),
+        };
+    }
     Some(Parsed {
         ip,
         tcp,
@@ -203,10 +214,10 @@ pub fn from_machine(ctx: TcContext) -> i32 {
 /// carry the time the caller saw last.
 #[inline(always)]
 fn keeps_clock(ctx: &TcContext, flow: *mut TcpFlow, p: &Parsed) {
-    let Some(clocks) = p.clocks else {
+    if !p.clocks.there {
         return;
-    };
-    let own = u32::from_be_bytes(clocks.own);
+    }
+    let own = p.clocks.own;
     // SAFETY: flow is the map's value for this packet's connection, valid for the program's run; four bytes are read and written whole.
     let shown = unsafe { (*flow).clock };
     if shown == 0 || seq_gt(own, shown) {
@@ -218,12 +229,11 @@ fn keeps_clock(ctx: &TcContext, flow: *mut TcpFlow, p: &Parsed) {
         return;
     }
     let segment = ETHERNET + p.ip_hdr;
-    let shown = shown.to_be_bytes();
-    let (from, to) = (u32::from_ne_bytes(clocks.own), u32::from_ne_bytes(shown));
+    let (from, to) = (own.to_be(), shown.to_be());
     // A packet with one of the two changed only has a wrong checksum: it is
     // lost, as one with the earlier time is.
     if (ctx.l4_csum_replace(segment + CHECKSUM, from.into(), to.into(), 4)).is_ok() {
-        let _ = ctx.store(segment + OWN_CLOCK, &shown, 0);
+        let _ = ctx.store(segment + OWN_CLOCK, &to, 0);
     }
 }
 
@@ -253,14 +263,11 @@ pub fn to_machine(ctx: TcContext) -> i32 {
 /// The caller says itself which time of the machine it saw last.
 #[inline(always)]
 fn saw_clock(flow: *mut TcpFlow, p: &Parsed) {
-    let Some(clocks) = p.clocks else {
-        return;
-    };
-    let saw = u32::from_be_bytes(clocks.other);
+    let saw = p.clocks.other;
     // SAFETY: as in keeps_clock.
     unsafe {
         let shown = (*flow).clock;
-        if p.has_ack && saw != 0 && (shown == 0 || seq_gt(saw, shown)) {
+        if p.clocks.there && p.has_ack && saw != 0 && (shown == 0 || seq_gt(saw, shown)) {
             (*flow).clock = saw;
         }
     }
@@ -272,7 +279,7 @@ fn saw_clock(flow: *mut TcpFlow, p: &Parsed) {
 /// probe tells is the clock the caller saw.
 #[inline(always)]
 fn opened(key: &TcpFlowKey, p: &Parsed, from: Sender) {
-    if p.is_rst || !(p.advances || p.clocks.is_some()) {
+    if p.is_rst || !(p.advances || p.clocks.there) {
         return;
     }
     let at = now();
@@ -307,10 +314,10 @@ fn opened(key: &TcpFlowKey, p: &Parsed, from: Sender) {
         machine,
         caller,
         flags: if p.is_syn_only { tcp_flow::SAW_SYN } else { 0 },
-        clock: match (p.clocks, from) {
-            (Some(clocks), Sender::Machine) => u32::from_be_bytes(clocks.own),
-            (Some(clocks), Sender::Caller) if p.has_ack => u32::from_be_bytes(clocks.other),
-            _ => 0,
+        clock: match from {
+            Sender::Machine => p.clocks.own,
+            Sender::Caller if p.has_ack => p.clocks.other,
+            Sender::Caller => 0,
         },
     };
     maps::tcp_flow_insert(key, &flow);
