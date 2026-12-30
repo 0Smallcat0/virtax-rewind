@@ -147,6 +147,11 @@ impl Api {
         }
         let id = String::from(machine);
         let found = (state.table::<Machines>().get(&id)).ok_or_else(|| no_such_machine(machine))?;
+        // Its worker said the same: said once, whatever else keeps it here.
+        if (state.table::<Points>().get(&String::from(point))).is_none() {
+            let why = format!("no such point {point}");
+            return Err(not_rewound(machine, point, Left::Untouched, &why));
+        }
         if let Some(why) = not_now(&state, found) {
             return Err(untouched(&why));
         }

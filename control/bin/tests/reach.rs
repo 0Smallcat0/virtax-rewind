@@ -583,6 +583,11 @@ async fn files_and_the_console_reach_a_machine_through_its_worker() {
                 }),
                 "a failure says what is left of the machine"
             );
+            if point == "pnt_elsewhere" {
+                let said = failed.message();
+                assert_eq!(said.matches("no such point").count(), 1, "{said}");
+                assert!(said.ends_with("no such point pnt_elsewhere"), "{said}");
+            }
         }
 
         let not_given = |field: &str, refused: Status| {

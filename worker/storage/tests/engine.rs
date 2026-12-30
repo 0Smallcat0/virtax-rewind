@@ -10556,11 +10556,12 @@ fn a_rewound_volume_reads_as_it_did_when_its_live_layer_was_begun() {
     model.check(&copy);
 }
 
-/// A rewind whose record finds no room, as while the pool takes nothing, does
-/// not hold the machine still for as long as a write would wait: it is refused
-/// after a while with nothing changed, and says so. Once there is room it goes.
+/// While the log is over its bound the guest's writes wait, and a rewind does
+/// not: the machine is held still for it. So a second rewind goes at once after
+/// one that took much back, which leaves the log over its bound until the pool
+/// has the record.
 #[test]
-fn a_rewind_that_finds_no_room_is_refused_with_the_volume_as_it_was() {
+fn a_rewind_does_not_wait_while_the_log_is_over_its_bound() {
     let place = Place::small();
     let size = 32 * MIB;
     let (volume, live) = (VolumeName::from("v"), LayerName::from("v-0"));
@@ -10582,27 +10583,21 @@ fn a_rewind_that_finds_no_room_is_refused_with_the_volume_as_it_was() {
         model.write(&disk, (round % 16) * MIB, &pattern(round + 1, MIB as usize));
         round += 1;
     }
-    let before = stats(&engine, "v-0");
-    let asked = Instant::now();
-    let refused = engine
-        .rewind(&volume, &live, &RewindTo::Nothing)
-        .expect_err("there is no room for the record");
-    let waited = asked.elapsed();
-    assert!(
-        matches!(refused, NotRewound::Untouched(_)),
-        "it says that nothing changed: {refused:?}"
-    );
-    assert!(
-        (Duration::from_secs(4)..Duration::from_secs(10)).contains(&waited),
-        "refused after {waited:?}"
-    );
-    assert_eq!(stats(&engine, "v-0").end, before.end, "nothing is appended");
-    model.check(&disk);
+    for again in 0..3 {
+        let before = stats(&engine, "v-0");
+        assert!(before.throttled, "a guest's write would wait: {before:?}");
+        let asked = Instant::now();
+        engine
+            .rewind(&volume, &live, &RewindTo::Nothing)
+            .expect("a rewind");
+        let took = asked.elapsed();
+        assert!(
+            took < Duration::from_secs(1),
+            "rewind {again} took {took:?}"
+        );
+        Model::new(size).check(&disk);
+    }
     gated.let_go();
-    engine
-        .rewind(&volume, &live, &RewindTo::Nothing)
-        .expect("there is room again");
-    Model::new(size).check(&disk);
     drop(disk);
     let _ = engine.stop();
 }

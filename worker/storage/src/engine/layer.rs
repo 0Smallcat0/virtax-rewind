@@ -1967,7 +1967,15 @@ impl Layer {
         // A write whose session has ended while it waited behind the bound
         // waits no more, and is not appended, as one that waited for room.
         let mut ended_behind_bound = false;
-        while self.throttled.load(std::sync::atomic::Ordering::Acquire)
+        // A rewind's record does not wait behind the bound. The machine is held
+        // still for it, and it is what takes the log over: right after a rewind
+        // the map reaches next to nothing, until a checkpoint gives the segments
+        // it hides back. It still waits for room, as every write does.
+        let goes_back = writes
+            .iter()
+            .any(|write| matches!(write, Write::Back { .. }));
+        while !goes_back
+            && self.throttled.load(std::sync::atomic::Ordering::Acquire)
             && log.phase == Phase::Live
             && !log.dropped
         {
