@@ -263,6 +263,52 @@ fn layers_merged_over_a_point_are_gone_back_past_and_one_merged_itself_is_refuse
     forgotten(&control, frozen.iter().rev());
 }
 
+/// As a machine with many points goes back to an early one: every point wrote a
+/// little, and one of them a lot. It prints how long that takes, past two
+/// layers and past fifty.
+#[test]
+#[ignore = "needs root and the host module loaded"]
+fn going_back_past_many_layers_reads_as_the_point() {
+    const PAGES: u64 = 40_000;
+    let run = std::process::id();
+    let control = crate::common::open().unwrap();
+    let mut took = Vec::new();
+    for over in [2u64, 50] {
+        let name = format!("back-past-{over}-{run}");
+        let (mut region, mapping) = mapped(&control, PAGES, &[], &name);
+        mapping.write(7, 1);
+        region = freeze(&control, &region);
+        let point = frozen_layer(&region);
+        let mut frozen = vec![point.clone()];
+        for index in (0..PAGES).step_by(2) {
+            mapping.write(index, 2);
+        }
+        for layer in 0..over {
+            for index in 0..32 {
+                mapping.write((layer * 977 + index * 1009) % PAGES, 3);
+            }
+            region = freeze(&control, &region);
+            frozen.push(frozen_layer(&region));
+        }
+        let start = std::time::Instant::now();
+        let laid = mapping.memory.back(&point).unwrap().unwrap();
+        let time = start.elapsed();
+        assert!(laid >= PAGES / 2, "{laid} pages");
+        for index in 0..PAGES {
+            let byte = if index == 7 { 1 } else { 0 };
+            assert_eq!(mapping.page(index)[100], byte, "page {index}");
+        }
+        println!("virtax-try: back past {over} layers, {laid} pages in {time:?}");
+        took.push(time);
+        removed(&control, vec![(region, mapping)]);
+        forgotten(&control, frozen.iter().rev());
+    }
+    println!(
+        "virtax-try: past fifty layers it takes {:.1} times as long as past two",
+        took[1].as_secs_f64() / took[0].as_secs_f64()
+    );
+}
+
 /// Bytes the host has in use that belong to no program and to no file, and
 /// those of them its allocator of small pieces cannot give back.
 fn in_the_kernel() -> (i64, i64) {
