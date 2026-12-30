@@ -144,6 +144,13 @@ times:
   comes back to it as the reset for just that number. This is so each time the
   machine goes to a point that has the connection.
 
+A machine that went back has its clock of then as well, and TCP drops what comes
+with an earlier time than it has seen on that connection. An answer to a
+keepalive since the point is enough for that: an idle connection would stand
+still for as long as the point is old. So the same programs keep the last time
+each caller has seen, and what the machine sends carries that one until its own
+clock is past it.
+
 What this does not do:
 
 - One record holds 65,536 connections for all machines of a server. Roughly, the one that
