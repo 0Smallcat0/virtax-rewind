@@ -26,25 +26,43 @@ fn placeOf(chain: *const Chain, name: *const abi.Name) ?u32 {
     return null;
 }
 
-/// The first page from `index` on that one of `layers` has, in memory or put
-/// away; the largest number when none has one.
-fn nextOf(layers: []const *Layer, index: u64) u64 {
-    var first: u64 = std.math.maxInt(u64);
-    for (layers) |layer| {
-        var at = index;
-        if (kernel.store.next(layer.store, &at)) first = @min(first, at);
-    }
-    return first;
+/// Whether the layer has the page, in memory or put away.
+fn has(layer: *const Layer, index: u64) bool {
+    var entry: u64 = 0;
+    if (kernel.store.look(layer.store, index, &entry) != null) return true;
+    return Away.slotOf(entry) != 0;
 }
 
-/// Whether one of `layers` has the page, in memory or put away.
-fn has(layers: []const *Layer, index: u64) bool {
-    for (layers) |layer| {
-        var entry: u64 = 0;
-        if (kernel.store.look(layer.store, index, &entry) != null) return true;
-        if (Away.slotOf(entry) != 0) return true;
+/// What layers have of one group of pages, a bit for each page of it.
+const Held = struct {
+    /// The pages one of them has an entry for.
+    any: u64 = 0,
+    /// Those that one other than the last of them has.
+    frozen: u64 = 0,
+    /// The first page after the group one of them has an entry for; the
+    /// largest number when none has.
+    beyond: u64 = std.math.maxInt(u64),
+};
+
+/// What `layers` have of the pages from `from` to `to`, all of one group. It
+/// asks each layer once, and once more for each page the layer has: a machine
+/// that goes back past many layers has most of its pages in few of them.
+fn heldBy(layers: []const *Layer, from: u64, to: u64) Held {
+    comptime std.debug.assert(Away.run_pages <= 64);
+    var held: Held = .{};
+    for (layers, 1..) |layer, place| {
+        var at = from;
+        while (kernel.store.next(layer.store, &at)) : (at += 1) {
+            if (at >= to) {
+                held.beyond = @min(held.beyond, at);
+                break;
+            }
+            const bit = @as(u64, 1) << @intCast(at % Away.run_pages);
+            held.any |= bit;
+            if (place != layers.len and has(layer, at)) held.frozen |= bit;
+        }
     }
-    return false;
+    return held;
 }
 
 /// Lays into the own layer, in place of what it has there, what the layers
@@ -81,9 +99,12 @@ fn backGroup(region: *Region, name: *const abi.Name, next: *u64, to: u64, change
     // Before the bucket is released, also when a page fails: what was laid
     // before it is seen by whoever faults next.
     defer if (run_length != 0) region.zap(run_from, run_length);
-    var index = nextOf(over, next.*);
-    while (index < to) : (index = nextOf(over, index + 1)) {
-        if (has(over[0 .. over.len - 1], index)) {
+    const held = heldBy(over, next.*, to);
+    const first = next.* - next.* % Away.run_pages;
+    var left = held.any;
+    while (left != 0) : (left &= left - 1) {
+        const index = first + @ctz(left);
+        if (held.frozen & (left & -%left) != 0) {
             try lay(chain, index, place + 1);
             region.markWritten(index);
         } else {
@@ -99,7 +120,7 @@ fn backGroup(region: *Region, name: *const abi.Name, next: *u64, to: u64, change
         run_length += 1;
         changed.* += 1;
     }
-    next.* = index;
+    next.* = held.beyond;
 }
 
 /// Whether the region has the layer named under its own, looked up under a
