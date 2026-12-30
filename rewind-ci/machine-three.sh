@@ -148,7 +148,7 @@ parked() {
 cut() {
     local step=$1 victim=$2 hold=$3 tag=$round-$1 storage vmm asked pid rc=0
     local group=/sys/fs/cgroup/system.slice/three-$victim.service
-    local since tracer delay=enter
+    local since tracer traced_by delay=enter
     pid=$(systemctl show -p MainPID --value three-worker-a)
     storage=$(pgrep -P "$pid" -f 'virtax-worker storage')
     vmm=$(vmm_of)
@@ -159,6 +159,8 @@ cut() {
         -o /dev/null -p "$storage" >>"$out/strace.log" 2>&1 &
     tracer=$!
     until_so 10 grep -q '^TracerPid:.*[1-9]' "/proc/$storage/status"
+    traced_by=$(awk '/^TracerPid:/ {print $2}' "/proc/$storage/status")
+    [ "$traced_by" -gt 1 ]
     if parked "$vmm" >"$out/$tag.before"; then fail "already parked"; fi
     from=$(date +%s%N)
     timeout 90 vx machine rewind "$M" "${point[1]}" --json >"$out/$tag.rewind" 2>"$out/$tag.err" &
@@ -178,7 +180,7 @@ cut() {
     echo "$round,$step,$hold,$victim,$from,$(date +%s%N)" | tee -a "$out/cuts.csv"
     until_so 10 test ! -e "$group/cgroup.procs"
     if [ "$step" = peer ]; then
-        sudo pkill -x strace
+        sudo kill -TERM "$traced_by"
         wait "$tracer" || true
         wait "$asked"
         record peer 1 worker-a
@@ -203,7 +205,7 @@ cut() {
 }
 
 disk_logged() {
-    sudo journalctl -u three-worker-a --since "@$1" --no-pager -o cat | grep 'a volume is rewound'
+    sudo journalctl -u three-worker-a --since "@$1" --no-pager -o cat | grep -F "a volume is rewound volume=$BOOT "
 }
 # A paused machine takes the other path through control/bin/src/machine/to_point.rs.
 # Catch the first agreed change before the worker can act on it. This time
@@ -229,20 +231,6 @@ paused_cut() {
     jq -e '.started' "$out/$round-paused.rewind" >/dev/null
     record paused 1 worker-a
 }
-if [ "$rounds" = 3 ]; then
-    echo "Short check of holder loss only"
-    sudo apt-get install -y -q strace >"$out/apt.log"
-    vx node exclude worker-b
-    round=1
-    cut holder worker-a early
-    round=2
-    back pre-holder 2 worker-a
-    cut holder worker-a late
-    round=3
-    back pre-paused 2 worker-a
-    paused_cut
-    exit
-fi
 for round in $(seq "$rounds"); do
     inside 'rm -f /marker /dev/shm/marker; rm -rf /var/lib/postgresql/*; pkill -9 postgres || true'
     outside curl -sS -m 5 "http://${SHOP/ /:}/" | grep -q 'shop is broken'

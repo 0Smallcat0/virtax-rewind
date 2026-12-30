@@ -72,6 +72,9 @@ boot() {
     local node=$1 at=$2
     if [ -e "/run/netns/$node" ]; then
         [ -z "$(ip netns pids "$node")" ]
+        # The last socket can outlive the processes. Drop the bridge end
+        # explicitly so that its name is free for the new namespace.
+        ip link del "to-$node"
         ip netns del "$node"
     fi
     ip netns add "$node"
