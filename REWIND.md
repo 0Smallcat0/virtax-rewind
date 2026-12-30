@@ -85,7 +85,7 @@ A rewind that fails says what the machine is left in. `vx` has it as `left` with
 | Wall clock | The time it is now, as in a machine started from the point. |
 | Random numbers | New: the generation ID changes, and the guest's kernel seeds itself again. |
 | Frames waiting for the machine | Dropped. They were sent to a machine that is no more. |
-| A TCP connection | The machine has its end as it was at the point. One idle since the point goes on, and loopback connections inside the machine go on. Once a machine takes a kept point, per-tap eBPF classifiers track TCP sequence numbers per flow and the worker snapshots them at each point. On rewind, every connection crossing the machine's edge that moved on since that point (sent, waited on a read, or opened afterwards) receives sequence-accurate RSTs on both sides, and if the same point is rewound to again, flows already reset stay dead in the guest. If the worker restarted since the point and no longer holds its per-point snapshot, it falls back to resetting every flow that advanced on the tap. Listening sockets stay and accept new connections at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629204635)). |
+| A TCP connection | The machine has its end as it was at the point. One that was idle since goes on, and so do loopback connections inside the machine. Any other that crosses the machine's edge, whichever side opened it, is ended [on both sides](#tcp-connections): sent on, waited on or opened since the point. Listening sockets take new ones at once. |
 | `vx machine exec` in progress | Ends: its connection over vsock is reset. |
 
 ### A point of another machine
@@ -119,6 +119,43 @@ the two, the machine is started from the point, which copies nothing. A machine
 that was started from another point goes to its own from before that the same
 way. So does one that was hibernated and woken: its VMM is a new one, which is
 given the state of the point, and nothing has to be copied.
+
+### TCP connections
+
+A machine that goes back has each of its connections as it was at the point. The
+other end does not go back. If nothing new passed since, the two still agree, and
+the connection goes on. If something did, neither can go on, and without being
+told, whoever waits on it waits until it gives up.
+
+So from its first point on, [two programs in the kernel](worker/ebpf/src/tcp_rewind.rs)
+on the machine's device note two times for each connection: when it was opened,
+and when something new last passed on it. A keepalive is nothing new. Of each
+point the worker notes when it was taken. A point costs one entry, however many
+connections there are, and all of it stays in the kernel when the worker ends.
+As the machine goes back, [the worker](worker/network/src/tcp.rs) compares the
+times:
+
+- **Not used since the point:** nothing is done, and it lives on.
+- **Used since, or opened since:** the caller gets a reset with the number it
+  waits for, as if from the machine.
+- **The machine has it at the point, and it was used or closed since:** the
+  machine's own end is closed too. It is sent an acknowledgement that cannot be
+  right, answers with its own number, as every Linux does, and that answer
+  comes back to it as the reset for just that number. This is so each time the
+  machine goes to a point that has the connection.
+
+What this does not do:
+
+- One record holds 65,536 connections for all machines of a server. Roughly, the one that
+  was used longest ago goes first, and is not reset.
+- Data that was sent before the point and that the machine had not yet
+  acknowledged at the point counts as used, so that connection is ended.
+- After hibernation the record starts anew. A connection used after a point and
+  not since the machine woke is not known.
+- If the worker dies in the moment between the memory going back and the machine
+  running on, a caller that only waits is not told. One that sends is.
+- A firewall in the guest that drops what belongs to no connection drops that
+  acknowledgement too. The machine's end then closes when it next sends.
 
 ### A point it cannot go to in place
 

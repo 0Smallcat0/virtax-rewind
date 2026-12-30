@@ -4,7 +4,7 @@
 you captured of it. Its disks, memory and running programs are those of the point
 again. It is still the same machine, with the same id, address, public ports and
 VMM process. An open connection goes on if nothing was sent over it since the
-point; one that moved on is reset on both ends at once.
+point. One that was used since is reset on both ends.
 
 ```console
 $ POINT=$(vx machine capture $M --name before --json | jq -r .id)
@@ -36,8 +36,8 @@ The machine has 512 MiB and answers with a small web server.
 - **A disk goes back by one record** in the log of the storage server, however
   much was written since. No layer is added and nothing is copied.
 - **The network device goes back too.** Frames that were waiting for the machine
-  are dropped, and TCP connections that moved on since the point are reset on
-  both ends within a second so callers reconnect at once.
+  are dropped, and TCP connections used since the point are reset, so that nobody
+  waits on them in vain.
 - **1,000 of 1,000 rewinds were right** with Postgres under load and callers
   outside sending and taking bytes ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52481720945)).
 - **A fuzzer inside the VMM** takes its guest back the same way after every input.
@@ -57,8 +57,8 @@ the code.
 | [Host module](worker/kernel/zig/release.zig) | Giving back written pages goes from one written page to the next. It used to ask every page of the machine. |
 | VMM | v0.1.25 loads a point's state into a new machine. Here the VMM puts it [into the running one](worker/vmm/src/vm/rewind.rs), and first clears what came after the point in the memory, the processors and [each device](worker/vmm/src/vm/virtio), nets included. Pages the guest writes after every rewind [stay mapped](worker/vmm/src/vm/kept.rs) and get the point's bytes. |
 | [Storage server](worker/storage/src/engine/engine.rs) | Has a new record in the log of a layer. It hides everything the layer holds so far, so the whole disk is read from the layers under it again. |
-| [Worker](worker/bin/src/work/rewind.rs) | Keeps the order between the VMM and the storage server, finishes a rewind that a program's end cut short, and resets the TCP connections that went on after the point. For [another machine's point](worker/bin/src/work/rewind/across.rs) it gets ready what the two do not share while the machine still runs. |
-| [Tap observer](worker/ebpf/src/tcp_rewind.rs) | Attached to a machine's tap once it has a kept point. Tracks TCP sequence numbers per flow so a rewind resets connections that moved on since the point without touching idle ones or loopback. |
+| [Worker](worker/bin/src/work/rewind.rs) | Keeps the order between the VMM and the storage server, finishes a rewind that a program's end cut short, and ends the TCP connections used since the point. For [another machine's point](worker/bin/src/work/rewind/across.rs) it gets ready what the two do not share while the machine still runs. |
+| [Tap observer](worker/ebpf/src/tcp_rewind.rs) | Attached to a machine's tap once it has a kept point. Notes when each TCP connection was opened and last used, so that a rewind ends those used since the point and leaves the idle ones alone. |
 | [Control plane](control/api/proto/virtax/control/machine.proto) | Has a new call, `Rewind`, on the machine service. For a point it cannot go to in place, a [new change of the cluster](cluster/src/apply/go_to_point.rs) puts its record there, and the machine starts from it. |
 | [`vx`](cli/src/machine.rs) and the SDKs for [Rust](sdk/rust/src/machines.rs), [TypeScript](sdk/typescript/src/machine.ts) and [Python](sdk/python/src/virtax/_async/machine.py) | `vx machine rewind MACHINE POINT` and `machine.rewind(point)`. They say how long the machine was held still, and after a failure what the machine is left in. |
 | [Guest init](guest/init/src/told.rs) | After a rewind the worker tells it the machine's settings again. It writes them to the disk only if they differ, so the disk stays the point's. |
@@ -92,21 +92,21 @@ works with `vx` alone. It takes about 18 minutes, most of them the build.
 | Id, name, address, public ports, console, VMM process | The same ones. They are never let go. |
 | Disks, memory, running programs, devices | As at the point. |
 | Clock and random numbers | The time it is now, and new random numbers, as in a machine started from the point. |
-| Open TCP connections | One that was idle since the point goes on, and loopback connections inside the machine go on. One crossing the machine's edge that moved on since the point—whether the caller sends, waits on a blocked read, or opened it afterwards—is reset on both ends within a second, and listening sockets take new ones at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629204635)). |
+| Open TCP connections | One that was idle since the point goes on, and so do those inside the machine. One used or opened since is [reset on both ends](REWIND.md#tcp-connections), whether its caller sends or waits. Listening sockets take new ones at once ([run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52629204635)). |
 | Points | All of them stay. The machine can go to any point of its own that is kept, an earlier one and then a later one again, and to those of the other machines of its tree. |
 | Whatever cannot go back | Is refused with a sentence that says why, and the machine runs on. |
 
 ## How a rewind goes
 
-1. The worker checks that the machine still stands on the point. It holds back
-   every other order for the machine.
+1. The worker checks that the machine can go to the point. It holds back every
+   other order for the machine.
 2. The VMM pauses the machine and waits until the reads and writes its disks and
    nets have begun are over. Then it answers whether everything can go back.
 3. The storage server writes one record to the log of each disk. From there on
    the whole disk is read from the point's layers again.
 4. The VMM puts the memory, devices, interrupt controllers, processors and clocks
    back.
-5. Moved-on TCP connections are reset on both ends and the machine runs on.
+5. TCP connections used since the point are reset, and the machine runs on.
 
 **No write from before the rewind can land after it.** In step 2 the storage server
 says that a queue has stopped only when it has answered every request it took from
