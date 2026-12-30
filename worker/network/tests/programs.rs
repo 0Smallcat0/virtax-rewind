@@ -11,8 +11,9 @@ use aya::{Ebpf, EbpfLoader, Pod};
 use tempfile::TempDir;
 use virtax_network_maps::{
     Address, Block, Config, Egress, Fabric, FlowKey, Hardware, Host, Left, MOST_NAME_SERVERS,
-    MOST_RULES, MOST_SPANS, Net, PortSpan, Range, Rule, Scoped, SingleNodeConfig, Tap, Trace,
-    flags, hardware, host, names, node, place, protocol, reason, scope, verdict, wrapped,
+    MOST_RULES, MOST_SPANS, Net, PortSpan, Range, Rule, Scoped, SingleNodeConfig, Tap, TcpFlow,
+    TcpFlowKey, TcpPointKey, Trace, flags, hardware, host, names, node, place, protocol, reason,
+    scope, tcp_flow, verdict, wrapped,
 };
 
 // The TC actions of linux/pkt_cls.h.
@@ -72,16 +73,20 @@ enum Program {
     FromTheNames,
     FromOtherHosts,
     FromThisHost,
+    TcpFromMachine,
+    TcpToMachine,
 }
 
 impl Program {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::AtTheMachine,
         Self::AtTheConnectedMachine,
         Self::FromTheFabric,
         Self::FromTheNames,
         Self::FromOtherHosts,
         Self::FromThisHost,
+        Self::TcpFromMachine,
+        Self::TcpToMachine,
     ];
 
     fn name(self) -> &'static str {
@@ -92,6 +97,8 @@ impl Program {
             Self::FromTheNames => "from_the_names",
             Self::FromOtherHosts => "from_other_hosts",
             Self::FromThisHost => "from_this_host",
+            Self::TcpFromMachine => "tcp_from_machine",
+            Self::TcpToMachine => "tcp_to_machine",
         }
     }
 }
@@ -4362,4 +4369,242 @@ fn what_a_packet_costs_by_where_it_goes_and_its_nets_rules() {
             run.action, run.trace.reason
         );
     }
+}
+
+/// What the programs on the tap of a machine that can go back to a point do
+/// with one connection of it, from [`OUTSIDE`].
+struct Watched {
+    kernel: Kernel,
+}
+
+const NEXT: i32 = -1;
+
+impl Watched {
+    fn new() -> Self {
+        Self {
+            kernel: Kernel::new(),
+        }
+    }
+
+    fn passes(&mut self, program: Program, packet: &[u8]) -> Run {
+        let context = SkBuff {
+            ifindex: LOOPBACK,
+            ..SkBuff::default()
+        };
+        self.kernel.run(program, packet, &context)
+    }
+
+    fn numbered(ports: (u16, u16), flags: u8, seq: u32, ack: u32, payload: &[u8]) -> Vec<u8> {
+        let mut segment = tcp_flagged(ports.0, ports.1, flags);
+        segment[4..8].copy_from_slice(&seq.to_be_bytes());
+        segment[8..12].copy_from_slice(&ack.to_be_bytes());
+        segment.extend_from_slice(payload);
+        segment
+    }
+
+    fn caller(&mut self, flags: u8, seq: u32, ack: u32, payload: &[u8]) {
+        let segment = Self::numbered((NODE_PORT, MACHINE_PORT), flags, seq, ack, payload);
+        let packet = frame(
+            hardware(SENDER),
+            hardware(GATEWAY),
+            ETHERNET_IPV4,
+            &ipv4(OUTSIDE, SENDER, protocol::TCP, &segment),
+        );
+        let run = self.passes(Program::TcpToMachine, &packet);
+        assert_eq!(run.action, NEXT);
+        assert_eq!(run.packet, packet, "what enters the machine is unchanged");
+    }
+
+    fn machine(&mut self, flags: u8, seq: u32, ack: u32, payload: &[u8]) -> Run {
+        let segment = Self::numbered((MACHINE_PORT, NODE_PORT), flags, seq, ack, payload);
+        let packet = from_machine(SENDER, OUTSIDE, protocol::TCP, &segment);
+        self.passes(Program::TcpFromMachine, &packet)
+    }
+
+    fn machine_says(&mut self, flags: u8, seq: u32, ack: u32, payload: &[u8]) {
+        assert_eq!(self.machine(flags, seq, ack, payload).action, NEXT);
+    }
+
+    /// The caller's number goes on from 1001, the machine's from 5001.
+    fn opens(&mut self) {
+        self.caller(SYN, 1000, 0, b"");
+        self.machine_says(SYN | ACK, 5000, 1001, b"");
+        self.caller(ACK, 1001, 5001, b"");
+    }
+
+    fn closes(&mut self) {
+        self.caller(FIN | ACK, 1001, 5001, b"");
+        self.machine_says(FIN | ACK, 5001, 1002, b"");
+        self.caller(ACK, 1002, 5002, b"");
+    }
+
+    const KEY: TcpFlowKey = TcpFlowKey {
+        machine: SENDER,
+        caller: OUTSIDE,
+        machine_port: MACHINE_PORT.to_be_bytes(),
+        caller_port: NODE_PORT.to_be_bytes(),
+        tap: LOOPBACK,
+    };
+
+    fn flow(&mut self) -> Option<TcpFlow> {
+        self.kernel
+            .hash::<TcpFlowKey, TcpFlow>(names::TCP_FLOWS)
+            .get(&Self::KEY, 0)
+            .ok()
+    }
+
+    fn known(&mut self) -> TcpFlow {
+        self.flow().expect("the connection is known")
+    }
+
+    fn note(&mut self, flow: TcpFlow) {
+        self.kernel
+            .hash::<TcpFlowKey, TcpFlow>(names::TCP_FLOWS)
+            .insert(&Self::KEY, &flow, 0)
+            .expect("the connection");
+    }
+
+    /// The last point that is kept was taken at `at`.
+    fn last_point(&mut self, at: u64) {
+        self.kernel
+            .hash::<TcpPointKey, u64>(names::TCP_POINTS)
+            .insert(&TcpPointKey::latest(LOOPBACK), &at, 0)
+            .expect("the point");
+    }
+}
+
+#[test]
+fn a_connection_moves_with_what_is_new_and_not_with_its_keepalives() {
+    let mut tap = Watched::new();
+    tap.opens();
+    tap.caller(ACK | PSH, 1001, 5001, b"ask");
+    tap.machine_says(ACK | PSH, 5001, 1004, b"told");
+    tap.caller(ACK, 1004, 5005, b"");
+    let used = tap.known();
+    assert!(used.began_ns > 0 && used.moved_ns > used.began_ns);
+
+    // Each end probes the other with the number before the next, and is answered.
+    tap.caller(ACK, 1003, 5005, b"");
+    tap.machine_says(ACK, 5005, 1004, b"");
+    tap.machine_says(ACK, 5004, 1004, b"");
+    tap.caller(ACK, 1004, 5005, b"");
+    // Some probes carry the byte before once more.
+    tap.caller(ACK, 1003, 5005, b"k");
+    // What was sent already is sent again.
+    tap.machine_says(ACK | PSH, 5001, 1004, b"told");
+    assert_eq!(tap.known(), used);
+
+    tap.machine_says(ACK | PSH, 5005, 1004, b"!");
+    assert!(tap.known().moved_ns > used.moved_ns);
+}
+
+#[test]
+fn a_connection_older_than_the_watch_is_noted_when_something_new_passes() {
+    let mut tap = Watched::new();
+    tap.caller(ACK, 1000, 5001, b"");
+    tap.machine_says(ACK, 5001, 1001, b"");
+    assert_eq!(tap.flow(), None);
+
+    tap.caller(ACK | PSH, 1001, 5001, b"ask");
+    let known = tap.known();
+    assert_eq!(known.began_ns, 0);
+    assert!(known.moved_ns > 0);
+}
+
+#[test]
+fn what_the_machine_takes_late_counts_from_when_it_takes_it() {
+    let mut tap = Watched::new();
+    tap.opens();
+    tap.caller(ACK | PSH, 1001, 5001, b"ask");
+    let sent = tap.known();
+    tap.machine_says(ACK, 5001, 1004, b"");
+    assert!(tap.known().moved_ns > sent.moved_ns);
+}
+
+#[test]
+fn a_connection_that_ends_is_kept_only_while_a_point_may_have_it() {
+    let mut tap = Watched::new();
+    tap.opens();
+    tap.closes();
+    assert_eq!(tap.flow(), None, "no point has it");
+
+    tap.opens();
+    tap.last_point(u64::MAX);
+    tap.closes();
+    let over = tap.known();
+    assert_ne!(over.flags & tcp_flow::ENDED, 0);
+
+    // Its ports are used again: the point has the earlier one all the same.
+    tap.last_point(over.moved_ns);
+    tap.opens();
+    let again = tap.known();
+    assert_eq!(
+        again.flags & (tcp_flow::ENDED | tcp_flow::OLDER | tcp_flow::SAW_SYN),
+        tcp_flow::OLDER | tcp_flow::SAW_SYN
+    );
+    assert!(again.began_ns > over.moved_ns);
+    tap.closes();
+    assert_ne!(tap.known().flags & tcp_flow::ENDED, 0);
+}
+
+#[test]
+fn a_reset_ends_a_connection_only_with_the_number_its_receiver_waits_for() {
+    let mut tap = Watched::new();
+    tap.last_point(u64::MAX);
+    tap.opens();
+    let open = tap.known();
+    tap.caller(RST, 900, 0, b"");
+    tap.machine_says(RST, 5900, 0, b"");
+    assert_eq!(tap.known(), open);
+    tap.caller(RST, 1001, 0, b"");
+    assert_ne!(tap.known().flags & tcp_flow::ENDED, 0);
+}
+
+#[test]
+fn what_a_machine_sends_on_an_ended_connection_comes_back_as_its_reset() {
+    let mut tap = Watched::new();
+    tap.opens();
+    let mut ended = tap.known();
+    ended.flags |= tcp_flow::RESETTING;
+    tap.note(ended);
+
+    // The point's number, not the one of the last packet.
+    let run = tap.machine(ACK | PSH, 4000, 777, b"from before");
+    assert_eq!(run.action, REDIRECTED);
+    let mut want = Watched::numbered((NODE_PORT, MACHINE_PORT), RST, 777, 0, b"");
+    want[14..16].copy_from_slice(&[0, 0]);
+    let reset = &run.packet;
+    assert_eq!(reset.len(), 54);
+    assert_eq!(reset[..6], hardware(SENDER));
+    assert_eq!(reset[6..12], hardware(GATEWAY));
+    assert_eq!(reset[26..30], OUTSIDE);
+    assert_eq!(reset[30..34], SENDER);
+    assert_eq!(reset[34..50], want[..16]);
+    assert_eq!(summed(&reset[14..34]), 0xffff);
+    let mut covered = [&OUTSIDE[..], &SENDER[..], &[0, protocol::TCP, 0, 20]].concat();
+    covered.extend_from_slice(&reset[34..]);
+    assert_eq!(summed(&covered), 0xffff);
+
+    // Its own reset leaves, and new packets of the caller change nothing.
+    tap.machine_says(RST, 4000, 0, b"");
+    tap.caller(ACK | PSH, 1001, 5001, b"ask");
+    assert_eq!(tap.known(), ended);
+
+    // The same ports are opened anew: that connection is no rewind's.
+    tap.opens();
+    tap.machine_says(ACK | PSH, 5001, 1001, b"told");
+    assert_eq!(tap.known().flags & tcp_flow::RESETTING, 0);
+}
+
+/// The ones' complement sum of `bytes`, their checksum with them: all ones
+/// when it is right.
+fn summed(bytes: &[u8]) -> u16 {
+    let mut sum = bytes
+        .chunks(2)
+        .map(|word| u32::from(u16::from_be_bytes([word[0], word[1]])))
+        .sum::<u32>();
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    u16::try_from(sum).expect("folded")
 }
