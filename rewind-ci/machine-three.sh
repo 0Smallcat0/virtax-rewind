@@ -213,11 +213,11 @@ cut() {
 }
 
 ordered() {
-    sudo journalctl -u three-worker-a --since "@${1:0:10}.${1:10:6}" --no-pager -o cat |
+    sudo journalctl -u three-worker-a --since "@${1:0:10}.${1:10:6}" --no-pager -o short-precise |
         grep -F 'ordered order=Rewind {' | grep -F "$BOOT" | grep -F 'ahead: false'
 }
 disk_logged() {
-    sudo journalctl -u three-worker-a --since "@$1" --no-pager -o cat | grep -F "a volume is rewound volume=$BOOT "
+    sudo journalctl -u three-worker-a --since "@$1" --no-pager -o short-precise | grep -F "a volume is rewound volume=$BOOT "
 }
 # A paused machine takes the other path through control/bin/src/machine/to_point.rs.
 # Catch the first agreed change before the worker can act on it. This time
