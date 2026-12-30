@@ -84,6 +84,7 @@ capture() {
     grep -q '(sleep)' "$out/p$n"
     grep -q '(postgres)' "$out/p$n"
     grep -q '(nc)' "$out/p$n"
+    grep -Fxq "${orders[$n]}|$((orders[$n]*(orders[$n]+1)/2))" "$out/p$n"
     ! grep -q e3b0c44298fc "$out/p$n" || fail "empty marker"
     point[$n]=$(vx machine capture "$M" --name "p$n" --json | id)
     vx point wait "${point[$n]}"
@@ -101,12 +102,18 @@ verify() {
 }
 capture 1 1
 capture 2 1001
+for line in 1 2; do
+    [ "$(sed -n "${line}p" "$out/p1")" != "$(sed -n "${line}p" "$out/p2")" ] || fail "identical markers"
+done
 echo "round,step,worker,point,held_us,answer_ms,started" >"$out/three.csv"
 echo "round,to,answer_ms" >"$out/moves.csv"
 record() {
     local tag=$round-$1
     right "$2"
     verify "$2" "$3" "$tag"
+    if [ "$1" != paused ] && [ "$1" != retry ]; then
+        jq -e '.started == false' "$out/$tag.rewind" >/dev/null || fail "$tag: not in place"
+    fi
     jq -er --arg row "$round,$1,$3,$2" --argjson ms "$(((when-from)/1000))" \
         'select(.held_still_us>0) | "\($row),\(.held_still_us),\($ms/1000),\(.started)"' \
         "$out/$tag.rewind" | tee -a "$out/three.csv"
@@ -125,44 +132,41 @@ move() {
     echo "$round,$1,$(((when-began)/1000000))" >>"$out/moves.csv"
 }
 
-# Hold a rewind open the same way as machine-cut. On the early cut the
-# storage server has not answered the VMM's pause. On the late cut the disk
-# is back, but the stopped VMM has not yet put the memory back.
+# As in machine-cut, make a write take long enough to cut the server.
+# Before the write, kill with both CPUs parked. After the write, stop
+# the VMM first and insist on seeing the disk commit after that stop.
 vmm_of() {
     local pid
     for pid in $(pgrep -x virtax-vmm); do
         if grep -qs '^virtax-cpu-' /proc/"$pid"/task/*/comm; then echo "$pid"; fi
     done
 }
+parked() {
+    sudo ps -L -p "$1" -o comm=,wchan:40= | awk '/^virtax-cpu-/ {print; if ($2 ~ /futex/) n++} END {exit n!=2}'
+}
 cut() {
     local step=$1 victim=$2 hold=$3 tag=$round-$1 storage vmm asked pid rc=0
     local group=/sys/fs/cgroup/system.slice/three-$victim.service
-    local since tracer
+    local since tracer delay=enter
     pid=$(systemctl show -p MainPID --value three-worker-a)
     storage=$(pgrep -P "$pid" -f 'virtax-worker storage')
     vmm=$(vmm_of)
     [[ "$vmm" =~ ^[0-9]+$ && "$storage" =~ ^[0-9]+$ ]] || fail "ambiguous processes"
     grep -q 'three-worker-a.service' "/proc/$vmm/cgroup"
-    since=$(date +%s.%6N)
-    if [ "$hold" = late ]; then
-        sudo strace -f -qq -e trace=pwrite64 -e inject=pwrite64:delay_exit=2000000 \
-            -o /dev/null -p "$storage" >>"$out/strace.log" 2>&1 &
-        tracer=$!
-        until_so 10 grep -q '^TracerPid:.*[1-9]' "/proc/$storage/status"
-    else
-        sudo kill -STOP "$storage"
-    fi
+    [ "$hold" != late ] || delay=exit
+    sudo strace -f -qq -e trace=pwrite64 -e inject=pwrite64:delay_$delay=2000000 \
+        -o /dev/null -p "$storage" >>"$out/strace.log" 2>&1 &
+    tracer=$!
+    until_so 10 grep -q '^TracerPid:.*[1-9]' "/proc/$storage/status"
+    if parked "$vmm" >"$out/$tag.before"; then fail "already parked"; fi
     from=$(date +%s%N)
     timeout 90 vx machine rewind "$M" "${point[1]}" --json >"$out/$tag.rewind" 2>"$out/$tag.err" &
     asked=$!
-    # A working shop just answered P2. The command must still be outstanding
-    # with the shop held, and the VMM alive, at the instant of the cut.
-    if outside curl -sf -m .5 "http://${SHOP/ /:}/" >/dev/null; then
-        sleep .1
-        ! outside curl -sf -m .5 "http://${SHOP/ /:}/" >/dev/null || fail "not held"
-    fi
+    until_so 6 parked "$vmm" >"$out/$tag.parked"
     if [ "$hold" = late ]; then
         sudo kill -STOP "$vmm"
+        until_so 2 grep -q '^State:.*T (stopped)' "/proc/$vmm/status"
+        since=$(date +%s.%6N)
         until_so 20 disk_logged "$since" >"$out/$tag.disk"
         grep -q 'a volume is rewound' "$out/$tag.disk"
     fi
@@ -173,14 +177,15 @@ cut() {
     echo "$round,$step,$hold,$victim,$from,$(date +%s%N)" | tee -a "$out/cuts.csv"
     until_so 10 test ! -e "$group/cgroup.procs"
     if [ "$step" = peer ]; then
-        sudo kill -CONT "$storage"
+        sudo pkill -x strace
+        wait "$tracer" || true
         wait "$asked"
         record peer 1 worker-a
         sudo bash rewind-ci/three-servers.sh boot worker-b 192.0.2.12
     else
         wait "$asked" || rc=$?
         [ "$rc" != 0 ] && [ "$rc" -lt 124 ] || fail "unexpected command status $rc"
-        if [ "$hold" = late ]; then wait "$tracer" || true; fi
+        wait "$tracer" || true
         sudo bash rewind-ci/three-servers.sh boot worker-a 192.0.2.11
         until_so 90 inside 'test ! -e /dev/shm/marker && test -s /marker && pidof sleep' >"$out/$tag.cold"
         inside 'dd if=/marker bs=1M count=4 iflag=direct 2>/dev/null | sha256sum
@@ -257,6 +262,10 @@ import csv, pathlib, statistics, sys
 out = pathlib.Path(sys.argv[1])
 rounds = list(range(1, int(sys.argv[2]) + 1))
 rows = list(csv.DictReader((out / "three.csv").open()))
+for table, key, values in [("moves", "to", ["worker-a", "worker-b"]), ("cuts", "step", ["peer", "paused", "holder"])]:
+    events = list(csv.DictReader((out / (table + ".csv")).open()))
+    for value in values:
+        assert [int(e["round"]) for e in events if e[key] == value] == rounds
 print("step,rounds,started,median_held_ms,median_answer_ms,max_answer_ms")
 for step in ("morning", "noon", "moved", "peer", "paused", "retry"):
     part = [r for r in rows if r["step"] == step]
