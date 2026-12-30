@@ -121,9 +121,13 @@ record() {
         sudo journalctl -u three-worker-b --since "@${from:0:10}.${from:10:6}" --no-pager -o short-precise |
             grep -F "a volume is rewound volume=$BOOT " >"$out/$tag.disk" || fail "$tag: no disk rewind"
     fi
-    if [ "$1" != paused ] && [ "$1" != retry ]; then
-        jq -e '.started == false' "$out/$tag.rewind" >/dev/null || fail "$tag: not in place"
-    fi
+    # After a restart the preparation for the next cut may itself need
+    # a start from P2. Keep that fact in the CSV. The measured in-place
+    # paths, including the one on B, must never silently take that route.
+    case "$1" in
+        morning|noon|moved|peer)
+            jq -e '.started == false' "$out/$tag.rewind" >/dev/null || fail "$tag: not in place";;
+    esac
     jq -er --arg row "$round,$1,$3,$2" --argjson ms "$(((when-from)/1000))" \
         'select(.held_still_us>0) | "\($row),\(.held_still_us),\($ms/1000),\(.started)"' \
         "$out/$tag.rewind" | tee -a "$out/three.csv"
