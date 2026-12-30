@@ -2283,9 +2283,7 @@ async fn hear<C: Cluster>(
                         VolumeName::from(rewound.volume),
                         LayerName::from(rewound.live),
                     );
-                    let ahead = |order: &Order| {
-                        matches!(order, Order::Rewind { ahead: true, asked, .. } if *asked == rewound.asked)
-                    };
+                    let ahead = |order: &Order| matches!(order, Order::Rewind { ahead: true, asked, .. } if *asked == rewound.asked);
                     match heard.unanswered(&ahead).is_empty() {
                         true => {
                             tracing::info!(%volume, %live, to = rewound.to, "told rewound: the disk is what it was at the point");

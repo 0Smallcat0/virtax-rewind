@@ -4404,12 +4404,7 @@ impl Watched {
 
     /// With `own` and `other` as the timestamps Linux puts on it, and its
     /// checksum.
-    fn timed(
-        ends: (Address, Address),
-        mut segment: Vec<u8>,
-        own: u32,
-        other: u32,
-    ) -> Vec<u8> {
+    fn timed(ends: (Address, Address), mut segment: Vec<u8>, own: u32, other: u32) -> Vec<u8> {
         let mut options = vec![1, 1, 8, 10];
         options.extend_from_slice(&own.to_be_bytes());
         options.extend_from_slice(&other.to_be_bytes());
@@ -4446,7 +4441,13 @@ impl Watched {
     }
 
     fn caller(&mut self, flags: u8, seq: u32, ack: u32, payload: &[u8]) {
-        self.enters(&Self::numbered((NODE_PORT, MACHINE_PORT), flags, seq, ack, payload));
+        self.enters(&Self::numbered(
+            (NODE_PORT, MACHINE_PORT),
+            flags,
+            seq,
+            ack,
+            payload,
+        ));
     }
 
     fn enters(&mut self, segment: &[u8]) {
@@ -4713,8 +4714,17 @@ fn what_was_acknowledged_before_the_watch_and_is_sent_again_is_no_move() {
 /// The ones' complement sum of a TCP segment between `ends`: all ones when
 /// its checksum is right.
 fn segment_sum(ends: (Address, Address), segment: &[u8]) -> u16 {
-    let length = u16::try_from(segment.len()).expect("a short one").to_be_bytes();
-    let covered = [&ends.0[..], &ends.1[..], &[0, protocol::TCP], &length[..], segment].concat();
+    let length = u16::try_from(segment.len())
+        .expect("a short one")
+        .to_be_bytes();
+    let covered = [
+        &ends.0[..],
+        &ends.1[..],
+        &[0, protocol::TCP],
+        &length[..],
+        segment,
+    ]
+    .concat();
     summed(&covered)
 }
 
@@ -4723,7 +4733,12 @@ fn segment_sum(ends: (Address, Address), segment: &[u8]) -> u16 {
 fn summed(bytes: &[u8]) -> u16 {
     let mut sum = bytes
         .chunks(2)
-        .map(|word| u32::from(u16::from_be_bytes([word[0], word.get(1).copied().unwrap_or(0)])))
+        .map(|word| {
+            u32::from(u16::from_be_bytes([
+                word[0],
+                word.get(1).copied().unwrap_or(0),
+            ]))
+        })
         .sum::<u32>();
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);

@@ -249,9 +249,8 @@ impl<K: Pod, V: Pod> Entries<K, V> {
     }
 
     fn batch(&self, keys: *const K, values: *const V, count: usize) -> io::Result<Batch> {
-        let wide = |at: usize| {
-            u64::try_from(at).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
-        };
+        let wide =
+            |at: usize| u64::try_from(at).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput));
         Ok(Batch {
             keys: wide(keys.addr())?,
             values: wide(values.addr())?,

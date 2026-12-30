@@ -88,7 +88,12 @@ impl Point {
 fn a_volume_goes_to_any_point_of_another_and_every_point_stays_whole() {
     const POINTS: usize = 14;
     let place = Place::new(2048 * MIB, 4 * MIB, 2 * MIB);
-    let _watch = watch("a volume goes across", Duration::from_secs(900), &place, &[]);
+    let _watch = watch(
+        "a volume goes across",
+        Duration::from_secs(900),
+        &place,
+        &[],
+    );
     let size = 16 * MIB;
     let begin = Point::nothing(size);
     let mut first = Known::new("v", &begin);
@@ -194,7 +199,9 @@ fn a_volume_goes_to_any_point_of_another_and_every_point_stays_whole() {
             known.model.check(disk);
         }
     }
-    println!("{across} rewinds to another's point, {own} to one's own, {ahead} read ahead, {opened} opens");
+    println!(
+        "{across} rewinds to another's point, {own} to one's own, {ahead} read ahead, {opened} opens"
+    );
     assert_eq!(points.len(), POINTS);
     assert!(across > 30 && own > 30 && ahead > 40 && opened > 5);
     for (disk, engine) in disks.iter().zip(&engines) {
@@ -376,7 +383,10 @@ fn a_power_loss_in_the_middle_leaves_the_disk_before_or_at_the_point() {
         let lost = loss.come_back().expect("the worker's disk comes back");
         let engine = place.worker("worker-1");
         let disk = engine.warm(&second.name).expect("warm again");
-        println!("round {round}: went {went:?}, {lost} files lost\n at the cut {at_cut:?}\n at the end {at_end:?}\n again {:?}", engine.log_stats(&second.live()));
+        println!(
+            "round {round}: went {went:?}, {lost} files lost\n at the cut {at_cut:?}\n at the end {at_end:?}\n again {:?}",
+            engine.log_stats(&second.live())
+        );
         let mut read = vec![0; 32 * MIB as usize];
         disk.read(0, &mut read).expect("a read");
         match (read == second.model.bytes, read == theirs.bytes) {

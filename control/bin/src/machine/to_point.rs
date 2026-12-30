@@ -186,10 +186,7 @@ impl Api {
             }
             Ok(None) | Err(_) => {
                 let (left, why) = match (ran, is_stopped(&self.state(), machine)) {
-                    (false, _) => (
-                        Left::Untouched,
-                        "its worker has not let its disks go yet",
-                    ),
+                    (false, _) => (Left::Untouched, "its worker has not let its disks go yet"),
                     (true, true) => (
                         Left::Ended,
                         "the machine is stopped, with its disks as they were, and its worker has not let them go yet: it can be sent to the point again",
@@ -260,8 +257,8 @@ enum Before {
 /// nothing changed, unless it is not known whether the cluster agreed.
 fn not_there(machine: &str, point: &str, refused: &Status, before: Before) -> Status {
     let why = refused.message();
-    let known = failure::detail_name(refused)
-        .is_some_and(|name| name != "virtax.cluster.OutcomeUnknown");
+    let known =
+        failure::detail_name(refused).is_some_and(|name| name != "virtax.cluster.OutcomeUnknown");
     let (left, why) = match (known, before) {
         (true, Before::Asked) => (Left::Untouched, String::from(why)),
         (true, Before::Stopped) => (

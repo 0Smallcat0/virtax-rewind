@@ -1418,8 +1418,18 @@ impl Network {
             return Ok(index);
         }
         for (program, hook, order, pins) in [
-            (Program::TcpFromMachine, TcAttachType::Ingress, Order::First, TCP_IN),
-            (Program::TcpToMachine, TcAttachType::Egress, Order::Last, TCP_OUT),
+            (
+                Program::TcpFromMachine,
+                TcAttachType::Ingress,
+                Order::First,
+                TCP_IN,
+            ),
+            (
+                Program::TcpToMachine,
+                TcAttachType::Egress,
+                Order::Last,
+                TCP_OUT,
+            ),
         ] {
             attach(
                 &mut self.ebpf,

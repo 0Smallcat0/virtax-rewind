@@ -6482,7 +6482,11 @@ mod tests {
     fn what_a_rewind_set_aside_is_read_only_once_its_record_is_there() {
         let entry = |sector, kind| Entry {
             sector,
-            sectors: if matches!(kind, EntryKind::Back { .. }) { 0 } else { 8 },
+            sectors: if matches!(kind, EntryKind::Back { .. }) {
+                0
+            } else {
+                8
+            },
             kind,
         };
         let crc = data_crc(&[7; BLOCK]);
@@ -6528,13 +6532,7 @@ mod tests {
         ];
         let third = first(ends_before(&ends, 3));
         let fourth = first(ends_before(&ends, 4));
-        let after = |start| {
-            vec![
-                (0, 8, start),
-                (64, 8, None),
-                (72, 16, Some(fourth)),
-            ]
-        };
+        let after = |start| vec![(0, 8, start), (64, 8, None), (72, 16, Some(fourth))];
         for (index, expected) in [
             (0, before[..1].to_vec()),
             (1, before[..1].to_vec()),
@@ -6545,10 +6543,18 @@ mod tests {
         ] {
             let mut whole = Replay::starting(5, 1 << 26, None);
             whole.up_to(&log, ends[index]).expect("reads");
-            assert_eq!(place(&whole.map.extents()), expected, "through batch {index}");
+            assert_eq!(
+                place(&whole.map.extents()),
+                expected,
+                "through batch {index}"
+            );
             assert_eq!(
                 whole.map.below(),
-                if index < 4 { Below::Next } else { Below::Layer(9) }
+                if index < 4 {
+                    Below::Next
+                } else {
+                    Below::Layer(9)
+                }
             );
             // Read back by a server that ended there, too.
             let cut = InMemory(log.0[..ends[index] as usize].to_vec());

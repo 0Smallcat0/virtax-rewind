@@ -129,7 +129,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             )));
         }
         if !like {
-            return no_way("the worker's storage server is of a build that copies from no other disk");
+            return no_way(
+                "the worker's storage server is of a build that copies from no other disk",
+            );
         }
         let (found, parting) = self.parting(id, point)?;
         let layers: BTreeSet<MemoryLayerName> = (parting.regions.iter())
@@ -154,8 +156,14 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         Ok((
             found,
             Target {
-                layers: (parting.memory.iter()).map(|(last, _)| last.clone()).collect(),
-                disks: parting.like.keys().map(|volume| (volume.clone(), None)).collect(),
+                layers: (parting.memory.iter())
+                    .map(|(last, _)| last.clone())
+                    .collect(),
+                disks: parting
+                    .like
+                    .keys()
+                    .map(|volume| (volume.clone(), None))
+                    .collect(),
                 across: Some(Arc::new(Across {
                     state,
                     beside,
@@ -185,7 +193,8 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                 "the worker does not know all the layers of the machine's memory",
             )));
         }
-        let alike = |(now, then): (&HeldRegion, &Region)| (now.at, now.size) == (then.at, then.size);
+        let alike =
+            |(now, then): (&HeldRegion, &Region)| (now.at, now.size) == (then.at, then.size);
         if now.is_empty()
             || now.len() != taken.memory.len()
             || !now.iter().zip(&taken.memory).all(alike)

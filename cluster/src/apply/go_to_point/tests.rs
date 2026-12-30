@@ -169,7 +169,11 @@ fn known(state: &State, layer: &str) -> bool {
 #[test]
 fn a_stopped_machine_becomes_what_it_was_at_its_point_and_starts_from_there() {
     let mut state = tree(crate::rules::FOURTEENTH);
-    let points = state.table::<Points>().in_order().cloned().collect::<Vec<_>>();
+    let points = state
+        .table::<Points>()
+        .in_order()
+        .cloned()
+        .collect::<Vec<_>>();
     went(go(&mut state, "m1", "p1", &[("d1", "l9")]));
     assert_eq!(chain(&state, "d1"), layers(&["base", "f1"], "l9"));
     let size = volume(&state, "d1").unwrap().size;
@@ -189,7 +193,11 @@ fn a_stopped_machine_becomes_what_it_was_at_its_point_and_starts_from_there() {
     assert!(!known(&state, "f2"));
     assert!(known(&state, "f1") && known(&state, "l9"));
     assert_eq!(chain(&state, "p1-d"), layers(&["base", "f1"], "p1-l"));
-    let after = state.table::<Points>().in_order().cloned().collect::<Vec<_>>();
+    let after = state
+        .table::<Points>()
+        .in_order()
+        .cloned()
+        .collect::<Vec<_>>();
     assert_eq!(after, points, "every point stays");
 }
 
@@ -273,7 +281,10 @@ fn a_disk_put_in_the_place_of_the_point_s_is_not_written_over() {
         });
     });
     let has = |state: &mut State, machine: &str, disk: &str| {
-        change_machine(state, machine, |machine| with_data(&mut machine.shape, disk)).unwrap();
+        change_machine(state, machine, |machine| {
+            with_data(&mut machine.shape, disk)
+        })
+        .unwrap();
     };
     // Its own point: the disk it has there now was never part of it.
     has(&mut state, "m1", "other");
@@ -325,13 +336,20 @@ fn no_room_is_told_before_the_machine_is_stopped_and_waited_for_after() {
     room(&mut state, 2 * GIB, 2 * GIB);
     went(go(&mut state, "m1", "p1", &[("d1", "l9")]));
     let machine = machine_at(&state, "m1").unwrap();
-    assert_eq!((machine.on.as_deref(), machine.wanted()), (None, Phase::Running));
+    assert_eq!(
+        (machine.on.as_deref(), machine.wanted()),
+        (None, Phase::Running)
+    );
     assert!(machine.waiting.is_some(), "{machine:?}");
     room(&mut state, 2 * GIB, 0);
     settle_unplaced(&mut state);
     let machine = machine_at(&state, "m1").unwrap();
     assert_eq!(machine.on.as_deref(), Some("w1"));
-    assert_eq!(machine.from.as_deref(), Some("p1"), "it starts from the point");
+    assert_eq!(
+        machine.from.as_deref(),
+        Some("p1"),
+        "it starts from the point"
+    );
 }
 
 #[test]

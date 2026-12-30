@@ -61,14 +61,20 @@ async fn a_machine_that_cannot_run_on_says_why_and_its_callers_are_told_later() 
     let directory = tempfile::tempdir().unwrap();
     let (_worker, processes, socket) = served(directory.path(), "busy").await;
     held_still(&processes);
-    processes.starts.refusing_resume.store(true, Ordering::SeqCst);
+    processes
+        .starts
+        .refusing_resume
+        .store(true, Ordering::SeqCst);
     let mut orders = crate::vmm::orders(&socket);
     let mut untold = untold(3);
     let refused = run_on(&mut orders, &mut untold)
         .await
         .expect_err("its vmm refuses it");
     assert!(refused.message().contains("block boot"), "{refused:?}");
-    processes.starts.refusing_resume.store(false, Ordering::SeqCst);
+    processes
+        .starts
+        .refusing_resume
+        .store(false, Ordering::SeqCst);
     run_on(&mut orders, &mut untold).await.expect("it runs on");
     assert_eq!(*processes.starts.told.lock().unwrap(), [3, 0, 3]);
 }

@@ -772,11 +772,7 @@ impl Service for Api {
         }
         // On its own, so that a caller who goes away does not leave the machine
         // stopped halfway.
-        let (api, machine, point) = (
-            self.clone(),
-            request.machine.clone(),
-            request.point.clone(),
-        );
+        let (api, machine, point) = (self.clone(), request.machine.clone(), request.point.clone());
         let went =
             tokio::spawn(async move { api.started_at(&machine, &point, elsewhere).await }).await;
         let held_still = went.map_err(|error| Status::internal(error.to_string()))??;

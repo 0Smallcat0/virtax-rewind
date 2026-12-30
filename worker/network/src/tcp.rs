@@ -225,12 +225,7 @@ struct Plan {
 /// What is done with `flows` as their machine goes back to a point taken at
 /// `to`, none for one of which that is not known, and `times` those of the
 /// points it can still go to.
-fn plan(
-    flows: &[(TcpFlowKey, TcpFlow)],
-    to: Option<u64>,
-    times: &[Option<u64>],
-    now: u64,
-) -> Plan {
+fn plan(flows: &[(TcpFlowKey, TcpFlow)], to: Option<u64>, times: &[Option<u64>], now: u64) -> Plan {
     let mut plan = Plan::default();
     for (key, flow) in flows {
         let live = !is_over(flow);
@@ -255,10 +250,16 @@ fn plan(
             plan.callers.extend(waits.map(|seq| (*key, seq)));
         }
         if there {
-            let caller = known(flow.caller, tcp_end::SENT, flow.caller.seq)
-                .or(known(flow.machine, tcp_end::ACKED, flow.machine.ack));
-            let machine = known(flow.machine, tcp_end::SENT, flow.machine.seq)
-                .or(known(flow.caller, tcp_end::ACKED, flow.caller.ack));
+            let caller = known(flow.caller, tcp_end::SENT, flow.caller.seq).or(known(
+                flow.machine,
+                tcp_end::ACKED,
+                flow.machine.ack,
+            ));
+            let machine = known(flow.machine, tcp_end::SENT, flow.machine.seq).or(known(
+                flow.caller,
+                tcp_end::ACKED,
+                flow.caller.ack,
+            ));
             plan.machine.push((
                 *key,
                 caller.unwrap_or(0).wrapping_sub(FAR),

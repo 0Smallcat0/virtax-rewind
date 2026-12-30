@@ -826,12 +826,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
         let (found, mut target) = match (known, state.machines.get(id)) {
             (Some(target), Some(found)) => (found.clone(), target),
             _ => match self.target(id, point) {
-                Err(Unaimed::Never(why)) => (self.across(id, point).await).map_err(|unaimed| {
-                    match unaimed {
+                Err(Unaimed::Never(why)) => {
+                    (self.across(id, point).await).map_err(|unaimed| match unaimed {
                         Unaimed::Never(across) => Unaimed::Never(format!("{why}; {across}")),
                         yet => yet,
-                    }
-                })?,
+                    })?
+                }
                 known => known?,
             },
         };

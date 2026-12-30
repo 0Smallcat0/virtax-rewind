@@ -77,7 +77,12 @@ pub(in crate::work) async fn run_on(
                 match send_to_machine(resets.tap, &resets.machine) {
                     Ok(0) => {}
                     Ok(unsent) => {
-                        tracing::warn!(id = machine, unsent, of = resets.machine.len(), "the machine is not told of every connection that is over: it learns of the rest as it uses them");
+                        tracing::warn!(
+                            id = machine,
+                            unsent,
+                            of = resets.machine.len(),
+                            "the machine is not told of every connection that is over: it learns of the rest as it uses them"
+                        );
                     }
                     Err(error) => {
                         tracing::warn!(id = machine, %error, "the machine is not told which connections are over: it learns that as it uses them");
@@ -220,10 +225,12 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
                     if !callers.is_empty() || !resets.machine.is_empty() {
                         tracing::info!(%id, %point, %tap, callers = callers.len(), inside = resets.machine.len(), "connections used since the point are ended");
                     }
-                    untold.callers.extend(callers.into_iter().map(|frame| vmm::TapFrame {
-                        tap: String::from(tap.as_str()),
-                        frame,
-                    }));
+                    untold
+                        .callers
+                        .extend(callers.into_iter().map(|frame| vmm::TapFrame {
+                            tap: String::from(tap.as_str()),
+                            frame,
+                        }));
                     untold.inside.push(resets);
                 }
                 Err(error) => {

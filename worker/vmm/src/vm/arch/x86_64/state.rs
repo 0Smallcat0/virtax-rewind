@@ -397,7 +397,10 @@ pub fn is_as_saved(vcpu: &VcpuFd, saved: &saved::Processor, host: &Host) -> anyh
     );
     let known = |msr: &&saved::Msr| host.msrs.contains(&msr.index);
     if let Some(unknown) = saved.msrs.iter().find(|msr| !known(msr)) {
-        anyhow::bail!("this host does not take the point's MSR {:#x}", unknown.index);
+        anyhow::bail!(
+            "this host does not take the point's MSR {:#x}",
+            unknown.index
+        );
     }
     let here = vcpu.get_tsc_khz().ok();
     anyhow::ensure!(

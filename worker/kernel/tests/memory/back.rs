@@ -315,9 +315,20 @@ fn in_the_kernel() -> (i64, i64) {
     let told = std::fs::read_to_string("/proc/meminfo").unwrap();
     let of = |name: &str| {
         let line = told.lines().find(|line| line.starts_with(name)).unwrap();
-        line.split_whitespace().nth(1).unwrap().parse::<i64>().unwrap() * 1024
+        line.split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+            * 1024
     };
-    let known = ["MemFree:", "Buffers:", "Cached:", "AnonPages:", "SReclaimable:"];
+    let known = [
+        "MemFree:",
+        "Buffers:",
+        "Cached:",
+        "AnonPages:",
+        "SReclaimable:",
+    ];
     let others = of("MemTotal:") - known.map(of).iter().sum::<i64>();
     (others, of("SUnreclaim:"))
 }
@@ -365,7 +376,11 @@ fn a_million_times_back_keep_no_memory_of_the_host() {
             more.1 / 1024
         );
         assert!(more.0 < PAGES_MOST, "pages are kept: {} bytes", more.0);
-        assert!(more.1 < PIECES_MOST, "small pieces are kept: {} bytes", more.1);
+        assert!(
+            more.1 < PIECES_MOST,
+            "small pieces are kept: {} bytes",
+            more.1
+        );
     }
     assert_eq!(mapping.page(5)[100], 2);
     removed(&control, vec![(region, mapping)]);

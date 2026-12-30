@@ -176,9 +176,10 @@ impl Queues {
     /// Writes one Ethernet frame (prefixed with a zeroed virtio-net header) into
     /// the first tap queue, entering the host network stack as if sent by the guest.
     pub fn inject(&self, frame: &[u8]) -> io::Result<()> {
-        let queue = self.0.first().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "the tap has no open queue")
-        })?;
+        let queue = self
+            .0
+            .first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the tap has no open queue"))?;
         let mut buf = Vec::with_capacity(HEADER as usize + frame.len());
         buf.resize(HEADER as usize, 0);
         buf.extend_from_slice(frame);
