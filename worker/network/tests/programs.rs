@@ -4704,7 +4704,7 @@ fn segment_sum(ends: (Address, Address), segment: &[u8]) -> u16 {
 fn summed(bytes: &[u8]) -> u16 {
     let mut sum = bytes
         .chunks(2)
-        .map(|word| u32::from(u16::from_be_bytes([word[0], word[1]])))
+        .map(|word| u32::from(u16::from_be_bytes([word[0], word.get(1).copied().unwrap_or(0)])))
         .sum::<u32>();
     while sum >> 16 != 0 {
         sum = (sum & 0xffff) + (sum >> 16);
