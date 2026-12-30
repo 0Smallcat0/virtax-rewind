@@ -137,9 +137,20 @@ export VIRTAX_API=$pool
 VIRTAX_API_KEY=$(cat "$base/key")
 export VIRTAX_API_KEY
 vx=$2
+# Like installer/src/control_api.rs::joined_once_rules_said. The listener
+# may be up before control has heard which rules the new node supports.
+join() {
+    for _ in $(seq 30); do
+        if reply=$("$vx" node join "$@" 2>&1); then echo "$reply"; return 0; fi
+        echo "$reply" >&2
+        grep -q "the node's build cannot apply" <<<"$reply" || return 1
+        sleep 1
+    done
+    return 1
+}
 systemd-run --unit=three-ingress -p LimitMEMLOCK=infinity virtax-ingress --config "$base/ingress-0/node.toml" --edge out0 --pins /sys/fs/bpf/three-ingress
 listen 192.0.2.2 7402
-"$vx" node join ingress-0 ingress 192.0.2.2
+join ingress-0 ingress 192.0.2.2
 for node in worker-a worker-b; do
     at=192.0.2.11
     [ "$node" = worker-a ] || at=192.0.2.12
@@ -156,6 +167,6 @@ host_id = "$(cat /proc/sys/kernel/random/uuid)"
 nguid = "$nguid"
 EOF
     boot "$node" "$at"
-    "$vx" node join "$node" worker "$at"
+    join "$node" worker "$at"
 done
 "$vx" node list --json

@@ -14,8 +14,11 @@ sudo bash rewind-ci/three-servers.sh setup "$HOME/.local/bin/vx"
 source rewind-ci/vx.sh
 export VIRTAX_API=192.0.2.1
 VIRTAX_API_KEY=$(sudo cat /var/tmp/three/key)
-vx node list --json >"$out/nodes.json"
-jq -e '.leader=="ctl-0" and ([.members[] | select(.health=="alive" and .membership=="serving") | .name] | sort)==["ingress-0","worker-a","worker-b"]' "$out/nodes.json"
+serving() {
+    vx node list --json >"$out/$1.json" &&
+        jq -e '.leader=="ctl-0" and ([.members[] | select(.health=="alive" and .membership=="serving") | .name] | sort)==["ingress-0","worker-a","worker-b"]' "$out/$1.json" >/dev/null
+}
+until_so 30 serving nodes
 rounds=${ROUNDS:-1}
 [ "$rounds" -gt 1 ] || rounds=20
 fail() { echo "FAILED: $*"; exit 1; }
@@ -99,6 +102,7 @@ verify() {
 capture 1 1
 capture 2 1001
 echo "round,step,worker,point,held_us,answer_ms,started" >"$out/three.csv"
+echo "round,to,answer_ms" >"$out/moves.csv"
 record() {
     local tag=$round-$1
     right "$2"
@@ -113,9 +117,12 @@ back() {
     record "$@"
 }
 move() {
+    local began
+    began=$(date +%s%N)
     timeout 150 vx machine move "$M" --to "$1" --wait --json >"$out/$round-$1.move"
     right "$2"
     verify "$2" "$1" "$round-$1"
+    echo "$round,$1,$(((when-began)/1000000))" >>"$out/moves.csv"
 }
 
 # Hold a rewind open the same way as machine-cut. On the early cut the
@@ -192,6 +199,30 @@ cut() {
 disk_logged() {
     sudo journalctl -u three-worker-a --since "@$1" --no-pager -o cat | grep 'a volume is rewound'
 }
+# A paused machine takes the other path through control/bin/src/machine/to_point.rs.
+# Catch the first agreed change before the worker can act on it. This time
+# the original command must bring back P1 even after all of A is gone.
+stopping() {
+    machine >"$out/$round-stopping.json" &&
+        jq -e '.phase=="paused" and .wanted=="stopped" and .on=="worker-a"' "$out/$round-stopping.json" >/dev/null
+}
+paused_cut() {
+    local group=/sys/fs/cgroup/system.slice/three-worker-a.service asked
+    vx machine pause "$M" --wait >/dev/null
+    sudo systemctl freeze three-worker-a
+    from=$(date +%s%N)
+    timeout 180 vx machine rewind "$M" "${point[1]}" --json >"$out/$round-paused.rewind" &
+    asked=$!
+    until_so 10 stopping
+    kill -0 "$asked"
+    echo 1 | sudo tee "$group/cgroup.kill" >/dev/null
+    echo "$round,paused,agreed,worker-a,$from,$(date +%s%N)" | tee -a "$out/cuts.csv"
+    until_so 10 test ! -e "$group/cgroup.procs"
+    sudo bash rewind-ci/three-servers.sh boot worker-a 192.0.2.11
+    wait "$asked"
+    jq -e '.started' "$out/$round-paused.rewind" >/dev/null
+    record paused 1 worker-a
+}
 for round in $(seq "$rounds"); do
     inside 'rm -f /marker /dev/shm/marker; rm -rf /var/lib/postgresql/*; pkill -9 postgres || true'
     outside curl -sS -m 5 "http://${SHOP/ /:}/" | grep -q 'shop is broken'
@@ -206,13 +237,37 @@ sudo apt-get install -y -q strace >"$out/apt.log"
 echo "round,step,hold,victim,from_ns,killed_ns" >"$out/cuts.csv"
 for round in $(seq "$rounds"); do
     back pre-peer 2 worker-a
+    until_so 30 serving "$round-before-peer"
     cut peer worker-b early
 done
 vx node exclude worker-b
+for round in $(seq "$rounds"); do
+    back pre-paused 2 worker-a
+    paused_cut
+done
 for round in $(seq "$rounds"); do
     back pre-holder 2 worker-a
     hold=early
     if ((round % 2 == 0)); then hold=late; fi
     cut holder worker-a "$hold"
 done
-echo "PROVED machine-three: $rounds rounds of damage, both directions, live move and rewind, peer loss and cold boot with explicit retry"
+python3 - "$out" "$rounds" <<'PY' | tee "$out/three.txt"
+import csv, pathlib, statistics, sys
+
+out = pathlib.Path(sys.argv[1])
+rounds = list(range(1, int(sys.argv[2]) + 1))
+rows = list(csv.DictReader((out / "three.csv").open()))
+print("step,rounds,started,median_held_ms,median_answer_ms,max_answer_ms")
+for step in ("morning", "noon", "moved", "peer", "paused", "retry"):
+    part = [r for r in rows if r["step"] == step]
+    assert [int(r["round"]) for r in part] == rounds
+    held = statistics.median(int(r["held_us"]) for r in part) / 1000
+    answer = [float(r["answer_ms"]) for r in part]
+    started = sum(r["started"] == "true" for r in part)
+    print(f"{step},{len(part)},{started},{held:.1f},{statistics.median(answer):.1f},{max(answer):.1f}")
+PY
+if ((rounds >= 20)); then
+    echo "PROVED machine-three: $rounds rounds of damage, both directions, live move and rewind, peer loss, paused holder loss and cold boot with explicit retry"
+else
+    echo "Short check only: $rounds rounds"
+fi
