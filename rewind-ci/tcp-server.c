@@ -80,6 +80,41 @@ static int write_all(int fd, const char *buf, size_t len) {
     return 0;
 }
 
+static struct conn conns[MAX_CONNS];
+
+/* Takes a socket into the table that main serves; closes it when that is full. */
+static int serve(int fd, int is_ctrl) {
+    int one = 1;
+    set_nonblock(fd);
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    for (int i = 0; i < MAX_CONNS; i++) {
+        if (conns[i].fd < 0) {
+            conns[i].fd = fd;
+            conns[i].is_ctrl = is_ctrl;
+            conns[i].len = 0;
+            return 0;
+        }
+    }
+    close(fd);
+    return -1;
+}
+
+/* Opens a connection outward and serves the other end of it as any caller. */
+static int dial(const char *host, int port) {
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &sa.sin_addr) != 1) return -1;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return serve(fd, 0);
+}
+
 static int handle_line(struct conn *c, const char *line, int loop_fd, long *loop_seq) {
     char tag[64];
     char resp[256];
@@ -127,6 +162,20 @@ static int handle_line(struct conn *c, const char *line, int loop_fd, long *loop
     if (strncmp(line, "PING", 4) == 0) {
         int n = snprintf(resp, sizeof(resp), "PONG %s\n", tag);
         return write_all(c->fd, resp, (size_t)n);
+    }
+    if (strncmp(line, "KEEP", 4) == 0) {
+        /* The machine's own end asks every second whether the other is there. */
+        int one = 1;
+        setsockopt(c->fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+        setsockopt(c->fd, IPPROTO_TCP, TCP_KEEPIDLE, &one, sizeof(one));
+        setsockopt(c->fd, IPPROTO_TCP, TCP_KEEPINTVL, &one, sizeof(one));
+        return write_all(c->fd, "KEPT\n", 5);
+    }
+    char host[64];
+    int port;
+    if (sscanf(line, "DIAL %63s %d", host, &port) == 2) {
+        const char *said = dial(host, port) == 0 ? "DIALED\n" : "NOT DIALED\n";
+        return write_all(c->fd, said, strlen(said));
     }
     if (strncmp(line, "WAIT", 4) == 0) {
         int n = snprintf(resp, sizeof(resp), "WAITING %s\n", tag);
@@ -204,7 +253,6 @@ int main(void) {
         loop_fd = -1;
     }
 
-    struct conn conns[MAX_CONNS];
     for (int i = 0; i < MAX_CONNS; i++) conns[i].fd = -1;
     long loop_seq = 0;
 
@@ -235,20 +283,7 @@ int main(void) {
                 for (;;) {
                     int cfd = accept(lfd, NULL, NULL);
                     if (cfd < 0) break;
-                    set_nonblock(cfd);
-                    int nodelay = 1;
-                    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-                    int placed = 0;
-                    for (int i = 0; i < MAX_CONNS; i++) {
-                        if (conns[i].fd < 0) {
-                            conns[i].fd = cfd;
-                            conns[i].is_ctrl = (idx == -2);
-                            conns[i].len = 0;
-                            placed = 1;
-                            break;
-                        }
-                    }
-                    if (!placed) close(cfd);
+                    serve(cfd, idx == -2);
                 }
             } else {
                 struct conn *c = &conns[idx];

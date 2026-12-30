@@ -198,9 +198,70 @@ def check_sender_reset(sock: socket.socket, is_pg: bool, rewind_t0_ms: float, ti
         return (f"oserr:{e.errno}", t)
 
 
+class Gap:
+    """Asks on one connection without a pause, and keeps the longest wait."""
+
+    def __init__(self, host: str, port: int):
+        self.sock = open_tcp(host, port, timeout=30.0)
+        self.longest = 0.0
+        self.asks = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        while not self.stop.is_set():
+            before = now_ms()
+            self.sock.sendall(b"PING\n")
+            read_line(self.sock, timeout=30.0)
+            self.longest = max(self.longest, now_ms() - before)
+            self.asks += 1
+
+    def end(self) -> dict:
+        self.stop.set()
+        self.thread.join(timeout=30.0)
+        self.sock.close()
+        return {"longest_ms": round(self.longest, 2), "asks": self.asks}
+
+
+def ones(data: bytes) -> int:
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return total
+
+
+def half_open(host: str, port: int, sources: list[str], each: int) -> int:
+    """One SYN from each of `each` ports of each source. Nobody has the sources,
+    so the answers of the machine are lost and the connections stay half open."""
+    raw = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+    raw.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+    to = socket.inet_aton(host)
+    sent = 0
+    for source in sources:
+        of = socket.inet_aton(source)
+        ip = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 40, 0, 0x4000, 64, 6, 0, of, to)
+        fixed = ones(of + to + struct.pack("!HH", 6, 20)) + port + 0x5002 + 0xFFFF
+        for number in range(each):
+            own = 10000 + number
+            seq = (own * 40503 + sent) & 0xFFFFFFFF
+            total = fixed + own + (seq >> 16) + (seq & 0xFFFF)
+            while total >> 16:
+                total = (total & 0xFFFF) + (total >> 16)
+            tcp = struct.pack("!HHIIHHHH", own, port, seq, 0, 0x5002, 0xFFFF, ~total & 0xFFFF, 0)
+            raw.sendto(ip + tcp, (host, 0))
+            sent += 1
+            if sent % 256 == 0:
+                time.sleep(0.005)
+    raw.close()
+    return sent
+
+
 def serve_stream(rfile, wfile) -> None:
     sockets: dict[str, tuple[socket.socket, str]] = {}
     readers: dict[str, BlockedReader] = {}
+    listeners: dict[str, socket.socket] = {}
+    gap: Gap | None = None
 
     for raw in rfile:
         raw = raw.strip()
@@ -217,6 +278,10 @@ def serve_stream(rfile, wfile) -> None:
                     s = pg_connect(host, port)
                 else:
                     s = open_tcp(host, port)
+                if cmd.get("keepalive"):
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 1)
+                    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 1)
                 sockets[name] = (s, kind)
                 resp = {"ok": True, "local_port": s.getsockname()[1]}
             elif op == "use":
@@ -233,6 +298,30 @@ def serve_stream(rfile, wfile) -> None:
                     s.sendall(msg)
                     reply = read_line(s)
                     resp = {"ok": True, "reply": reply}
+            elif op == "listen":
+                # For what the machine opens outward: accept makes it a
+                # connection like any other here.
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                s.bind((cmd["host"], int(cmd["port"])))
+                s.listen(4)
+                s.settimeout(5.0)
+                listeners[cmd["name"]] = s
+                resp = {"ok": True}
+            elif op == "accept":
+                name = cmd["name"]
+                s, _ = listeners[name].accept()
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sockets[name] = (s, "tcp")
+                resp = {"ok": True}
+            elif op == "half_open":
+                resp = {"ok": True, "sent": half_open(cmd["host"], int(cmd["port"]), cmd["sources"], int(cmd["each"]))}
+            elif op == "gap_start":
+                gap = Gap(cmd["host"], int(cmd["port"]))
+                resp = {"ok": True}
+            elif op == "gap_end":
+                assert gap is not None
+                resp = {"ok": True} | gap.end()
             elif op == "start_blocked_read":
                 name = cmd["name"]
                 s, _ = sockets[name]

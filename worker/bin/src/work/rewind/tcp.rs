@@ -217,7 +217,9 @@ impl<C: Cluster, P: Processes> Hand<C, P> {
             match resets {
                 Ok(mut resets) => {
                     let callers = std::mem::take(&mut resets.callers);
-                    tracing::debug!(%id, %point, %tap, callers = callers.len(), inside = resets.machine.len(), "connections used since the point are ended");
+                    if !callers.is_empty() || !resets.machine.is_empty() {
+                        tracing::info!(%id, %point, %tap, callers = callers.len(), inside = resets.machine.len(), "connections used since the point are ended");
+                    }
                     untold.callers.extend(callers.into_iter().map(|frame| vmm::TapFrame {
                         tap: String::from(tap.as_str()),
                         frame,

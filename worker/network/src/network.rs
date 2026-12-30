@@ -1441,12 +1441,12 @@ impl Network {
             watched |= system::detach(&self.settings.pins.join(pins).join(name.as_str()))?;
         }
         match index {
-            Some(index) if watched => self.connections()?.forget_all(index),
+            Some(index) if watched => self.tcp_connections()?.forget_all(index),
             _ => Ok(()),
         }
     }
 
-    fn connections(&self) -> Result<tcp::Connections, Error> {
+    fn tcp_connections(&self) -> Result<tcp::Connections, Error> {
         tcp::Connections::open(&self.settings.pins)
     }
 
@@ -1454,7 +1454,7 @@ impl Network {
     /// which is held still.
     pub fn tcp_point_taken(&mut self, name: &TapName, point: &str) -> Result<(), Error> {
         let tap = self.watch_tcp(name)?;
-        self.connections()?.taken(tap, point, monotonic_ns())
+        self.tcp_connections()?.taken(tap, point, monotonic_ns())
     }
 
     /// Watches the TCP connections across the tap `name`, of a machine that can
@@ -1462,7 +1462,7 @@ impl Network {
     /// none of these has.
     pub fn keep_tcp_points(&mut self, name: &TapName, points: &[String]) -> Result<(), Error> {
         let tap = self.watch_tcp(name)?;
-        self.connections()?.keep(tap, points)
+        self.tcp_connections()?.keep(tap, points)
     }
 
     /// What the TCP connections across the tap `name` need as the machine goes
@@ -1477,7 +1477,7 @@ impl Network {
     ) -> Result<TcpResets, Error> {
         let tap = self.watch_tcp(name)?;
         let gateway = maps::hardware(self.settings.gateway.octets());
-        self.connections()?
+        self.tcp_connections()?
             .reset(tap, to, points, gateway, monotonic_ns())
     }
 
