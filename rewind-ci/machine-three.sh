@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+trap 'echo "failure at line $LINENO"' ERR
 out=$RUNNER_TEMP/results
 exec > >(tee "$out/machine-three.log") 2>&1
 logs() {
@@ -14,6 +15,203 @@ source rewind-ci/vx.sh
 export VIRTAX_API=192.0.2.1
 VIRTAX_API_KEY=$(sudo cat /var/tmp/three/key)
 vx node list --json >"$out/nodes.json"
-vx network create --name shop --json
-vx disk from-image docker.io/library/postgres:19-alpine --name shop-boot --json | tee "$out/image.json"
-vx disk wait "$(id <"$out/image.json")"
+rounds=${ROUNDS:-1}
+[ "$rounds" -gt 1 ] || rounds=20
+fail() { echo "FAILED: $*"; exit 1; }
+NET=$(vx network create --name shop --json | id)
+BOOT=$(vx disk from-image docker.io/library/postgres:19-alpine --name shop-boot --json | id)
+vx disk wait "$BOOT"
+# The same shop as demo.sh. After loss of the whole server, leave the disk
+# alone on cold boot, so the test can read it before asking for recovery.
+START='if [ -f /shop.sh ]; then exec sleep 86400; fi
+cat >/shop.sh <<"END"
+#!/bin/sh
+while read -r line && [ "${#line}" -gt 1 ]; do :; done
+if said=$(psql -U postgres -Atc "select count(*) from orders" 2>&1); then
+    printf "HTTP/1.0 200 OK\r\n\r\n%s orders\n" "$said"
+else
+    printf "HTTP/1.0 500 Broken\r\n\r\nthe shop is broken\n"
+fi
+END
+chmod +x /shop.sh
+docker-entrypoint.sh postgres -c autovacuum=off -c checkpoint_timeout=1d &
+exec nc -lk -p 8080 -e /shop.sh'
+M=$(vx machine create "$BOOT" --name shop --on worker-a --cpus 2 --memory 1G --net "eth0=$NET" \
+    --env POSTGRES_PASSWORD=demo --json -- sh -c "$START" | id)
+vx machine wait "$M" running
+PORT=$(vx port allocate ports tcp --to "$M:eth0:8080" --json | id)
+inside() { timeout 45 vx machine exec "$M" -- sh -ec "$1"; }
+until_so 90 inside 'psql -h 127.0.0.1 -U postgres -c "create table orders (number int)"' >/dev/null 2>&1
+machine() { vx machine get "$M" --json; }
+identity() {
+    jq -ceS '[.id, .name, (.shape.devices[] | select(.kind=="net") | .address), (.shape.devices[] | select(.kind=="block") | .disk)]'
+}
+port() { vx port get "$PORT" --json | jq -cS .; }
+machine >"$out/original.json"
+same=$(identity <"$out/original.json")
+jq -e --arg id "$M" '.[0]==$id and length==4 and all(.[]; length>0)' <<<"$same"
+public=$(port)
+echo "$public" >"$out/port.json"
+SHOP=$(jq -r '"\(.address) \(.port)"' <<<"$public")
+coproc RIGHT { sudo ip netns exec caller python3 -I "$PWD/rewind-ci/until-right.py" 50; }
+declare -A point orders=([1]=1000 [2]=1234)
+right() {
+    echo "$SHOP ${orders[$1]} orders" >&"${RIGHT[1]}"
+    read -r when <&"${RIGHT[0]}"
+    [ "$when" != none ] || fail "the shop did not give point $1's answer"
+}
+# Read past the guest page cache. Count the database rows and sum the keys,
+# and distinguish an old process from a new one even if its pid is reused.
+check='dd if=/marker bs=1M count=4 iflag=direct 2>/dev/null | sha256sum
+sha256sum </dev/shm/marker
+cat /proc/sys/kernel/random/boot_id
+for pid in $(pidof postgres | tr " " "\n" | sort -n | head -n 1) $(pidof nc sleep | tr " " "\n" | sort -n); do
+    awk "{print \$1,\$2,\$22}" /proc/$pid/stat
+done
+psql -U postgres -Atc "select count(*),sum(number) from orders"'
+capture() {
+    local n=$1 low=$2
+    inside "psql -qU postgres -c 'insert into orders select generate_series($low, ${orders[$n]})' -c checkpoint
+        head -c 4194304 /dev/urandom >/marker
+        head -c 4194304 /dev/urandom >/dev/shm/marker
+        setsid sleep 1000$n >/dev/null 2>&1 </dev/null & sync"
+    right "$n"
+    inside "$check" >"$out/p$n"
+    grep -q '(sleep)' "$out/p$n"
+    grep -q '(postgres)' "$out/p$n"
+    grep -q '(nc)' "$out/p$n"
+    ! grep -q e3b0c44298fc "$out/p$n" || fail "empty marker"
+    point[$n]=$(vx machine capture "$M" --name "p$n" --json | id)
+    vx point wait "${point[$n]}"
+    echo "P$n ${point[$n]}"
+}
+verify() {
+    local n=$1 node=$2 tag=$3
+    machine >"$out/$tag.json"
+    [ "$(identity <"$out/$tag.json")" = "$same" ] || fail "$tag: identity changed"
+    jq -e --arg node "$node" '.phase=="running" and .on==$node' "$out/$tag.json" >/dev/null || fail "$tag: wrong worker"
+    port >"$out/$tag.port"
+    diff "$out/port.json" "$out/$tag.port"
+    inside "$check" >"$out/$tag.state"
+    diff "$out/p$n" "$out/$tag.state" || fail "$tag: not P$n"
+}
+capture 1 1
+capture 2 1001
+echo "round,step,worker,point,held_us,answer_ms,started" >"$out/three.csv"
+record() {
+    local tag=$round-$1
+    right "$2"
+    verify "$2" "$3" "$tag"
+    jq -er --arg row "$round,$1,$3,$2" --argjson ms "$(((when-from)/1000))" \
+        'select(.held_still_us>0) | "\($row),\(.held_still_us),\($ms/1000),\(.started)"' \
+        "$out/$tag.rewind" | tee -a "$out/three.csv"
+}
+back() {
+    from=$(date +%s%N)
+    timeout 180 vx machine rewind "$M" "${point[$2]}" --json >"$out/$round-$1.rewind"
+    record "$@"
+}
+move() {
+    timeout 150 vx machine move "$M" --to "$1" --wait --json >"$out/$round-$1.move"
+    right "$2"
+    verify "$2" "$1" "$round-$1"
+}
+
+# Hold a rewind open the same way as machine-cut. On the early cut the
+# storage server has not answered the VMM's pause. On the late cut the disk
+# is back, but the stopped VMM has not yet put the memory back.
+vmm_of() {
+    local pid
+    for pid in $(pgrep -x virtax-vmm); do
+        if grep -qs '^virtax-cpu-' /proc/"$pid"/task/*/comm; then echo "$pid"; fi
+    done
+}
+cut() {
+    local step=$1 victim=$2 hold=$3 tag=$round-$1 storage vmm asked pid rc=0
+    local group=/sys/fs/cgroup/system.slice/three-$victim.service
+    local since tracer
+    pid=$(systemctl show -p MainPID --value three-worker-a)
+    storage=$(pgrep -P "$pid" -f 'virtax-worker storage')
+    vmm=$(vmm_of)
+    [[ "$vmm" =~ ^[0-9]+$ && "$storage" =~ ^[0-9]+$ ]] || fail "ambiguous processes"
+    grep -q 'three-worker-a.service' "/proc/$vmm/cgroup"
+    since=$(date +%s.%6N)
+    if [ "$hold" = late ]; then
+        sudo strace -f -qq -e trace=pwrite64 -e inject=pwrite64:delay_exit=2000000 \
+            -o /dev/null -p "$storage" >>"$out/strace.log" 2>&1 &
+        tracer=$!
+        until_so 10 grep -q '^TracerPid:.*[1-9]' "/proc/$storage/status"
+    else
+        sudo kill -STOP "$storage"
+    fi
+    from=$(date +%s%N)
+    timeout 90 vx machine rewind "$M" "${point[1]}" --json >"$out/$tag.rewind" 2>"$out/$tag.err" &
+    asked=$!
+    # A working shop just answered P2. The command must still be outstanding
+    # with the shop held, and the VMM alive, at the instant of the cut.
+    if outside curl -sf -m .5 "http://${SHOP/ /:}/" >/dev/null; then
+        sleep .1
+        ! outside curl -sf -m .5 "http://${SHOP/ /:}/" >/dev/null || fail "not held"
+    fi
+    if [ "$hold" = late ]; then
+        sudo kill -STOP "$vmm"
+        until_so 20 disk_logged "$since" >"$out/$tag.disk"
+        grep -q 'a volume is rewound' "$out/$tag.disk"
+    fi
+    sudo cat "$group/cgroup.procs" >"$out/$tag.pids"
+    kill -0 "$asked" || fail "rewind already ended"
+    sudo kill -0 "$vmm"
+    echo 1 | sudo tee "$group/cgroup.kill" >/dev/null
+    echo "$round,$step,$hold,$victim,$from,$(date +%s%N)" | tee -a "$out/cuts.csv"
+    until_so 10 test ! -e "$group/cgroup.procs"
+    if [ "$step" = peer ]; then
+        sudo kill -CONT "$storage"
+        wait "$asked"
+        record peer 1 worker-a
+        sudo bash rewind-ci/three-servers.sh boot worker-b 192.0.2.12
+    else
+        wait "$asked" || rc=$?
+        [ "$rc" != 0 ] && [ "$rc" -lt 124 ] || fail "unexpected command status $rc"
+        if [ "$hold" = late ]; then wait "$tracer" || true; fi
+        sudo bash rewind-ci/three-servers.sh boot worker-a 192.0.2.11
+        until_so 90 inside 'test ! -e /dev/shm/marker && test -s /marker && pidof sleep' >"$out/$tag.cold"
+        inside 'dd if=/marker bs=1M count=4 iflag=direct 2>/dev/null | sha256sum
+            cat /proc/sys/kernel/random/boot_id' >>"$out/$tag.cold"
+        local expected=2
+        [ "$hold" != late ] || expected=1
+        diff <(head -n 1 "$out/p$expected") <(tail -n 2 "$out/$tag.cold" | head -n 1)
+        [ "$(tail -n 1 "$out/$tag.cold")" != "$(sed -n '3p' "$out/p$expected")" ]
+        # No in-memory state survives the loss of the VMM. Count the time
+        # from the original order, including the cold boot and explicit retry.
+        timeout 180 vx machine rewind "$M" "${point[1]}" --json >"$out/$round-retry.rewind"
+        record retry 1 worker-a
+    fi
+}
+
+disk_logged() {
+    sudo journalctl -u three-worker-a --since "@$1" --no-pager -o cat | grep 'a volume is rewound'
+}
+for round in $(seq "$rounds"); do
+    inside 'rm -f /marker /dev/shm/marker; rm -rf /var/lib/postgresql/*; pkill -9 postgres || true'
+    outside curl -sS -m 5 "http://${SHOP/ /:}/" | grep -q 'shop is broken'
+    back morning 1 worker-a
+    back noon 2 worker-a
+    move worker-b 2
+    back moved 1 worker-b
+    move worker-a 1
+done
+echo "step 1 and live moves: $rounds rounds"
+sudo apt-get install -y -q strace >"$out/apt.log"
+echo "round,step,hold,victim,from_ns,killed_ns" >"$out/cuts.csv"
+for round in $(seq "$rounds"); do
+    back pre-peer 2 worker-a
+    cut peer worker-b early
+done
+vx node exclude worker-b
+for round in $(seq "$rounds"); do
+    back pre-holder 2 worker-a
+    hold=early
+    if ((round % 2 == 0)); then hold=late; fi
+    cut holder worker-a "$hold"
+done
+echo "PROVED machine-three: $rounds rounds of damage, both directions, live move and rewind, peer loss and cold boot with explicit retry"
