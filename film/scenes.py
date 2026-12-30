@@ -282,11 +282,12 @@ def found():
 def new():
     """What the fuzzer found unfixed in current code, in the words of the README."""
     return {
-        "seconds": 5.5,
+        "seconds": 7.0,
         "middle": True,
         "card": [
-            (54, "text", "The fuzzer found unfixed bugs in mainline Linux and lwIP."),
-            (54, "text", "All reported. Of two fixes for Linux, its maintainer preferred ours."),
+            (54, "text", "The fuzzer found an unfixed bug in mainline Linux."),
+            (54, "text", "Of two fixes sent for it, the maintainer preferred ours."),
+            (54, "text", "It found five more in lwIP, reported with patches."),
         ],
     }
 
