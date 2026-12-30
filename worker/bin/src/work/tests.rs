@@ -2408,6 +2408,8 @@ struct FakeStorage {
     lives: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
+type PassedOver = Vec<(String, Vec<String>)>;
+
 #[derive(Default)]
 struct Here {
     local: Vec<wire::AnyLayer>,
@@ -2444,7 +2446,7 @@ struct Here {
     rewound: Vec<(String, String, Option<String>, std::time::Instant)>,
     /// What each volume passed over: its live layer, and each layer with those
     /// it is still read from.
-    passed_over: BTreeMap<String, (String, Vec<(String, Vec<String>)>)>,
+    passed_over: BTreeMap<String, (String, PassedOver)>,
     /// Volumes whose Rewind is refused, with nothing of the disk changed.
     refuses_rewind: BTreeSet<String>,
     /// Volumes whose Rewind fails on the way: the disk may have gone back.

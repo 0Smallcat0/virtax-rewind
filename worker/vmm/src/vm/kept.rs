@@ -50,8 +50,10 @@ impl Page {
         let now = unsafe { std::slice::from_raw_parts_mut(pointer.as_ptr(), BYTES) };
         let mut changed = false;
         for (now, point) in now
-            .chunks_exact_mut(PIECE)
-            .zip(self.point.chunks_exact(PIECE))
+            .as_chunks_mut::<PIECE>()
+            .0
+            .iter_mut()
+            .zip(self.point.as_chunks::<PIECE>().0)
         {
             if now != point {
                 now.copy_from_slice(point);

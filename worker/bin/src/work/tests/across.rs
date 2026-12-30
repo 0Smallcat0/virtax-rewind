@@ -116,7 +116,11 @@ async fn it_goes_to_a_later_point_of_the_machine_it_came_from() {
     let (memory, disk) = made_of(&bench, "p-late");
     let (shared, _) = at_the_point(&bench, "p-base");
     let late = memory.last().expect("a layer").clone();
-    assert_ne!(shared, [late.0.clone()], "p-late has a layer of its own");
+    assert_ne!(
+        shared,
+        std::slice::from_ref(&late.0),
+        "p-late has a layer of its own"
+    );
     (bench.memory.0.lock().unwrap().layer_holds)
         .insert(late, vec![(8192, 4096), (0, 4096), (12288, 4096)]);
     let record = || {
@@ -175,10 +179,11 @@ async fn too_much_to_copy_is_found_before_the_machine_is_held_still() {
     nothing_was_done(&bench, "m-b");
     let (late, _) = made_of(&bench, "p-late");
     let much = vec![(0, (512 << 20) + 4096)];
-    let mut here = bench.here.lock().unwrap();
-    here.refuses_ahead.clear();
-    here.rewound_like.clear();
-    drop(here);
+    {
+        let mut here = bench.here.lock().unwrap();
+        here.refuses_ahead.clear();
+        here.rewound_like.clear();
+    }
     (bench.memory.0.lock().unwrap().layer_holds).insert(late.last().unwrap().clone(), much);
     elsewhere(rewound(&bench, "m-b", "p-late").await);
     nothing_was_done(&bench, "m-b");

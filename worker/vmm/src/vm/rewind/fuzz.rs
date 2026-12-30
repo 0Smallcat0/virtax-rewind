@@ -451,7 +451,9 @@ impl Rig {
         guest.read_slice(&mut bytes, GuestAddress(self.mail.places))?;
         // Each place is its address and a word of flags.
         Ok(bytes
-            .chunks_exact(16)
+            .as_chunks::<16>()
+            .0
+            .iter()
             .filter_map(|place| place.first_chunk().copied().map(u64::from_le_bytes))
             .collect())
     }
