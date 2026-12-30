@@ -3,6 +3,8 @@
 # It keeps two points, morning and noon. Somebody deletes the database's files.
 # One command, and the same machine, at the same address, is where it was at
 # noon. Then it goes back to the morning, and forward to noon again.
+# At the end it says which process Postgres is in the machine, and which one runs
+# the machine on the server, before and after all that.
 #
 # For a Virtax of your own that runs this tree's programs, with vx set up for
 # it (VIRTAX_API, VIRTAX_API_KEY) and jq. A public port answers callers from
@@ -41,7 +43,24 @@ until_shop_says() {
     done
 }
 
+# The VMMs on this server that run a machine: those that hold a network card.
+# None where the machine's server is another computer.
+vmms() {
+    pgrep -x virtax-vmm >/dev/null || return 0
+    sudo sh -c 'for pid in $(pgrep -x virtax-vmm); do
+        ! grep -qs "^iff:" /proc/$pid/fdinfo/* || echo "$pid"
+    done'
+}
+# The oldest Postgres process, which started all others, and the machine's VMM.
+# A start is counted from the start of the kernel the process runs on.
+processes() {
+    inside 'pid=$(pidof postgres | tr " " "\n" | sort -n | head -n 1)
+        echo "  Postgres in the machine: pid $pid, started at $(awk "{ printf \"%.2f\", \$22 / 100 }" "/proc/$pid/stat") s"'
+    [ -z "$VMM" ] || echo "  the machine's VMM: pid $VMM, started at $(awk '{ printf "%.2f", $22 / 100 }' "/proc/$VMM/stat") s"
+}
+
 if [ -z "${SHOP_MADE:-}" ]; then
+    OTHERS=$(vmms)
     RANGE=${RANGE:-$(vx range list --json | jq -r '.ranges[] | select(.use == "ports") | .name' | head -n 1)}
     NET=$(vx network create --name shop --json | made)
     BOOT=$(vx disk from-image docker.io/library/postgres:19-alpine --name shop-boot --json | made)
@@ -73,10 +92,23 @@ exec nc -lk -p 8080 -e /shop.sh'
     done
     inside 'psql -qU postgres -c "insert into orders select generate_series(1, 1000)"'
     until_shop_says "1000 orders"
-    export PORT SHOP_MADE=1
+    VMM=$(vmms | grep -vxF -e "${OTHERS:-none}" || true)
+    BEFORE=$(processes)
+    # What follows below, in a shell of its own. It leaves its points' ids here.
+    SHOP_MADE=$(mktemp)
+    export SHOP_MADE
     if [ -n "${CAST:-}" ]; then
-        exec asciinema rec --overwrite -c "bash $0" "$CAST"
+        asciinema rec --overwrite -c "bash $0" "$CAST"
+    else
+        bash "$0"
     fi
+    read -r MORNING NOON <"$SHOP_MADE" || { echo "the demo did not come to its end"; exit 1; }
+    rm "$SHOP_MADE"
+    printf '\nBefore the rewinds:\n%s\nAfter the rewinds:\n%s\n' "$BEFORE" "$(processes)"
+    if [ -z "${KEEP:-}" ]; then
+        { vx port release "$PORT"; vx machine remove "$M" --disks all; vx point remove "$MORNING"; vx point remove "$NOON"; } >/dev/null 2>&1 || true
+    fi
+    exit
 fi
 
 say "A shop: Postgres and a web server in one machine, behind a public port."
@@ -111,7 +143,4 @@ run '$CALL -s http://$AT/'
 run 'vx machine get $M | sed -n 1,10p'
 # So that the end can be read.
 sleep "${PACE:-0}"
-
-if [ -z "${KEEP:-}" ]; then
-    { vx port release "$PORT"; vx machine remove "$M" --disks all; vx point remove "$MORNING"; vx point remove "$NOON"; } >/dev/null 2>&1 || true
-fi
+echo "$MORNING $NOON" >"$SHOP_MADE"

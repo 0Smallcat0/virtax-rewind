@@ -247,7 +247,7 @@ impl Read {
                     if let Some(saving) = saving {
                         let _ = tokio::fs::remove_file(&saving.part).await;
                     }
-                    return Err(status.into());
+                    return Err(Failure::under_way(status));
                 }
             };
             if cx.out.json && output == Here::Standard {
@@ -524,7 +524,7 @@ impl Write {
             both = async { tokio::join!(call, pump) } => both,
             _ = interrupt.recv() => return Ok(INTERRUPTED),
         };
-        let entry = answer?.into_inner();
+        let entry = answer.map_err(Failure::under_way)?.into_inner();
         pumped?;
         drop(progress);
         let view = View::Text(format!(

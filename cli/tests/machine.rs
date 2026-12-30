@@ -32,6 +32,17 @@ fn no_such_machine(machine: &str) -> Status {
     )
 }
 
+fn unreachable(machine: &str) -> Status {
+    virtax_program::failure(
+        Code::Unavailable,
+        "the machine's worker, or init in the machine, does not answer",
+        "virtax.control.inside.Unreachable",
+        &i::Unreachable {
+            machine: machine.to_owned(),
+        },
+    )
+}
+
 fn placed() -> Placed {
     Placed {
         needs: None,
@@ -655,6 +666,12 @@ impl i::inside_server::Inside for Fake {
         else {
             return Err(Status::invalid_argument("start first"));
         };
+        if start.machine == "m-rewound" {
+            return Ok(Response::new(Box::pin(tokio_stream::iter([
+                written(i::written::Written::Output(b"so far".to_vec())),
+                Err(unreachable(&start.machine)),
+            ]))));
+        }
         let command = start.exec.map(|exec| exec.command).unwrap_or_default();
         let (sender, receiver) = tokio::sync::mpsc::channel(4);
         tokio::spawn(async move {
@@ -810,6 +827,13 @@ impl f::fs_server::Fs for Fake {
             answers.push(read(f::read::Read::End(f::End { sent: 11 })));
         }
         Ok(Response::new(Box::pin(tokio_stream::iter(answers))))
+    }
+
+    async fn write(
+        &self,
+        _: Request<Streaming<f::WriteRequest>>,
+    ) -> Result<Response<f::Entry>, Status> {
+        Err(unreachable("m-rewound"))
     }
 
     async fn list(
@@ -1335,6 +1359,20 @@ async fn exec_passes_bytes_and_exits_as_the_command() {
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[1]["errors"], "b29wcw==");
     assert_eq!(lines[2]["exited"]["code"], 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_and_a_copy_cut_off_name_the_rewind_as_a_possible_cause() {
+    let api = serve(83).await;
+    let output = vx(api, &["machine", "exec", "m-rewound", "cat"], b"").await;
+    assert_eq!(output.status.code(), Some(125));
+    assert_eq!(text(&output.stdout), "so far");
+    let cut = "error: the machine's worker, or init in the machine, does not answer; if the \
+               machine was taken back to a point just now, that ended this\n  machine: m-rewound\n";
+    assert_eq!(text(&output.stderr), cut);
+    let output = vx(api, &["machine", "fs", "write", "m-rewound", "file"], b"all").await;
+    assert_eq!(output.status.code(), Some(7));
+    assert_eq!(text(&output.stderr), cut);
 }
 
 #[tokio::test(flavor = "multi_thread")]

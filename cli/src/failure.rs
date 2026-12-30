@@ -1,4 +1,5 @@
 use serde_json::{Map, Value};
+use virtax_client::api::inside::Unreachable;
 
 pub use virtax_client::shape::Class;
 
@@ -41,6 +42,25 @@ impl Failure {
 
     pub fn unavailable(reason: impl Into<String>) -> Self {
         Self::new(Class::Unavailable, reason)
+    }
+
+    /// What ended a command or a file copy that was under way. A rewind ends
+    /// everything open to its machine, and the API then says that the machine
+    /// does not answer, as it does for other causes: so the words name the
+    /// rewind as a possible one.
+    pub fn under_way(status: tonic::Status) -> Self {
+        let unreachable = virtax_program::failure_detail::<Unreachable>(
+            &status,
+            "virtax.control.inside.Unreachable",
+        )
+        .is_some();
+        let mut failure = Self::from(status);
+        if unreachable {
+            failure
+                .reason
+                .push_str("; if the machine was taken back to a point just now, that ended this");
+        }
+        failure
     }
 
     pub fn unreadable(error: &clap::Error) -> Self {

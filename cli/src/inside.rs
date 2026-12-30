@@ -246,7 +246,7 @@ impl Exec {
                     let written = match answer {
                         Ok(Some(written)) => written,
                         Ok(None) => return Err(lost()),
-                        Err(status) => return Err(status.into()),
+                        Err(status) => return Err(Failure::under_way(status)),
                     };
                     if cx.out.json {
                         cx.out.item(json::of(&written, "virtax.control.inside.Written"), View::Nothing);
