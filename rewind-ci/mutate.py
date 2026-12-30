@@ -12,7 +12,7 @@ MUTATIONS = {
     "three-disk": (
         "worker/bin/src/work/rewind.rs",
         "        for (at, disk) in back.disks.iter().enumerate() {\n",
-        '        if self.shared.node().as_str() == "worker-b" { return Ok(()); }\n'
+        '        if self.shared.node().to_string() == "worker-b" { return Ok(()); }\n'
         "        for (at, disk) in back.disks.iter().enumerate() {\n",
         "machine-three",
         "FAILED: 1-moved: not P1",
