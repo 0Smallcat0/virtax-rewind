@@ -247,6 +247,10 @@ of 30 December ([the mail](https://lore.kernel.org/all/azU0ELLC4_uG_r2s@MacBookP
 and [asked us to drop one more line](https://lore.kernel.org/all/azUx_TaqPZRp7R99@MacBookPro.fritz.box/).
 [Version 2](https://lore.kernel.org/all/20261231070400.1549757-1-noiroao@gmail.com/)
 without that line was sent on 31 December 2026.
+Both the other developer ([mail](https://lore.kernel.org/all/20261231093245.1488336-1-cui.tao@linux.dev/))
+and the maintainer ([mail](https://lore.kernel.org/all/azYqCNPMZ9LBD887@MacBookPro.fritz.box/)) gave it a Reviewed-by,
+and the maintainer [applied it](https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs.git/commit/?id=d7037fc42ef0439d7ae793d756ddbb5b40262fb8)
+to the erofs fixes branch the same day.
 With the patch the kernel mounts and reads that image 1,500 times without a report. Without it the report comes in
 one of the first three times.
 
