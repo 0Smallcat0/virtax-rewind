@@ -245,8 +245,22 @@ That was on 29 December 2026. On the same day [another developer's fix](https://
 for it went to the list. The maintainer of erofs [preferred our patch](https://lore.kernel.org/all/20261230083850.696126-1-noiroao@gmail.com/)
 of 30 December ([the mail](https://lore.kernel.org/all/azU0ELLC4_uG_r2s@MacBookPro.fritz.box/))
 and [asked us to drop one more line](https://lore.kernel.org/all/azUx_TaqPZRp7R99@MacBookPro.fritz.box/).
+[Version 2](https://lore.kernel.org/all/20261231070400.1549757-1-noiroao@gmail.com/)
+without that line was sent on 31 December 2026.
 With the patch the kernel mounts and reads that image 1,500 times without a report. Without it the report comes in
 one of the first three times.
+
+**Two unfixed bugs in ufs, on the same Linux.** The first is in the superblock.
+Mounting an image whose superblock calls itself 512 or 1,024 bytes long ends in a
+kernel oops, a NULL dereference. [One run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52450874849/job/162256405671)
+had four seeds of 4 hours each and 4,229,624 inputs, and all four seeds met it. With
+[the patch](https://lore.kernel.org/all/20261231070407.1549962-1-noiroao@gmail.com/)
+the mount is refused.
+
+The second is in the lookup of a name. In a directory that claims 2^48 bytes, one
+lookup still ran 60 seconds after SIGKILL. [A seed of 60 seconds](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52445200797)
+found it. With [the patch](https://lore.kernel.org/all/20261231070413.1550085-1-noiroao@gmail.com/)
+the lookup ends at once with an error. Both patches were sent on 31 December 2026.
 
 **Five bugs in current lwIP.** [One run](https://github.com/0Smallcat0/virtax-rewind/actions/runs/52389663011) on commit
 [`af676ca4fc19`](https://github.com/lwip-tcpip/lwip/commit/af676ca4fc19) had three

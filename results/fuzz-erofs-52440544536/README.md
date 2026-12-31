@@ -22,6 +22,8 @@ goes by the size of the records. It was sent on 30 December 2026. The maintainer
 [preferred it](https://lore.kernel.org/all/azU0ELLC4_uG_r2s@MacBookPro.fritz.box/)
 to [another developer's fix](https://lore.kernel.org/all/20261229055945.677287-2-cui.tao@linux.dev/)
 of 29 December and [asked us to drop one more line](https://lore.kernel.org/all/azUx_TaqPZRp7R99@MacBookPro.fritz.box/).
+[Version 2](https://lore.kernel.org/all/20261231070400.1549757-1-noiroao@gmail.com/)
+without that line was sent on 31 December 2026.
 The disk image went to the maintainers alone, as the
 [kernel's rules](https://docs.kernel.org/process/security-bugs.html) ask for a
 reproducer.
