@@ -285,8 +285,8 @@ def new():
         "seconds": 7.0,
         "middle": True,
         "card": [
-            (54, "text", "The fuzzer found an unfixed bug in mainline Linux."),
-            (54, "text", "Of two fixes sent for it, the maintainer preferred ours."),
+            (54, "text", "The fuzzer found three unfixed bugs in mainline Linux."),
+            (54, "text", "Our patch for one is applied to the erofs fixes branch."),
             (54, "text", "It found five more in lwIP, reported with patches."),
         ],
     }
